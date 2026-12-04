@@ -14,6 +14,7 @@ from agent.core.audit import AuditLogger
 from agent.core.permission import PermissionEnforcer, PERMISSION_LEVELS
 from agent.core.approval_system import ApprovalSystem
 from agent.core.resource_limits import ResourceLimits
+from agent.core.config import AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY
 
 # Phase 5 real execution imports (restricted, not autonomous)
 try:
@@ -67,24 +68,61 @@ class AgentLoop:
 
     def propose_action(self, description: str, details: Dict[str, Any] = None) -> Dict[str, Any]:
         # Step 1: proposal recorded in audit and task state
+        action_details = details or {}
         proposal = {
             "description": description,
-            "details": details or {},
+            "details": action_details,
             "iteration": self.iteration,
         }
+        approval_id = f"{self.task.task_id}:{self.iteration}:{hash((description, repr(action_details)))}"
+        binding = {
+            "task_id": self.task.task_id,
+            "description": description,
+            "details": action_details,
+        }
+        proposal["approval_id"] = approval_id
+        self.approval_system.request_approval(
+            approval_id,
+            description,
+            self.task.permission_level,
+            "External approval required before execution",
+            action_binding=binding,
+        )
         self.task.proposed_action = proposal
         self.task.add_audit("propose_action", proposal)
         self.task.status = AgentStatus.PROPOSED
         self.task_state.transition_to(TaskState.PLANNING, "Action proposed")
         return {"status": "proposed", "action": proposal, "requires_authorization": True}
 
-    def authorize_action(self, approval: bool = False, note: str = "") -> Dict[str, Any]:
-        # Step 2: authorization (Phase 4 must enforce real approval mechanism; Phase 3 defines interface)
-        if not approval:
+    def authorize_action(
+        self,
+        approval: bool = False,
+        note: str = "",
+        approval_id: Optional[str] = None,
+        approved_by: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        # Authorization requires an external approval receipt bound to this exact action.
+        if approval_id is None and self.task.proposed_action:
+            approval_id = self.task.proposed_action.get("approval_id")
+        if not approval or not approval_id or not approved_by:
             self.task.status = AgentStatus.STOPPED
-            self.task.error_message = f"Action not authorized: {note}"
-            self.task.add_audit("authorize_denied", {"note": note})
-            return {"status": "denied", "reason": note}
+            reason = note or "External approval receipt and principal are required"
+            self.task.error_message = f"Action not authorized: {reason}"
+            self.task.add_audit("authorize_denied", {"note": reason})
+            return {"status": "denied", "reason": reason}
+        approval_record = self.approval_system.approvals.get(approval_id)
+        if approval_record is None:
+            return {"status": "denied", "reason": "Approval request not found"}
+        action_binding = {
+            "task_id": self.task.task_id,
+            "description": (self.task.proposed_action or {}).get("description", ""),
+            "details": (self.task.proposed_action or {}).get("details", {}),
+        }
+        approval_result = self.approval_system.approve_action(approval_id, approved_by, note)
+        if not approval_result["approved"]:
+            return {"status": "denied", "reason": approval_result["reason"]}
+        if not self.approval_system.verify_approval(approval_id, action_binding):
+            return {"status": "denied", "reason": "Approval is not bound to this exact action"}
         self.task.authorized_action = self.task.proposed_action
         self.task.status = AgentStatus.AUTHORIZED
         self.task.add_audit("authorize_granted", {"note": note, "action": self.task.authorized_action})
@@ -120,6 +158,10 @@ class AgentLoop:
                 return result
 
         # Real restricted execution (Phase 5)
+        # CRITICAL: AGENT_AUTONOMOUS_EXECUTION must remain False - no autonomous real execution allowed
+        if AGENT_AUTONOMOUS_EXECUTION:
+            raise RuntimeError("AGENT_AUTONOMOUS_EXECUTION is enabled but must remain False for security. Real execution requires explicit user authorization per action.")
+
         if not mock_only and not self.task.mock_only and REAL_FILE_TOOLS_AVAILABLE and self.real_file_tools is not None:
             # Check resource limits before execution
             if not self.resource_limits.is_within_limits():
@@ -155,14 +197,33 @@ class AgentLoop:
             elif "create_file" in action_description or (isinstance(details, dict) and details.get("command") == "create_file"):
                 path = details.get("path", "")
                 content = details.get("content", "")
-                # Approval required for create (high-impact workspace write)
-                approval_granted = self.permissions.is_tool_allowed("create_file", self.context) and self.approval_system.is_approved(action.get("approval_id", "create_default"))
+                approval_id = action.get("approval_id")
+                action_binding = {
+                    "task_id": self.task.task_id,
+                    "description": action_description,
+                    "details": details,
+                }
+                approval_granted = (
+                    self.enforcer.is_tool_allowed("create_file", self.context)
+                    and approval_id is not None
+                    and self.approval_system.consume_approval(approval_id, action_binding)
+                )
                 executed_result = self.real_file_tools.create_file(path, content, requires_approval=not approval_granted)
             elif "edit_file" in action_description or (isinstance(details, dict) and details.get("command") == "edit_file"):
                 path = details.get("path", "")
                 old_text = details.get("old_text", "")
                 new_text = details.get("new_text", "")
-                approval_granted = self.permissions.is_tool_allowed("edit_file", self.context) and self.approval_system.is_approved(action.get("approval_id", "edit_default"))
+                approval_id = action.get("approval_id")
+                action_binding = {
+                    "task_id": self.task.task_id,
+                    "description": action_description,
+                    "details": details,
+                }
+                approval_granted = (
+                    self.enforcer.is_tool_allowed("edit_file", self.context)
+                    and approval_id is not None
+                    and self.approval_system.consume_approval(approval_id, action_binding)
+                )
                 executed_result = self.real_file_tools.edit_file(path, old_text, new_text, requires_approval=not approval_granted)
             else:
                 # Unsupported real action: return blocked
@@ -280,7 +341,11 @@ class AgentLoop:
         # Phase 3 framework: propose a mock action for architecture verification
         proposal = self.propose_action(description="Framework verification step (Phase 3 — mock/stub only; no real execution)", details={"mock": True, "framework_phase": 3})
         # Authorize (framework test uses explicit authorization for architecture coverage)
-        authorization = self.authorize_action(approval=True, note="Phase 3 framework test authorization (not broad autonomous approval)")
+        authorization = self.authorize_action(
+            approval=True,
+            note="Phase 3 framework test authorization (not broad autonomous approval)",
+            approved_by="framework-test-controller",
+        )
         # Execute mock (no real autonomous operation performed)
         execution = self.execute_action(mock_only=True)
         # Verify mock result (confirms no unauthorized modifications or real execution occurred)

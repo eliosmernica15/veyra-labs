@@ -246,7 +246,11 @@ class TestPhase5RealVerification:
             ctx = AgentContext(permission_level="restricted")
             loop = AgentLoop(task=task, context=ctx, audit_logger=audit, workspace_path=td)
             proposal = loop.propose_action(description="Inspect workspace files")
-            authorization = loop.authorize_action(approval=True, note="Manual Phase 5 authorization")
+            authorization = loop.authorize_action(
+                approval=True,
+                note="Manual Phase 5 authorization",
+                approved_by="test-user",
+            )
             execution = loop.execute_action(mock_only=False)
             # Real execution attempted (either real result or blocked; mock note should not claim mock-only)
             assert "Phase 3 framework" not in str(execution.get("mock_execution_note", ""))

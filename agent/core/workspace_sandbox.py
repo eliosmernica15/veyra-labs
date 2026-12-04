@@ -53,6 +53,7 @@ class WorkspaceSandbox:
     def _resolve_root(self, root_path: str) -> Optional[pathlib.Path]:
         try:
             path = pathlib.Path(root_path)
+            # Always resolve to canonical absolute path
             if not path.exists():
                 # If root doesn't exist yet, resolve its parent directory
                 parent = path.parent.resolve()
@@ -63,6 +64,55 @@ class WorkspaceSandbox:
             return path.resolve()
         except Exception:
             return None
+
+    def _is_path_contained(self, target: pathlib.Path, root: pathlib.Path) -> bool:
+        """
+        Securely check if target path is contained within root.
+        Uses pathlib's is_relative_to (Python 3.9+) for canonical path comparison.
+        This prevents symlink/Unicode bypasses that string-prefix checks are vulnerable to.
+        """
+        try:
+            # Resolve both paths to canonical form (follows symlinks for target, not for root)
+            target_resolved = target.resolve()
+            root_resolved = root.resolve()
+            # Check containment using is_relative_to (safe canonical comparison)
+            return target_resolved.is_relative_to(root_resolved)
+        except Exception:
+            return False
+
+    def _check_symlink_traversal(self, target: pathlib.Path) -> bool:
+        """
+        Check if path traversal involves symlinks or junctions.
+        Returns True if symlink/junction detected (should be blocked by default).
+        """
+        if self.allow_symlinks:
+            return False  # Symlinks explicitly allowed
+        try:
+            # Check each parent component for symlinks/junctions
+            for parent in target.parents:
+                if parent.exists() and (parent.is_symlink() or self._is_junction(parent)):
+                    return True
+            # Also check the target itself
+            if target.exists() and (target.is_symlink() or self._is_junction(target)):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _is_junction(self, path: pathlib.Path) -> bool:
+        """Check if path is a Windows junction point or mount point."""
+        try:
+            # On Windows, check for junction points
+            if os.name == 'nt':
+                import ctypes
+                kernel32 = ctypes.windll.kernel32
+                attrs = kernel32.GetFileAttributesW(str(path))
+                if attrs != -1:
+                    FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+                    return bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        except Exception:
+            pass
+        return False
 
     def _canonical_path(self, file_path: str, base_workspace: Optional[pathlib.Path] = None) -> Optional[pathlib.Path]:
         if base_workspace is not None:
@@ -96,14 +146,20 @@ class WorkspaceSandbox:
             # Only allow absolute paths that resolve inside workspace
             try:
                 abs_target = pathlib.Path(file_path).resolve()
-                allowed_roots = [str(r) for r in self.workspace_roots]
-                in_root = any(str(abs_target).startswith(str(r)) for r in self.workspace_roots)
+                # Use canonical path containment check
+                in_root = any(self._is_path_contained(abs_target, r) for r in self.workspace_roots)
                 if not in_root:
                     result["error"] = f"Absolute path outside workspace: {file_path} (resolved: {abs_target})"
                     return result
                 result["resolved_path"] = str(abs_target)
                 result["allowed"] = True
-                result["symlink_detected"] = not self.allow_symlinks and (abs_target.exists() and os.path.islink(str(abs_target)))
+                # Check symlink traversal for absolute paths too
+                symlink_detected = self._check_symlink_traversal(abs_target)
+                result["symlink_detected"] = symlink_detected
+                if symlink_detected and not self.allow_symlinks:
+                    result["allowed"] = False
+                    result["error"] = f"Symlink/junction traversal blocked: '{file_path}' resolves through a symlink or junction point."
+                    return result
                 result["within_subpath"] = self._check_subpath(str(abs_target), str(abs_target))
                 return result
             except Exception as exc:
@@ -153,25 +209,23 @@ class WorkspaceSandbox:
         result["resolved_path"] = str(target)
         result["symlink_detected"] = symlink_detected
 
-        # Check workspace root containment
+        # Check workspace root containment using canonical path comparison
         in_root = False
         for root in self.workspace_roots:
-            root_str = str(root)
-            target_str = str(target)
-            # Ensure target is either the root or within it
-            try:
-                rel = os.path.relpath(str(target), root_str)
-                if rel != ".." and not rel.startswith("..") and rel != "." or rel == ".":
-                    # relpath returns ".." if outside; if not starting with "..", inside
-                    if rel.startswith(".."):
-                        continue
-                    in_root = True
-                    break
-            except ValueError:
-                continue
+            if self._is_path_contained(target, root):
+                in_root = True
+                break
         result["allowed"] = in_root
         if not in_root:
             result["error"] = f"Path traversal attempt blocked: '{file_path}' resolves to '{target}' which is outside authorized workspace roots."
+            return result
+
+        # Check symlink/junction traversal - BLOCK by default (not just detect)
+        symlink_detected = self._check_symlink_traversal(target)
+        result["symlink_detected"] = symlink_detected
+        if symlink_detected and not self.allow_symlinks:
+            result["allowed"] = False
+            result["error"] = f"Symlink/junction traversal blocked: '{file_path}' resolves through a symlink or junction point. Symlinks are not permitted by default."
             return result
 
         # Check allowed subpaths
@@ -185,8 +239,7 @@ class WorkspaceSandbox:
         # Check that the resolved path is within one of the allowed subpaths
         if not self.allowed_subpaths:
             return True
-        if "." in self.allowed_subpaths:
-            return True
+
         # Get workspace root (first root) for relative comparison
         workspace_root = str(self.workspace_roots[0]) if self.workspace_roots else "."
         try:
@@ -196,6 +249,8 @@ class WorkspaceSandbox:
             # Example: allowed "tests/" -> rel_path "tests/test_agent.py" allowed
             # Example: allowed "ml/" -> rel_path "ml/models/test.py" allowed
             rel_normalized = rel_path.replace(os.sep, "/").rstrip("/")
+            if "." in self.allowed_subpaths:
+                return rel_normalized != ".." and not rel_normalized.startswith("../")
             for sub in self.allowed_subpaths:
                 sub = sub.rstrip("/")
                 sub_normalized = sub.replace(os.sep, "/")

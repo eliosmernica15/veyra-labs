@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
+import time
+import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Dict, Any
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Request, Depends, Header, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from ml.models.transformer import Config, VeyraPrime
 from ml.training.checkpoint import load_checkpoint
@@ -17,7 +23,17 @@ from ml.tokenizer.train_tokenizer import load_tokenizer
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
 
-app = FastAPI(title="Veyra Labs API", version="0.1.0")
+app = FastAPI(title="Veyra Labs API", version="0.2.0")
+
+# Security configuration
+API_HOST = os.getenv("VEYRA_API_HOST", "127.0.0.1")  # Default to localhost
+API_PORT = int(os.getenv("VEYRA_API_PORT", "8000"))
+API_KEY = os.getenv("VEYRA_API_KEY")  # Required for production; None = auth disabled for local dev
+CORS_ALLOW_ORIGINS = os.getenv("VEYRA_CORS_ORIGINS", "http://localhost:8501").split(",")  # Studio default
+TRUSTED_HOSTS = os.getenv("VEYRA_TRUSTED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+RATE_LIMIT_REQUESTS = int(os.getenv("VEYRA_RATE_LIMIT", "100"))  # requests per minute
+MAX_REQUEST_SIZE = int(os.getenv("VEYRA_MAX_REQUEST_SIZE", "1048576"))  # 1MB
+MAX_RESPONSE_SIZE = int(os.getenv("VEYRA_MAX_RESPONSE_SIZE", "10485760"))  # 10MB
 
 # Configurable paths from environment
 CHECKPOINT_DIR = Path(os.getenv("VEYRA_CHECKPOINT_DIR", "checkpoints"))
@@ -28,6 +44,174 @@ DATA_PATH = Path(os.getenv("VEYRA_DATASET_PROCESSED", "datasets/processed/train.
 _active_model: Optional[VeyraPrime] = None
 _active_config: Optional[Config] = None
 _active_tokenizer = None
+
+# Rate limiting storage (simple in-memory; use Redis for production)
+_rate_limit_store: Dict[str, list] = {}
+
+# Model lifecycle management
+_model_lifecycle = {
+    "model": None,
+    "config": None,
+    "tokenizer": None,
+    "checkpoint_path": None,
+    "loaded_at": None,
+    "is_loaded": False,
+}
+
+
+# Security Middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+)
+
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=TRUSTED_HOSTS,
+)
+
+
+# Security utilities
+async def verify_api_key(request: Request, authorization: Optional[str] = Header(None)) -> str:
+    """Verify API key if authentication is enabled."""
+    # Generate request ID for audit
+    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4())[:8])
+    request.state.request_id = request_id
+
+    # Check rate limit
+    client_ip = request.client.host if request.client else "unknown"
+    await check_rate_limit(client_ip, request_id)
+
+    # Verify API key if configured
+    if API_KEY:
+        if not authorization or not authorization.startswith("Bearer "):
+            logger.warning(f"[{request_id}] Missing or invalid Authorization header from {client_ip}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        token = authorization[7:]  # Remove "Bearer "
+        if not secrets.compare_digest(token, API_KEY):
+            logger.warning(f"[{request_id}] Invalid API key from {client_ip}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid API key",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    return request_id
+
+
+async def check_rate_limit(client_ip: str, request_id: str) -> None:
+    """Simple in-memory rate limiting."""
+    now = time.time()
+    minute_ago = now - 60
+
+    if client_ip not in _rate_limit_store:
+        _rate_limit_store[client_ip] = []
+
+    # Clean old entries
+    _rate_limit_store[client_ip] = [ts for ts in _rate_limit_store[client_ip] if ts > minute_ago]
+
+    if len(_rate_limit_store[client_ip]) >= RATE_LIMIT_REQUESTS:
+        logger.warning(f"[{request_id}] Rate limit exceeded for {client_ip}")
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded",
+        )
+
+    _rate_limit_store[client_ip].append(now)
+
+
+def get_model() -> tuple[VeyraPrime, Config, Any]:
+    """Get the loaded model, config, and tokenizer. Loads if not already loaded."""
+    global _model_lifecycle
+
+    if not _model_lifecycle["is_loaded"]:
+        # Load latest checkpoint
+        files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+        if not files:
+            raise HTTPException(status_code=404, detail="No checkpoint found in " + str(CHECKPOINT_DIR))
+
+        latest = files[0]
+        model, state, config = load_checkpoint(latest)
+
+        recorded_tokenizer = state.get("tokenizer_path")
+        tokenizer_override = os.getenv("VEYRA_TOKENIZER_PATH")
+        if recorded_tokenizer and tokenizer_override:
+            if Path(recorded_tokenizer).resolve() != Path(tokenizer_override).resolve():
+                raise HTTPException(status_code=409, detail="Configured tokenizer does not match the checkpoint")
+
+        tokenizer_path = Path(tokenizer_override or recorded_tokenizer or TOKENIZER_PATH)
+        if not tokenizer_path.exists():
+            raise HTTPException(status_code=404, detail="Tokenizer not found: " + str(tokenizer_path))
+
+        tokenizer = load_tokenizer(tokenizer_path)
+        if tokenizer.get_vocab_size() != config.vocab_size:
+            raise HTTPException(status_code=409, detail="Tokenizer vocabulary does not match the checkpoint")
+
+        _model_lifecycle["model"] = model
+        _model_lifecycle["config"] = config
+        _model_lifecycle["tokenizer"] = tokenizer
+        _model_lifecycle["checkpoint_path"] = str(latest)
+        _model_lifecycle["loaded_at"] = time.time()
+        _model_lifecycle["is_loaded"] = True
+
+        logger.info(f"Model loaded from {latest} (step {state.get('step')})")
+
+    return _model_lifecycle["model"], _model_lifecycle["config"], _model_lifecycle["tokenizer"]
+
+
+def reload_model() -> dict:
+    """Force reload the model from latest checkpoint."""
+    global _model_lifecycle
+    _model_lifecycle["is_loaded"] = False
+    model, config, tokenizer = get_model()
+    checkpoint = Path(_model_lifecycle["checkpoint_path"])
+    try:
+        _, state, _ = load_checkpoint(checkpoint)
+        step = state.get("step")
+    except Exception:
+        step = None
+    return {
+        "status": "reloaded",
+        "checkpoint": _model_lifecycle["checkpoint_path"],
+        "step": step,
+    }
+
+
+# Exception handler for secure error responses
+@app.exception_handler(Exception)
+async def secure_exception_handler(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", "unknown")
+    logger.error(f"[{request_id}] Unhandled exception: {type(exc).__name__}: {exc}")
+    # Never expose internal exception details in production
+    if os.getenv("VEYRA_DEBUG", "false").lower() in ("true", "1", "yes"):
+        return JSONResponse(
+            status_code=500,
+            content={"detail": f"Internal server error: {exc}", "request_id": request_id},
+        )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "request_id": request_id},
+    )
+
+
+# Request size limit middleware
+@app.middleware("http")
+async def limit_request_size(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length and int(content_length) > MAX_REQUEST_SIZE:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"Request too large (max {MAX_REQUEST_SIZE} bytes)"},
+        )
+    response = await call_next(request)
+    return response
 
 
 class GenerateRequest(BaseModel):

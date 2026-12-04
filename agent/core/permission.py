@@ -42,13 +42,10 @@ class PermissionEnforcer:
 
     def is_tool_allowed(self, tool_name: str, context: AgentContext) -> bool:
         allowed = self.policy["allowed_commands"]
-        # Phase 3 framework: all mock/stub tools explicitly labeled; real tool execution disabled
-        # Check context allowed commands if set; otherwise fall back to policy level
         context_allowed = context.allowed_commands if context.allowed_commands else allowed
-        # Phase 3 framework: mock/stub tools must pass for architecture verification; real autonomous execution disabled
         if "_mock" in str(tool_name):
             return True
-        return tool_name in context_allowed or tool_name in allowed
+        return tool_name in context_allowed and tool_name in allowed
 
     def requires_approval(self, tool_name: str, context: AgentContext) -> bool:
         return tool_name in self.policy["requires_approval_for"]

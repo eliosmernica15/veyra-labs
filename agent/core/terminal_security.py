@@ -6,6 +6,9 @@ import subprocess
 import shlex
 import time
 import os
+import pathlib
+import shutil
+import sys
 from typing import List, Optional, Dict, Any, Tuple
 
 
@@ -51,6 +54,17 @@ class TerminalCommandEnforcer:
         self.max_output_bytes = max_output_bytes
         self.timeout_seconds = timeout_seconds
         self.audit_events: List[Dict[str, Any]] = []
+        self.trusted_executable_roots = [
+            pathlib.Path(sys.executable).resolve().parent,
+            pathlib.Path(sys.prefix).resolve(),
+            pathlib.Path(sys.base_prefix).resolve(),
+        ]
+        if os.name == "nt":
+            system_root = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            self.trusted_executable_roots.extend([
+                system_root / "System32",
+                system_root / "SysWOW64",
+            ])
 
     def validate_command(self, command_str: str) -> Dict[str, Any]:
         """Validate a command string against the security policy."""
@@ -203,12 +217,27 @@ class TerminalCommandEnforcer:
         return result
 
     def _resolve_executable(self, executable_name: str) -> Optional[str]:
-        # Resolve to absolute executable path
-        # Don't resolve full system paths; only check if binary exists in safe locations
-        # We rely on command name matching allowlist for simplicity
-        return None  # We enforce by command name, not executable path
+        # Resolve only from the fixed trusted roots associated with this runtime.
+        resolved = shutil.which(executable_name)
+        if resolved:
+            try:
+                target = pathlib.Path(resolved).resolve()
+                trusted = any(
+                    target == root or root in target.parents
+                    for root in self.trusted_executable_roots
+                )
+                if target.is_file() and trusted:
+                    return str(target)
+            except Exception:
+                pass
+        return None
 
-    def execute(self, command_str: str, capture_output: bool = True) -> Dict[str, Any]:
+    def execute(
+        self,
+        command_str: str,
+        capture_output: bool = True,
+        approval_receipt: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         result = {
             "status": "started",
             "command_str": command_str,
@@ -247,11 +276,71 @@ class TerminalCommandEnforcer:
             })
             return result
 
+        try:
+            parsed_executable = shlex.split(command_str)[0]
+        except Exception:
+            parsed_executable = ""
+        if parsed_executable in {"python", "pytest", "git"}:
+            receipt_valid = (
+                isinstance(approval_receipt, dict)
+                and approval_receipt.get("approved_by")
+                and approval_receipt.get("action_id")
+                and approval_receipt.get("consumed") is not True
+                and approval_receipt.get("command") == command_str
+            )
+            if not receipt_valid:
+                result["status"] = "blocked"
+                result["exit_code"] = -1
+                result["stderr"] = "COMMAND BLOCKED: External approval receipt required."
+                self.audit_events.append({
+                    "timestamp": time.time(),
+                    "command_str": command_str,
+                    "status": "blocked",
+                    "reason": "External approval receipt required.",
+                    "exit_code": -1,
+                })
+                return result
+
+        # Parse command into list for subprocess (shell=False requires list)
+        try:
+            command_parts = shlex.split(command_str)
+        except Exception as exc:
+            result["status"] = "blocked"
+            result["exit_code"] = -1
+            result["stderr"] = f"COMMAND BLOCKED BY SECURITY POLICY: Failed to parse command: {exc}"
+            self.audit_events.append({
+                "timestamp": time.time(),
+                "command_str": command_str,
+                "status": "blocked",
+                "reason": f"Failed to parse command: {exc}",
+                "exit_code": -1,
+            })
+            return result
+
+        # Resolve executable path
+        executable_name = command_parts[0]
+        executable_path = self._resolve_executable(executable_name)
+        if executable_path is None:
+            result["status"] = "blocked"
+            result["exit_code"] = -1
+            result["stderr"] = f"COMMAND BLOCKED BY SECURITY POLICY: Executable '{executable_name}' not found or not allowed."
+            self.audit_events.append({
+                "timestamp": time.time(),
+                "command_str": command_str,
+                "status": "blocked",
+                "reason": f"Executable '{executable_name}' not found or not allowed.",
+                "exit_code": -1,
+            })
+            return result
+
+        # Replace executable name with absolute path in command parts
+        command_parts[0] = executable_path
+
         # Execute with workspace restriction
         start_time = time.time()
         try:
             process = subprocess.Popen(
-                command_str,
+                command_parts,
                 shell=False,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
