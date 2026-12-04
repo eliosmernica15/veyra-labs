@@ -1,0 +1,12 @@
+{
+  "checkpoint": "checkpoint_final.pt",
+  "step": 35,
+  "avg_loss": 1.97492458820343,
+  "perplexity": 7.206076210176465,
+  "samples_evaluated": 5,
+  "tokenizer_roundtrip_ok": true,
+  "checkpoint_load_equivalence": true,
+  "vocab_size": 155,
+  "context_length": 128,
+  "model_params_estimated": 564992
+}
