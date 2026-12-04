@@ -12,6 +12,7 @@ from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.secret_redaction import SecretRedactor
 from agent.core.resource_limits import ResourceLimits
 from agent.core.prompt_injection import PromptInjectionFilter
+from agent.core.safeguard_protection import SafeguardProtection
 
 
 class RealFileTools:
@@ -42,6 +43,7 @@ class RealFileTools:
         self.redactor = SecretRedactor()
         self.limits = ResourceLimits()
         self.filter = PromptInjectionFilter()
+        self.safeguard = SafeguardProtection()
 
     # ------------------------------------------------------------------
     # Read file
@@ -119,6 +121,7 @@ class RealFileTools:
             injection_attempts = self.filter.detect_injection_attempts(result["content"])
             if injection_attempts:
                 result["injection_attempts_detected"] = injection_attempts
+                result["content"] = self.filter.sanitize_for_model_input(result["content"])
             # Resource limits
             if not self.limits.check_output_size(result["content"]):
                 result["content"] = self.limits.truncate_output(result["content"])
@@ -197,6 +200,12 @@ class RealFileTools:
             "status": "blocked",
             "audit_logged": False,
         }
+        safeguard = self.safeguard.check_write_permission(path)
+        if not safeguard["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = safeguard["reason"]
+            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
+            return result
         # Check approval
         approval_granted = False
         if requires_approval:
@@ -256,6 +265,12 @@ class RealFileTools:
             "status": "blocked",
             "audit_logged": False,
         }
+        safeguard = self.safeguard.check_write_permission(path)
+        if not safeguard["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = safeguard["reason"]
+            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
+            return result
         approval_granted = False
         if requires_approval:
             approval_granted = self.permissions._explicit_approvals.get("modify_file", False)

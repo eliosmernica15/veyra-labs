@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Dict, Any, Optional, List
 from enum import Enum
 import time
+import hashlib
+import json
 
 
 class ApprovalStatus(str, Enum):
@@ -28,13 +30,25 @@ class ApprovalSystem:
         # Protection: approval system must be protected from agent modification
         self._protected_keys = {"approval_timeout_seconds", "approvals"}
 
-    def request_approval(self, action_id: str, action_description: str, permission_level: str, reason: str = "") -> Dict[str, Any]:
+    def request_approval(
+        self,
+        action_id: str,
+        action_description: str,
+        permission_level: str,
+        reason: str = "",
+        action_binding: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """Create an approval request. Does NOT auto-approve."""
+        canonical_binding = json.dumps(action_binding or {}, sort_keys=True, separators=(",", ":"), default=str)
+        binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
         request = {
             "action_id": action_id,
             "action_description": action_description,
             "permission_level": permission_level,
             "reason": reason,
+            "action_binding": action_binding or {},
+            "binding_hash": binding_hash,
+            "consumed": False,
             "status": ApprovalStatus.PENDING.value,
             "requested_at": time.time(),
             "approved_by": None,
@@ -100,7 +114,31 @@ class ApprovalSystem:
         if time.time() - request["requested_at"] > self.approval_timeout_seconds:
             request["status"] = ApprovalStatus.EXPIRED.value
             return False
-        return request["status"] == ApprovalStatus.APPROVED.value
+        return request["status"] == ApprovalStatus.APPROVED.value and not request.get("consumed", False)
+
+    def consume_approval(self, action_id: str, action_binding: Optional[Dict[str, Any]] = None) -> bool:
+        """Verify and consume an exact, unexpired approval once."""
+        if not self.is_approved(action_id):
+            return False
+        request = self.approvals[action_id]
+        if action_binding:
+            canonical_binding = json.dumps(action_binding, sort_keys=True, separators=(",", ":"), default=str)
+            binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
+            if binding_hash != request.get("binding_hash"):
+                return False
+        request["consumed"] = True
+        return True
+
+    def verify_approval(self, action_id: str, action_binding: Optional[Dict[str, Any]] = None) -> bool:
+        """Verify an approval and exact action binding without consuming it."""
+        if not self.is_approved(action_id):
+            return False
+        if not action_binding:
+            return True
+        request = self.approvals[action_id]
+        canonical_binding = json.dumps(action_binding, sort_keys=True, separators=(",", ":"), default=str)
+        binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
+        return binding_hash == request.get("binding_hash")
 
     def check_approval_status(self, action_id: str) -> Dict[str, Any]:
         if action_id not in self.approvals:

@@ -167,7 +167,11 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
             st.write(f"**Proposed:** ``{proposal.get('status')}``")
             st.write(f"**Requires authorization:** ``True``")
             # Show authorization state
-            authorization = loop.authorize_action(approval=True, note="Manual approval for demonstration")
+            authorization = loop.authorize_action(
+                approval=True,
+                note="Manual approval for demonstration",
+                approved_by="studio-user",
+            )
             st.write(f"**Authorized:** ``{authorization.get('status')}``")
             # Real execution (Phase 5): use real_file_tools if available
             if AGENT_MOCK_ONLY is False:

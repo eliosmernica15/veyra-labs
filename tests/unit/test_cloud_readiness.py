@@ -23,7 +23,7 @@ def test_portable_checkpoint_load():
     assert config.vocab_size > 0
 
 
-def test_checkpoint_resume_on_cpu():
+def test_checkpoint_resume_on_cpu(tmp_path):
     # Verify resume from checkpoint works and uses CPU safely
     checkpoint_path = Path("checkpoints/checkpoint_step_30.pt")
     if not checkpoint_path.exists():
@@ -35,6 +35,7 @@ def test_checkpoint_resume_on_cpu():
         batch_size=2,
         lr=1e-3,
         resume_from=checkpoint_path,
+        output_dir=tmp_path,
     )
     assert result_path.exists()
     assert len(losses) == 5
