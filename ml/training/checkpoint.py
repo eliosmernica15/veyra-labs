@@ -19,24 +19,49 @@ def save_checkpoint(path: Path, model: VeyraPrime, optimizer, step: int, tokeniz
             "num_layers": model.config.num_layers,
             "num_heads": model.config.num_heads,
             "hidden_dim": model.config.hidden_dim,
+            "dropout": model.config.dropout,
+            "positional_encoding": getattr(model.config, "positional_encoding", "learned"),
+            "normalization": getattr(model.config, "normalization", "layernorm"),
+            "feed_forward_type": getattr(model.config, "feed_forward_type", "gelu"),
+            "num_kv_heads": getattr(model.config, "num_kv_heads", model.config.num_heads),
+            **(
+                {"architecture_version": model.config.architecture_version}
+                if hasattr(model.config, "architecture_version")
+                else {}
+            ),
         },
         "tokenizer_path": tokenizer_path,
         "vocab_size": vocab_size,
         "losses": losses,
     }
-    torch.save(state, str(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as checkpoint_file:
+        torch.save(state, checkpoint_file)
     return path
 
 
 def load_checkpoint(path: Path, model: VeyraPrime | None = None):
     # Portable load: map_location ensures checkpoint saved on GPU can load on CPU and vice versa
-    state = torch.load(str(path), weights_only=False, map_location="cpu")
-    vocab_from_checkpoint = state.get("vocab_size", state.get("config", {}).get("vocab_size", 4096))
-    config = Config(vocab_size=vocab_from_checkpoint)
-    if "config" in state:
-        for k, v in state["config"].items():
-            if hasattr(config, k) and k != "vocab_size":
-                setattr(config, k, v)
+    state = torch.load(str(path), weights_only=True, map_location="cpu")
+    checkpoint_config = state.get("config", {})
+    vocab_from_checkpoint = state.get("vocab_size", checkpoint_config.get("vocab_size", 4096))
+    # Older checkpoints predate these architecture switches and must retain the
+    # state-dict layout used by their original model implementation.
+    config_values = {
+        key: checkpoint_config[key]
+        for key in (
+            "context_length", "embed_dim", "num_layers", "num_heads", "hidden_dim",
+            "dropout", "positional_encoding", "normalization", "feed_forward_type",
+            "num_kv_heads", "architecture_version",
+        )
+        if key in checkpoint_config
+    }
+    config_values["vocab_size"] = vocab_from_checkpoint
+    config_values.setdefault("positional_encoding", "learned")
+    config_values.setdefault("normalization", "layernorm")
+    config_values.setdefault("feed_forward_type", "gelu")
+    config_values.setdefault("num_kv_heads", checkpoint_config.get("num_heads", 4))
+    config = Config(**config_values)
     # Ensure vocab size from dataset is preserved
     config.vocab_size = vocab_from_checkpoint
     # Recompute derived value when embed_dim/num_heads changed via setattr
@@ -45,7 +70,7 @@ def load_checkpoint(path: Path, model: VeyraPrime | None = None):
         assert config.head_dim * config.num_heads == config.embed_dim, f"head_dim mismatch: {config.embed_dim} / {config.num_heads}"
     if model is None:
         model = VeyraPrime(config)
-    model.load_state_dict(state["model_state_dict"], strict=False)
+    model.load_state_dict(state["model_state_dict"], strict=True)
     # Use portable device: prefer CUDA when available, else CPU
     config.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     # Ensure vocab consistency

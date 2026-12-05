@@ -150,7 +150,7 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
 
     # Show agent framework state
     try:
-        from agent.core.agent_state import AgentTask, AgentStatus
+        from agent.core.agent_state import AgentTask, AgentContext
         from agent.core.loop import AgentLoop
         from agent.core.audit_crypto import CryptographicAuditLogger
         import tempfile
@@ -160,37 +160,27 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
         st.write("### Agent Loop State")
         with tempfile.TemporaryDirectory() as td:
             audit = CryptographicAuditLogger(log_path=PathLib(td) / "audit.jsonl")
-            task = AgentTask(objective=user_task or "Inspect workspace", max_iterations=3, timeout_seconds=120, permission_level="restricted")
-            loop = AgentLoop(task=task, context={"permission_level": "restricted"}, audit_logger=audit)
-            # Show proposed action
-            proposal = loop.propose_action(description="Inspect workspace and report status.")
+            task = AgentTask(
+                objective=user_task or "Inspect workspace",
+                max_iterations=3,
+                timeout_seconds=120,
+                permission_level="restricted",
+                mock_only=True,
+            )
+            loop = AgentLoop(
+                task=task,
+                context=AgentContext(permission_level="restricted"),
+                audit_logger=audit,
+            )
+            demo = loop.step()
+            proposal = demo["proposed"]
+            authorization = demo["authorized"]
+            execution_result = demo["executed"]
+            verification = demo["verified"]
             st.write(f"**Proposed:** ``{proposal.get('status')}``")
             st.write(f"**Requires authorization:** ``True``")
-            # Show authorization state
-            authorization = loop.authorize_action(
-                approval=True,
-                note="Manual approval for demonstration",
-                approved_by="studio-user",
-            )
             st.write(f"**Authorized:** ``{authorization.get('status')}``")
-            # Real execution (Phase 5): use real_file_tools if available
-            if AGENT_MOCK_ONLY is False:
-                execution_result = loop.execute_action(mock_only=False)
-                st.write(f"**Executed:** ``Real restricted execution``")
-                if execution_result.get("execution_result") is not None:
-                    res = execution_result.get("execution_result")
-                    st.write(f"**Result status:** ``{res.get('status', 'unknown')}``")
-                    if res.get("allowed"):
-                        st.success(f"Operation permitted at permission level restricted.")
-                    else:
-                        st.warning(f"Operation blocked: ``{res.get('reason', 'Unknown')}``")
-                else:
-                    st.info("Real execution not supported for this action (requires supported tool interface).")
-            else:
-                execution_result = loop.execute_action(mock_only=True)
-                st.write(f"**Executed:** ``Mock (AGENT_MOCK_ONLY={AGENT_MOCK_ONLY})``")
-            # Verification
-            verification = loop.verify_result()
+            st.write("**Executed:** ``Mock only (demo task; no real actions)``")
             verified_state = verification.get("verified_result", {})
             st.write("**Verification:**")
             st.metric("Audit Complete", verified_state.get("audit_complete", False))
@@ -217,9 +207,11 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
         approval_demo.request_approval("demo_action_1", "Modify workspace file", "restricted")
         status_before = approval_demo.check_approval_status("demo_action_1")
         st.write(f"Approval status (before user action): ``{status_before['status']}``")
-        # Simulate user approval
-        grant = approval_demo.approve_action("demo_action_1", approved_by="user", note="Manual approval for Phase 5 demonstration")
-        st.write(f"After user approval: ``{grant.get('status')}``")
+        grant = approval_demo.approve_action(
+            "demo_action_1",
+            receipt={"action_id": "demo_action_1", "approved_by": "studio-user"},
+        )
+        st.write(f"Without a configured external receipt verifier, approval is denied: ``{grant.get('status')}``")
         st.write(f"Agent self-approval prevented: ``{approval_demo.is_approved('demo_action_2') if 'demo_action_2' not in approval_demo.approvals else 'N/A'}``")
     except Exception as exc:
         st.warning(f"Approval demonstration unavailable: {exc}")
@@ -244,7 +236,7 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
         create_result = real_tools.create_file("tests/test_demo.txt", content="Phase 5 real execution test.", requires_approval=True)
         st.write(f"Create `tests/test_demo.txt`: ``{create_result.get('status')}``")
         if create_result.get("allowed") is False:
-            st.info("Create blocked by default (approval required). Use `set_explicit_approval('create_file')` for user authorization.")
+            st.info("Create is blocked without a one-time external receipt bound to this exact operation.")
     except Exception as exc:
         st.warning(f"Real file tools unavailable: {exc}")
 

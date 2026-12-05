@@ -186,10 +186,10 @@ def test_generate_stops_at_eos(monkeypatch):
     model = VeyraPrime(Config(vocab_size=32, context_length=8, embed_dim=16,
                               num_layers=1, num_heads=2, hidden_dim=32))
 
-    def eos_only_logits(idx):
+    def eos_only_logits(idx, past_key_values=None, use_cache=False):
         logits = torch.zeros((idx.shape[0], idx.shape[1], 32))
         logits[..., 0] = 20
-        return logits
+        return (logits, ()) if use_cache else logits
 
     monkeypatch.setattr(model, "forward", eos_only_logits)
     result = model.generate(torch.tensor([[2, 3]]), max_new_tokens=5, top_k=1,

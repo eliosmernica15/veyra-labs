@@ -55,7 +55,9 @@ def _write_checkpoint(
     checkpoint_tokenizer_hash: str | None = None,
 ) -> VeyraPrime:
     config = Config(vocab_size=16, context_length=8, embed_dim=16,
-                    num_layers=1, num_heads=2, hidden_dim=32, dropout=0.3)
+                    num_layers=1, num_heads=2, hidden_dim=32, dropout=0.3,
+                    positional_encoding="learned", normalization="layernorm",
+                    feed_forward_type="gelu")
     model = VeyraPrime(config)
     torch.save({
         "model_state_dict": model.state_dict(),
@@ -182,6 +184,13 @@ def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tm
     assert state["validation_losses"][0]["step"] == 1
     assert state["validation_losses"][0]["loss"] > 0
     assert state["validation_dataset_file_sha256"] == hashlib.sha256(val_path.read_bytes()).hexdigest()
+    assert state["gradient_norm"] > 0
+    assert state["tokens_per_second"] > 0
+    assert state["hardware_info"]["device"] == "cpu"
+    assert state["config"]["positional_encoding"] == "learned"
+    assert state["config"]["normalization"] == "layernorm"
+    assert state["config"]["feed_forward_type"] == "gelu"
+    assert state["config"]["num_kv_heads"] == state["config"]["num_heads"]
 
     checkpoint_hash = hashlib.sha256(result_path.read_bytes()).hexdigest()
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
@@ -196,6 +205,79 @@ def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tm
             seed=seed,
         )
     assert hashlib.sha256(result_path.read_bytes()).hexdigest() == checkpoint_hash
+
+
+def test_warmup_cosine_scheduler_state_restores_on_resume(tmp_path, monkeypatch):
+    train_path = tmp_path / "train.pkl"
+    with train_path.open("wb") as output:
+        pickle.dump({"samples": _samples(), "vocab_size": 16, "context_length": 8}, output)
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+
+    first_path, _, _ = train(
+        data_path=train_path,
+        output_dir=tmp_path / "first",
+        steps=3,
+        batch_size=1,
+        checkpoint_interval=1,
+        lr=0.01,
+        warmup_steps=1,
+        seed=3,
+    )
+    initial_state = torch.load(first_path, weights_only=True, map_location="cpu")
+    assert initial_state["config"]["positional_encoding"] == "rope"
+    assert initial_state["config"]["normalization"] == "rmsnorm"
+    assert initial_state["config"]["feed_forward_type"] == "swiglu"
+    assert initial_state["config"]["num_kv_heads"] == initial_state["config"]["num_heads"]
+    checkpoint_path = tmp_path / "first" / "checkpoint_step_1.pt"
+    first_state = torch.load(checkpoint_path, weights_only=True, map_location="cpu")
+    assert first_state["lr_schedule"] == "warmup_cosine"
+    assert first_state["scheduler_state_dict"] == {
+        "step": 1,
+        "total_steps": 3,
+        "warmup_steps": 1,
+        "base_lr": 0.01,
+    }
+
+    resumed_path, _, _ = train(
+        resume_from=checkpoint_path,
+        data_path=train_path,
+        output_dir=tmp_path / "resumed",
+        steps=1,
+        batch_size=1,
+        checkpoint_interval=1,
+        seed=3,
+    )
+    resumed_state = torch.load(resumed_path, weights_only=True, map_location="cpu")
+    assert resumed_state["scheduler_state_dict"]["step"] == 2
+    assert resumed_state["scheduler_state_dict"]["total_steps"] == 3
+    assert resumed_state["lr_schedule"] == "warmup_cosine"
+
+
+@pytest.mark.parametrize("failure", ["loss", "gradient"])
+def test_training_fails_on_nonfinite_loss_or_gradient(tmp_path, monkeypatch, failure):
+    train_path = tmp_path / "train.pkl"
+    with train_path.open("wb") as output:
+        pickle.dump({"samples": _samples(), "vocab_size": 16, "context_length": 8}, output)
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+    original_compute_loss = VeyraPrime.compute_loss
+
+    def failing_compute_loss(model, batch):
+        loss = original_compute_loss(model, batch)
+        if failure == "loss":
+            return loss * float("nan")
+        parameter = next(model.parameters())
+        parameter.register_hook(lambda gradient: torch.full_like(gradient, float("nan")))
+        return loss
+
+    monkeypatch.setattr(VeyraPrime, "compute_loss", failing_compute_loss)
+    with pytest.raises(FloatingPointError, match="Nonfinite training loss|Nonfinite gradient"):
+        train(
+            data_path=train_path,
+            output_dir=tmp_path / "candidate",
+            steps=1,
+            batch_size=1,
+            checkpoint_interval=1,
+        )
 
 
 def test_train_rejects_split_leakage_and_checkpoint_tokenizer_mismatch(tmp_path, monkeypatch):

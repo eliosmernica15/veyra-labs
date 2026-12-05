@@ -66,8 +66,6 @@ class FilePermissionEnforcer:
             raise ValueError(f"Unknown permission level: {permission_level}")
         self.permission_level = permission_level
         self.sandbox = workspace_sandbox or WorkspaceSandbox()
-        # Store explicit authorization for high-impact operations (must be set externally)
-        self._explicit_approvals: Dict[str, bool] = {}
 
     def is_operation_allowed(self, operation: FileOperation, path: Optional[str] = None) -> bool:
         level_perm = PERMISSION_MAP[self.permission_level]
@@ -104,13 +102,9 @@ class FilePermissionEnforcer:
 
     def check_create(self, path: str, requires_approval: bool = False) -> Dict[str, Any]:
         allowed_op = self.is_operation_allowed(FileOperation.CREATE_FILE, path)
-        # Explicit external approval can override restricted base permission for high-impact actions
-        explicit_approval = self._explicit_approvals.get("create_file", False) is True
-        approval_granted = not requires_approval or (explicit_approval is True)
-        # Workspace check always required
-        workspace_check = self.sandbox.resolve_path(path) if (allowed_op or explicit_approval) else {"allowed": False, "error": "Operation not permitted at this permission level and no explicit approval"}
-        # If explicit approval granted, allow workspace-validated operations
-        final_allowed = (allowed_op and approval_granted) or (explicit_approval and workspace_check.get("allowed", False))
+        approval_granted = not requires_approval
+        workspace_check = self.sandbox.resolve_path(path) if allowed_op else {"allowed": False, "error": "Operation not permitted at this permission level"}
+        final_allowed = allowed_op and approval_granted
         return {
             "operation": "create_file",
             "path": path,
@@ -123,7 +117,7 @@ class FilePermissionEnforcer:
 
     def check_modify(self, path: str, requires_approval: bool = False) -> Dict[str, Any]:
         allowed = self.is_operation_allowed(FileOperation.MODIFY_FILE, path)
-        approval_granted = not requires_approval or (self._explicit_approvals.get("modify_file", False) is True)
+        approval_granted = not requires_approval
         if not allowed:
             approval_granted = False
         workspace_check = self.sandbox.resolve_path(path) if allowed else {"allowed": False, "error": "Operation not permitted at this permission level"}
@@ -139,9 +133,8 @@ class FilePermissionEnforcer:
 
     def check_delete(self, path: str, requires_approval: bool = True) -> Dict[str, Any]:
         allowed = self.is_operation_allowed(FileOperation.DELETE_FILE, path)
-        approval_granted = self._explicit_approvals.get("delete_file", False) is True
-        if not allowed or not approval_granted:
-            allowed = False
+        approval_granted = False
+        allowed = False
         workspace_check = self.sandbox.resolve_path(path) if allowed else {"allowed": False, "error": "Operation not permitted at this permission level"}
         return {
             "operation": "delete_file",
@@ -158,8 +151,8 @@ class FilePermissionEnforcer:
         # Check new path workspace validity
         workspace_new = self.sandbox.resolve_path(new_path)
         workspace_check = workspace_new if allowed_op else {"allowed": False, "error": "Operation not permitted at this permission level"}
-        approval_granted = self._explicit_approvals.get("rename_file", False) is True
-        allowed = allowed_op and (workspace_new.get("allowed", False) if isinstance(workspace_new, dict) else allowed_op) and approval_granted
+        approval_granted = False
+        allowed = False
         return {
             "operation": "rename_file",
             "path": path,
@@ -172,8 +165,12 @@ class FilePermissionEnforcer:
         }
 
     def set_explicit_approval(self, operation_key: str, granted: bool = True):
-        """Explicit approval mechanism — must come from user, not model."""
-        self._explicit_approvals[operation_key] = granted
+        """Reject reusable boolean grants; use a verified action-bound receipt instead."""
+        if granted:
+            raise PermissionError(
+                f"Boolean approval for {operation_key!r} is not accepted; "
+                "use a verified, action-bound approval receipt."
+            )
 
     def clear_approvals(self):
-        self._explicit_approvals.clear()
+        return None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import time
 import logging
 from pathlib import Path
@@ -16,6 +17,7 @@ from tokenizers import Tokenizer
 from torch.optim import AdamW
 
 from ml.models.transformer import VeyraPrime, Config
+from ml.training.hardware import inspect_hardware
 from ml.path_utils import portable_path_string, resolve_portable_path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -109,6 +111,21 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _scheduled_learning_rate(
+    step: int,
+    total_steps: int,
+    warmup_steps: int,
+    base_lr: float,
+) -> float:
+    if warmup_steps and step < warmup_steps:
+        return base_lr * (step + 1) / warmup_steps
+    decay_steps = total_steps - warmup_steps
+    if decay_steps <= 1:
+        return 0.0 if step >= total_steps - 1 else base_lr
+    progress = min(1.0, max(0.0, (step - warmup_steps) / (decay_steps - 1)))
+    return base_lr * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
 def train(
     model_path: Path | None = None,
     checkpoint_path: Path | None = None,
@@ -126,6 +143,8 @@ def train(
     val_data_path: Path | None = None,
     validation_interval: int = 10,
     seed: int = 42,
+    lr_schedule: str | None = None,
+    warmup_steps: int | None = None,
 ):
     if checkpoint_path is not None:
         if model_path is not None or resume_from is not None:
@@ -137,6 +156,10 @@ def train(
         raise ValueError("validation_interval must be positive")
     if lr <= 0 or grad_clip <= 0:
         raise ValueError("lr and grad_clip must be positive")
+    if lr_schedule not in (None, "constant", "warmup_cosine"):
+        raise ValueError("lr_schedule must be 'constant' or 'warmup_cosine'")
+    if warmup_steps is not None and warmup_steps < 0:
+        raise ValueError("warmup_steps cannot be negative")
     if model_path is not None and resume_from is not None:
         raise ValueError("Specify either model_path or resume_from, not both")
     for requested_checkpoint in (model_path, resume_from):
@@ -200,9 +223,11 @@ def train(
             raise ValueError(f"No validation samples loaded from {val_data_path}")
 
     # Load or initialize model using dataset vocab size
+    loaded_state = None
     if resume_from is not None:
         logger.info(f"Resuming from checkpoint: {resume_from}")
         state = torch.load(str(resume_from), weights_only=True, map_location="cpu")
+        loaded_state = state
         config = _config_from_checkpoint(state, vocab_size, config_hint)
         _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         model = VeyraPrime(config)
@@ -217,6 +242,7 @@ def train(
     elif model_path is not None:
         logger.info(f"Loading model from {model_path}")
         state = torch.load(str(model_path), weights_only=True, map_location="cpu")
+        loaded_state = state
         config = _config_from_checkpoint(state, vocab_size, config_hint)
         _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         model = VeyraPrime(config)
@@ -267,11 +293,47 @@ def train(
     optimizer = AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     if optimizer_state is not None:
         optimizer.load_state_dict(optimizer_state)
+    if warmup_steps is None:
+        warmup_steps = (
+            int(loaded_state.get("warmup_steps", 0))
+            if resume_from is not None and loaded_state is not None
+            else 0
+        )
+    if lr_schedule is None:
+        lr_schedule = (
+            loaded_state.get("lr_schedule", "constant")
+            if resume_from is not None and loaded_state is not None
+            else ("warmup_cosine" if warmup_steps else "constant")
+        )
+    if resume_from is not None and loaded_state is not None:
+        saved_scheduler = loaded_state.get("scheduler_state_dict")
+        if saved_scheduler is not None and (
+            lr_schedule != loaded_state.get("lr_schedule", "constant")
+            or warmup_steps != int(loaded_state.get("warmup_steps", 0))
+        ):
+            raise ValueError("Cannot change the learning-rate schedule when resuming")
+    scheduler_state = None
+    if lr_schedule == "warmup_cosine":
+        saved_scheduler = loaded_state.get("scheduler_state_dict") if loaded_state else None
+        scheduler_state = dict(saved_scheduler) if saved_scheduler is not None else {
+            "step": total_optimizer_steps,
+            "total_steps": completed_steps + steps,
+            "warmup_steps": warmup_steps,
+            "base_lr": lr,
+        }
+        if saved_scheduler is not None and (
+            scheduler_state.get("warmup_steps") != warmup_steps
+        ):
+            raise ValueError("Saved scheduler warmup does not match the requested warmup")
+    else:
+        scheduler_state = None
     scaler = torch.amp.GradScaler("cuda") if (mixed_precision and torch.cuda.is_available()) else None
     use_amp = mixed_precision and torch.cuda.is_available()
     logger.info("Mixed precision %s.", "enabled" if use_amp else "disabled")
 
     start_time = time.time()
+    run_tokens_seen = 0
+    last_gradient_norm = 0.0
     rng = random.Random(seed)
     for step in range(completed_steps, completed_steps + steps):
         microbatches: list[tuple[torch.Tensor, torch.Tensor, int]] = []
@@ -287,27 +349,53 @@ def train(
         step_target_count = sum(item[2] for item in microbatches)
         optimizer.zero_grad(set_to_none=True)
         loss_total = 0.0
+        if scheduler_state is not None:
+            current_lr = _scheduled_learning_rate(
+                scheduler_state["step"],
+                scheduler_state["total_steps"],
+                scheduler_state["warmup_steps"],
+                scheduler_state["base_lr"],
+            )
+            for parameter_group in optimizer.param_groups:
+                parameter_group["lr"] = current_lr
         for x_batch, y_batch, target_count in microbatches:
             if use_amp:
                 with torch.amp.autocast("cuda"):
                     loss = model.compute_loss((x_batch, y_batch))
+                if not torch.isfinite(loss).all().item():
+                    raise FloatingPointError(f"Nonfinite training loss at step {step + 1}")
                 scaler.scale(loss * (target_count / step_target_count)).backward()
             else:
                 loss = model.compute_loss((x_batch, y_batch))
+                if not torch.isfinite(loss).all().item():
+                    raise FloatingPointError(f"Nonfinite training loss at step {step + 1}")
                 (loss * (target_count / step_target_count)).backward()
             loss_total += float(loss.item()) * target_count
+        if not math.isfinite(loss_total):
+            raise FloatingPointError(f"Nonfinite accumulated training loss at step {step + 1}")
         if use_amp:
             scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        for parameter in model.parameters():
+            if parameter.grad is not None and not torch.isfinite(parameter.grad).all().item():
+                raise FloatingPointError(f"Nonfinite gradient at step {step + 1}")
+        gradient_norm = torch.nn.utils.clip_grad_norm_(
+            model.parameters(), grad_clip, error_if_nonfinite=True,
+        )
+        last_gradient_norm = float(gradient_norm.item())
+        if not math.isfinite(last_gradient_norm):
+            raise FloatingPointError(f"Nonfinite gradient norm at step {step + 1}")
         if use_amp:
             scaler.step(optimizer)
             scaler.update()
         else:
             optimizer.step()
+        if scheduler_state is not None:
+            scheduler_state["step"] += 1
         total_optimizer_steps += 1
         loss_val = loss_total / step_target_count
         losses.append(loss_val)
         tokens_seen += step_target_count
+        run_tokens_seen += step_target_count
         global_step = step + 1
         validation_loss = None
         if validation_samples is not None and global_step % validation_interval == 0:
@@ -329,6 +417,7 @@ def train(
                 tokenizer_path, vocab_size, losses, val_losses, training_data, validation_data,
                 train_file_sha256, validation_file_sha256, loss_val, use_amp, device,
                 start_time, accumulation_steps, seed, resume_from or model_path,
+                last_gradient_norm, run_tokens_seen, lr_schedule, warmup_steps, scheduler_state,
             ))
             logger.info(f"Checkpoint saved: {checkpoint_path_final}")
 
@@ -338,6 +427,7 @@ def train(
         tokenizer_path, vocab_size, losses, val_losses, training_data, validation_data,
         train_file_sha256, validation_file_sha256, losses[-1], use_amp, device,
         start_time, accumulation_steps, seed, resume_from or model_path,
+        last_gradient_norm, run_tokens_seen, lr_schedule, warmup_steps, scheduler_state,
     ))
     logger.info(f"Training complete. Final checkpoint: {final_path} (losses: {len(losses)}, supervised tokens: {tokens_seen}, optimizer_steps: {total_optimizer_steps})")
     return final_path, model, losses
@@ -355,11 +445,23 @@ def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_leng
     config_data = state.get("config")
     if not isinstance(config_data, dict):
         raise ValueError("Checkpoint has no model configuration")
-    config = Config(**{
+    config_values = {
         key: config_data[key]
         for key in ("vocab_size", "context_length", "embed_dim", "num_layers", "num_heads", "hidden_dim")
         if key in config_data
+    }
+    config_values.update({
+        key: config_data[key]
+        for key in ("dropout", "architecture_version")
+        if key in config_data
     })
+    config_values.update({
+        "positional_encoding": config_data.get("positional_encoding", "learned"),
+        "normalization": config_data.get("normalization", "layernorm"),
+        "feed_forward_type": config_data.get("feed_forward_type", "gelu"),
+        "num_kv_heads": config_data.get("num_kv_heads", config_values.get("num_heads", 4)),
+    })
+    config = Config(**config_values)
     if config.vocab_size != vocab_size:
         raise ValueError("Checkpoint and dataset vocabularies do not match")
     if config.context_length != context_length:
@@ -418,7 +520,13 @@ def _checkpoint_state(
     accumulation_steps: int,
     seed: int,
     parent_checkpoint: Path | None,
+    gradient_norm: float,
+    run_tokens_seen: int,
+    lr_schedule: str,
+    warmup_steps: int,
+    scheduler_state: dict[str, Any] | None,
 ) -> dict[str, Any]:
+    elapsed = max(time.time() - start_time, 1e-12)
     return {
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
@@ -433,6 +541,16 @@ def _checkpoint_state(
             "num_layers": config.num_layers,
             "num_heads": config.num_heads,
             "hidden_dim": config.hidden_dim,
+            "dropout": config.dropout,
+            "positional_encoding": getattr(config, "positional_encoding", "learned"),
+            "normalization": getattr(config, "normalization", "layernorm"),
+            "feed_forward_type": getattr(config, "feed_forward_type", "gelu"),
+            "num_kv_heads": getattr(config, "num_kv_heads", config.num_heads),
+            **(
+                {"architecture_version": config.architecture_version}
+                if hasattr(config, "architecture_version")
+                else {}
+            ),
         },
         "tokenizer_path": portable_path_string(tokenizer_path),
         "tokenizer_sha256": training_data.get("tokenizer_sha256"),
@@ -440,6 +558,12 @@ def _checkpoint_state(
         "dataset_version": training_data.get("dataset_version"),
         "dataset_manifest_sha256": training_data.get("manifest_sha256"),
         "dataset_file_sha256": training_file_sha256,
+        "training_document_hashes": sorted(
+            document["normalized_content_sha256"]
+            for document in training_data.get("documents", [])
+            if isinstance(document, dict)
+            and isinstance(document.get("normalized_content_sha256"), str)
+        ),
         "validation_dataset_manifest_sha256": (
             validation_data.get("manifest_sha256") if validation_data else None
         ),
@@ -447,32 +571,42 @@ def _checkpoint_state(
         "losses": losses,
         "validation_losses": validation_losses,
         "loss": loss,
+        "gradient_norm": gradient_norm,
+        "tokens_per_second": run_tokens_seen / elapsed,
+        "lr_schedule": lr_schedule,
+        "warmup_steps": warmup_steps,
+        "scheduler_state_dict": scheduler_state,
         "accumulation_steps": accumulation_steps,
         "mixed_precision": mixed_precision,
         "seed": seed,
         "parent_checkpoint": str(parent_checkpoint) if parent_checkpoint else None,
-        "hardware_info": {
-            "device": str(device),
-            "cuda_available": torch.cuda.is_available(),
-            "cuda_device_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
-        },
-        "wall_time_s": time.time() - start_time,
+        "hardware_info": inspect_hardware(device),
+        "wall_time_s": elapsed,
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("datasets/processed/train.pkl"))
+    parser.add_argument("--val-data", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--steps", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--validation-interval", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--accumulation-steps", type=int, default=1)
     parser.add_argument("--mixed-precision", action="store_true", default=False)
+    parser.add_argument("--lr-schedule", choices=("constant", "warmup_cosine"), default=None)
+    parser.add_argument("--warmup-steps", type=int, default=None)
     args = parser.parse_args()
     train(
         data_path=args.data, steps=args.steps, batch_size=args.batch_size,
+        output_dir=args.output_dir, val_data_path=args.val_data,
+        validation_interval=args.validation_interval, seed=args.seed,
         lr=args.lr, resume_from=args.resume,
         accumulation_steps=args.accumulation_steps,
         mixed_precision=args.mixed_precision,
+        lr_schedule=args.lr_schedule, warmup_steps=args.warmup_steps,
     )

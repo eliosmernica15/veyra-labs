@@ -53,9 +53,45 @@ def test_checkpoint_save_load():
         save_checkpoint(path, model, optimizer, step=10, tokenizer_path="test.json", vocab_size=32)
         loaded_model, state, loaded_config = load_checkpoint(path)
         assert state.get("step") == 10
+        assert state["config"]["positional_encoding"] == config.positional_encoding
+        assert state["config"]["normalization"] == config.normalization
+        assert state["config"]["feed_forward_type"] == config.feed_forward_type
+        assert state["config"]["num_kv_heads"] == config.num_heads
         # Verify weights match
         for k in model.state_dict():
             assert torch.allclose(model.state_dict()[k], loaded_model.state_dict()[k])
+        with pytest.raises(FileExistsError):
+            save_checkpoint(path, model, optimizer, step=11, tokenizer_path="test.json", vocab_size=32)
+
+
+def test_legacy_checkpoint_infers_architecture_and_preserves_state_dict(tmp_path):
+    config = Config(vocab_size=16, context_length=8, embed_dim=16,
+                    num_layers=1, num_heads=2, hidden_dim=32,
+                    positional_encoding="learned", normalization="layernorm",
+                    feed_forward_type="gelu")
+    model = VeyraPrime(config)
+    path = tmp_path / "legacy.pt"
+    torch.save({
+        "model_state_dict": model.state_dict(),
+        "config": {
+            "vocab_size": config.vocab_size,
+            "context_length": config.context_length,
+            "embed_dim": config.embed_dim,
+            "num_layers": config.num_layers,
+            "num_heads": config.num_heads,
+            "hidden_dim": config.hidden_dim,
+        },
+    }, path)
+
+    loaded_model, _, loaded_config = load_checkpoint(path)
+
+    assert loaded_config.positional_encoding == "learned"
+    assert loaded_config.normalization == "layernorm"
+    assert loaded_config.feed_forward_type == "gelu"
+    assert loaded_config.num_kv_heads == config.num_heads
+    assert loaded_model.state_dict().keys() == model.state_dict().keys()
+    for key, value in model.state_dict().items():
+        assert torch.equal(value, loaded_model.state_dict()[key])
 
 
 def test_training_smoke():

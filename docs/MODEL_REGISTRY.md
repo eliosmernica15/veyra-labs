@@ -1,13 +1,23 @@
 # Veyra Model Registry
 
+## Current checkout: Veyra Prime v2 development
+
+- No new pretraining run was performed. The current hardware is a CPU-only PyTorch environment on an AMD Ryzen 7 5700U (8 cores / 16 threads); there is no CUDA device.
+- Six preserved checkpoints are present at `checkpoints/checkpoint_final.pt` and `checkpoints/checkpoint_step_{10,20,30,40,50}.pt`. All six strictly load as the legacy learned-position / LayerNorm / GELU architecture with vocab 155 and context 128.
+- `checkpoint_final.pt` records step 35. Its exact unique parameter count is 564,352 (the tied embedding/output weight is counted once).
+- The only checked-in processed dataset is `datasets/processed/train.pkl`: five samples, no declared split or manifest. Its loss is not a held-out evaluation, and it is insufficient for meaningful pretraining.
+- The legacy tokenizer `datasets/processed/tokenizer.json` is checkpoint-compatible but fails ordinary-text round-tripping (for example, spaces inside words). It was preserved unchanged. Newly trained tokenizers use a separate versioned path and require matching newly trained model weights.
+- Veyra Prime v2 code adds a modern architecture for new checkpoints, resumable/safeguarded training, and local API inference. It does not imply new trained capability: no v2 checkpoint or held-out quality result is available yet. The API reports quality as unvalidated.
+
 Veyra-000 (Baseline / Smoke)
 - Checkpoint: checkpoints/checkpoint_final.pt
 - Step: 35
-- Params: 564,992 (verified from checkpoint load)
+- Params: 564,352 unique parameters (verified by strict load and exact count)
 - Vocab: 155
-- Context: 32 (approx, from original Config)
+- Context: 128
 - Status: PROTECTED — not overwritten by Phase 9
 - Identity: smoke-test baseline only; NOT a capable assistant
+- Tokenizer limitation: legacy tokenizer decodes with incorrect spaces; retained for checkpoint compatibility
 - Lineage / Child entry: Veyra-001 (Phase 9 smoke verification; checkpoints/veyra001_smoke.pt step 5, 3,239,424 params, vocab 200) — identity upgrade registered FROM this preserved baseline; no overwrite performed.
 - Documented poor output: `hiiii` -> broken fragments (docs/evaluation/BASELINE_EVALUATION.md)
 
