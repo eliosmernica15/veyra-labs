@@ -51,6 +51,56 @@ def state_dict_sha256(model: torch.nn.Module) -> str:
     return digest.hexdigest()
 
 
+def evaluation_lineage(state: dict[str, Any], validation_data: dict[str, Any]) -> dict[str, Any]:
+    raw_training_hashes = state.get("training_document_hashes")
+    training_hashes = (
+        {value for value in raw_training_hashes if isinstance(value, str)}
+        if isinstance(raw_training_hashes, list)
+        else set()
+    )
+    raw_validation_documents = validation_data.get("documents")
+    validation_hashes = (
+        {
+            document["normalized_content_sha256"]
+            for document in raw_validation_documents
+            if isinstance(document, dict)
+            and isinstance(document.get("normalized_content_sha256"), str)
+        }
+        if isinstance(raw_validation_documents, list)
+        else set()
+    )
+    overlap_count = len(training_hashes & validation_hashes)
+    training_manifest = state.get("dataset_manifest_sha256")
+    validation_manifest = validation_data.get("manifest_sha256")
+    checkpoint_tokenizer_sha256 = state.get("tokenizer_sha256")
+    validation_tokenizer_sha256 = validation_data.get("tokenizer_sha256")
+    tokenizer_matches = (
+        isinstance(checkpoint_tokenizer_sha256, str)
+        and bool(checkpoint_tokenizer_sha256)
+        and checkpoint_tokenizer_sha256 == validation_tokenizer_sha256
+    )
+    verified = (
+        isinstance(training_manifest, str)
+        and bool(training_manifest)
+        and training_manifest == validation_manifest
+        and tokenizer_matches
+        and bool(training_hashes)
+        and bool(validation_hashes)
+        and overlap_count == 0
+    )
+    return {
+        "status": "independent_held_out" if verified else "diagnostic_only",
+        "training_manifest_sha256": training_manifest,
+        "validation_manifest_sha256": validation_manifest,
+        "checkpoint_tokenizer_sha256": checkpoint_tokenizer_sha256,
+        "validation_tokenizer_sha256": validation_tokenizer_sha256,
+        "tokenizer_matches": tokenizer_matches,
+        "training_document_count": len(training_hashes),
+        "validation_document_count": len(validation_hashes),
+        "document_overlap_count": overlap_count,
+    }
+
+
 def run(checkpoint_path: Path, tokenizer_path: Path, validation_path: Path) -> dict[str, Any]:
     if torch.cuda.is_available():
         raise RuntimeError("This verification is intended to run on CPU only")
@@ -65,6 +115,7 @@ def run(checkpoint_path: Path, tokenizer_path: Path, validation_path: Path) -> d
         if actual != expected:
             raise ValueError(f"{label} SHA-256 mismatch: {actual}")
 
+    # This legacy release pickle is deserialized only after its pinned hash is verified above.
     with validation_path.open("rb") as source:
         validation_data = pickle.load(source)
     samples = validation_data["samples"]
@@ -78,6 +129,7 @@ def run(checkpoint_path: Path, tokenizer_path: Path, validation_path: Path) -> d
         raise ValueError("Validation artifact split or supervised-target count is incorrect")
 
     model, state, config = load_checkpoint(checkpoint_path)
+    lineage = evaluation_lineage(state, validation_data)
     weights_before = state_dict_sha256(model)
     validation_started = time.monotonic()
     validation_loss = evaluate(model, samples, device=torch.device("cpu"), batch_size=8)
@@ -114,6 +166,7 @@ def run(checkpoint_path: Path, tokenizer_path: Path, validation_path: Path) -> d
         "tokenizer_sha256": TOKENIZER_SHA256,
         "validation_sha256": VALIDATION_SHA256,
         "checkpoint_step": step,
+        "evaluation_lineage": lineage,
         "model_config": {
             "vocab_size": config.vocab_size,
             "context_length": config.context_length,

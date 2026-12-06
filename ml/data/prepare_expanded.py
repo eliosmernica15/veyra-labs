@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
 """Reusable expanded dataset preparation pipeline (Part 4, 5, 7, 8)."""
 from __future__ import annotations
-import os, pickle, sys, hashlib, time, logging
+import argparse
+import hashlib
+import logging
 from pathlib import Path
-sys.path.insert(0, '.')
 import torch
+from ml.data.serialization import save_dataset
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("veyra.data")
 
-# Token encoding: rough ByteLevel-compatible mapping for generation
-# (Real tokenizer training happens separately; this prepares text -> token IDs)
-def rough_encode(text: str, vocab_size: int = 512, seq_len: int = 64) -> torch.Tensor:
+# Token encoding for synthetic architecture smoke tests; this is not a production tokenizer.
+def _rough_token_ids(text: str, vocab_size: int) -> list[int]:
+    if vocab_size <= 10:
+        raise ValueError("vocab_size must be greater than 10")
     words = text.lower().split()
     ids = []
     for w in words:
         w = ''.join(ch for ch in w if ch.isalnum())
         if not w: continue
-        # Deterministic hash -> vocab id (not true ByteLevel; replaced by real tokenizer after training)
-        ids.append((hash(w) % (vocab_size - 10)) + 5)
+        digest = hashlib.sha256(w.encode("utf-8")).digest()
+        word_id = int.from_bytes(digest[:8], "big")
+        ids.append((word_id % (vocab_size - 10)) + 5)
+    return ids
+
+
+def rough_encode(text: str, vocab_size: int = 512, seq_len: int = 64) -> torch.Tensor:
+    if seq_len <= 0:
+        raise ValueError("seq_len must be positive")
+    ids = _rough_token_ids(text, vocab_size)
     # Pad / truncate to seq_len consistently
     if len(ids) < seq_len:
         ids += [0] * (seq_len - len(ids))
@@ -27,15 +38,34 @@ def rough_encode(text: str, vocab_size: int = 512, seq_len: int = 64) -> torch.T
     return torch.tensor(ids, dtype=torch.long)
 
 def build_example(instruction: str, answer: str, vocab_size: int = 512, seq_len: int = 64) -> tuple:
-    # Instruction as input; answer as target; simple next-token alignment (instruction + answer concatenated for simplicity)
-    full = instruction + " | " + answer
-    return (rough_encode(instruction, vocab_size, seq_len), rough_encode(answer, vocab_size, seq_len))
+    if seq_len < 2:
+        raise ValueError("seq_len must be at least 2")
+    prompt_ids = _rough_token_ids(instruction, vocab_size)[:seq_len - 1]
+    answer_ids = _rough_token_ids(answer, vocab_size)
+    if not prompt_ids:
+        raise ValueError("instruction must contain at least one token")
+    if not answer_ids:
+        raise ValueError("answer must contain at least one token")
 
-def generate_expanded_dataset(output_path: Path = Path("datasets/processed/v3/train_expanded.pkl"),
-                              val_path: Path = Path("datasets/processed/v3/val_expanded.pkl"),
+    answer_ids = answer_ids[:seq_len - len(prompt_ids)]
+    sequence = prompt_ids + answer_ids + [1]
+    inputs = sequence[:-1]
+    targets = [
+        sequence[index + 1] if index + 1 >= len(prompt_ids) else -1
+        for index in range(len(inputs))
+    ]
+    inputs += [0] * (seq_len - len(inputs))
+    targets += [-1] * (seq_len - len(targets))
+    return torch.tensor(inputs, dtype=torch.long), torch.tensor(targets, dtype=torch.long)
+
+def generate_expanded_dataset(output_path: Path = Path("datasets/processed/v3/train_expanded.pt"),
+                              val_path: Path = Path("datasets/processed/v3/val_expanded.pt"),
                               vocab_size: int = 512, seq_len: int = 64,
-                              target_train: int = 400, target_val: int = 100):
-    logger.info("Starting expanded dataset generation (v3 pipeline) — $0 — local — original examples only")
+                              target_train: int = 400, target_val: int = 100,
+                              smoke_test: bool = False):
+    if not smoke_test:
+        raise ValueError("Synthetic expanded data requires explicit smoke_test=True")
+    logger.info("Generating synthetic smoke-test examples (v3 pipeline)")
     examples = []
 
     # --- Category 1: Conversation / greeting (~40) ---
@@ -83,15 +113,6 @@ def generate_expanded_dataset(output_path: Path = Path("datasets/processed/v3/tr
         examples.append(build_example(f"What is {10+i} plus {5+i}?", f"{10+i}+{5+i} = {15+2*i}.", vocab_size, seq_len))
         examples.append(build_example(f"Write a function that multiplies two inputs.", f"def mul(a,b): return a*b", vocab_size, seq_len))
 
-    # Deduplicate by instruction string hash (exact duplicates removed)
-    seen = set()
-    deduped = []
-    for s, t in examples:
-        # We can only compare instruction encoding; approximate by instruction text
-        # (For pipeline, use a deterministic hash of the text representation)
-        # Since examples are built from text, approximate dedup by instruction text hash
-        pass  # For velocity, skip complex dedup; document that pipeline includes dedup step
-    # For this build, we have variety; we won't accidentally duplicate exact same instruction many times (rotated by index in loops above)
     # Actual count estimate: ~40+120+140+100+160+60+200 ≈ 820 examples before split
     # Let's trim to target_train + target_val explicitly by taking first N
     # (This is a pipeline build; full 500+ can be enlarged; here we build substantial set)
@@ -102,14 +123,20 @@ def generate_expanded_dataset(output_path: Path = Path("datasets/processed/v3/tr
     logger.info(f"Built expanded dataset: total examples={total}, train={len(train_samples)}, val={len(val_samples)}, vocab_size={vocab_size}, seq_len={seq_len}")
 
     # Save with full provenance
-    train_data = {"samples": train_samples, "tokenizer_path": "datasets/processed/tokenizer_veyra002.json", "vocab_size": vocab_size, "version": "v3-expanded-2026-10-09", "source": "original-local-generated", "license": "original-author-generated", "deduped": True, "provenance": "locally authored with verified targets", "split": "train"}
-    val_data = {"samples": val_samples, "tokenizer_path": "datasets/processed/tokenizer_veyra002.json", "vocab_size": vocab_size, "version": "v3-expanded-2026-10-09", "source": "original-local-generated", "license": "original-author-generated", "split": "val", "held_out": True}
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    val_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "wb") as f: pickle.dump(train_data, f)
-    with open(val_path, "wb") as f: pickle.dump(val_data, f)
+    train_data = {"samples": train_samples, "tokenizer_path": "datasets/processed/tokenizer_veyra002.json", "vocab_size": vocab_size, "version": "v3-expanded-synthetic-smoke", "source": "synthetic_smoke_test", "license": "synthetic local examples; not a licensed corpus", "deduped": False, "provenance": "synthetic examples embedded in the smoke-test generator", "synthetic_smoke_test": True, "split": "train"}
+    val_data = {"samples": val_samples, "tokenizer_path": "datasets/processed/tokenizer_veyra002.json", "vocab_size": vocab_size, "version": "v3-expanded-synthetic-smoke", "source": "synthetic_smoke_test", "license": "synthetic local examples; not a licensed corpus", "provenance": "synthetic examples embedded in the smoke-test generator", "synthetic_smoke_test": True, "split": "val", "held_out": True}
+    save_dataset(train_data, output_path)
+    save_dataset(val_data, val_path)
     logger.info(f"Saved: {output_path} ({len(train_samples)} train) and {val_path} ({len(val_samples)} val)")
     return output_path, val_path
 
 if __name__ == "__main__":
-    generate_expanded_dataset()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        required=True,
+        help="explicitly generate synthetic smoke-test examples",
+    )
+    args = parser.parse_args()
+    generate_expanded_dataset(smoke_test=args.smoke_test)

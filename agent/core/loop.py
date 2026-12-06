@@ -64,7 +64,7 @@ class AgentLoop:
         self.project_memory = ProjectMemory(memory_path=f".agent_memory/{task.task_id}_memory.json")
         self.real_file_tools = None
         # Phase 5 real restricted execution (not autonomous)
-        if not task.mock_only and REAL_FILE_TOOLS_AVAILABLE:
+        if not AGENT_MOCK_ONLY and not task.mock_only and REAL_FILE_TOOLS_AVAILABLE:
             try:
                 audit_for_real = CryptographicAuditLogger() if audit_logger is None else audit_logger
                 self.real_file_tools = RealFileTools(
@@ -200,6 +200,7 @@ class AgentLoop:
         return {"status": "authorized", "action": self.task.authorized_action}
 
     def execute_action(self, mock_only: bool = True) -> Dict[str, Any]:
+        mock_only = mock_only or AGENT_MOCK_ONLY
         action = self.task.authorized_action or self.task.proposed_action
         if action is None:
             return {"status": "error", "message": "No authorized action to execute"}
@@ -207,11 +208,7 @@ class AgentLoop:
         self.task.add_audit("execute_start", {"action_description": action.get("description", "unknown")})
         self.task_state.transition_to(TaskState.EXECUTING, "Execution started")
 
-        # Phase 5 real restricted execution (not autonomous) — only when mock disabled
-        if mock_only or (self.task.mock_only is not False and mock_only is not False):
-            # If mock_only is explicitly False and framework config allows real execution, use real
-            pass  # Continue to real execution check below
-        else:
+        if not mock_only and self.task.mock_only is False:
             # Real execution: must have authorization and security checks
             proposal = self.task.proposed_action
             if (
@@ -378,16 +375,15 @@ class AgentLoop:
             self.task.status = AgentStatus.EXECUTED
             return result
         else:
-            # Mock-only execution (default for Phase 3 framework verification; Phase 5 uses real when mock_only=False)
             result = {
                 "executed": False,
                 "executed_action": action,
-                "mock_execution_note": "Phase 5: mock execution (AGENT_MOCK_ONLY may be False but no authorization for real execution; real restricted execution requires authorization and supported action).",
+                "mock_execution_note": "Mock execution only; real execution is disabled or not authorized.",
                 "permission_level": self.task.permission_level,
                 "iteration": self.iteration,
             }
             self.task.result = result
-            self.task.add_audit("execute_complete", {"mock_only": mock_only, "result_summary": "Mock execution (Phase 3/5 framework)"})
+            self.task.add_audit("execute_complete", {"mock_only": mock_only, "result_summary": "Mock execution"})
             self.task.status = AgentStatus.EXECUTED
             return result
 

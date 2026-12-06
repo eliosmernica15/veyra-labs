@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import pickle
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -63,9 +62,8 @@ def _fixture(tmp_path: Path, monkeypatch, *, split="test", manifest="eval-manife
         "training_document_hashes": ["train-document"],
     }, checkpoint_path)
 
-    data_path = tmp_path / "evaluation.pkl"
-    with data_path.open("wb") as output:
-        pickle.dump({
+    data_path = tmp_path / "evaluation.pt"
+    torch.save({
             "samples": [(
                 torch.tensor([1, 2, 3, 4, 5, 6, 7, 8]),
                 torch.tensor([2, 3, 4, 5, 6, 7, 8, -1]),
@@ -77,7 +75,7 @@ def _fixture(tmp_path: Path, monkeypatch, *, split="test", manifest="eval-manife
             "context_length": 8,
             "tokenizer_path": str(tokenizer_path),
             "tokenizer_sha256": tokenizer_hash,
-        }, output)
+        }, data_path)
     return checkpoint_path, tokenizer_path, data_path
 
 
@@ -116,5 +114,26 @@ def test_evaluation_reports_measured_held_out_metrics(tmp_path, monkeypatch):
     assert result["supervised_tokens_evaluated"] == 7
     assert result["avg_loss"] > 0
     assert result["perplexity"] > 1
+    assert result["perplexity_status"] == "available"
     assert result["tokenizer_roundtrip_exact"] is True
     assert result["checkpoint_load_equivalence"] is True
+
+
+def test_evaluation_omits_perplexity_above_safe_loss_threshold(tmp_path, monkeypatch):
+    checkpoint, tokenizer, data = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(evaluation, "evaluate", lambda *_args, **_kwargs: 10.0)
+
+    result = evaluation.evaluate_checkpoint(checkpoint, tokenizer, data)
+
+    assert result["avg_loss"] == 10.0
+    assert result["perplexity"] is None
+    assert result["perplexity_status"] == "omitted_for_numerical_safety"
+
+
+@pytest.mark.parametrize("loss", [float("inf"), float("nan"), -1.0])
+def test_evaluation_rejects_non_finite_or_negative_loss(tmp_path, monkeypatch, loss):
+    checkpoint, tokenizer, data = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(evaluation, "evaluate", lambda *_args, **_kwargs: loss)
+
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        evaluation.evaluate_checkpoint(checkpoint, tokenizer, data)

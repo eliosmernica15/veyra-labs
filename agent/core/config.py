@@ -22,7 +22,10 @@ RESEARCH_AGENT = os.getenv("VEYRA_RESEARCH_AGENT", "Veyra Research")
 
 AGENT_ENABLED = os.getenv("VEYRA_AGENT_ENABLED", "false").lower() in ("true", "1", "yes")
 AGENT_AUTONOMOUS_EXECUTION = False  # Disabled in Phase 3; must remain False until Phase 4 security
-AGENT_MOCK_ONLY = False  # Real restricted execution; remains non-autonomous and requires authorization.
+_mock_only_setting = os.getenv("VEYRA_AGENT_MOCK_ONLY", "true").lower()
+if _mock_only_setting not in ("true", "1", "yes", "false", "0", "no"):
+    raise ValueError("VEYRA_AGENT_MOCK_ONLY must be a boolean value")
+AGENT_MOCK_ONLY = _mock_only_setting in ("true", "1", "yes")
 AGENT_AUDIT_ENABLED = True
 AGENT_MAX_ITERATIONS = int(os.getenv("VEYRA_AGENT_MAX_ITERATIONS", "10"))
 AGENT_TIMEOUT_SECONDS = float(os.getenv("VEYRA_AGENT_TIMEOUT_SECONDS", "300"))

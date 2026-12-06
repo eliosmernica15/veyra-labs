@@ -463,8 +463,7 @@ class TestRealSecurityControls:
         assert AGENT_AUTONOMOUS_EXECUTION is False
 
     def test_mock_only_active(self):
-        # Phase 5: AGENT_MOCK_ONLY is False (real restricted execution enabled, not autonomous)
-        assert AGENT_MOCK_ONLY is False
+        assert AGENT_MOCK_ONLY is True
 
     def test_workspace_sandbox_configurable(self):
         sandbox = WorkspaceSandbox()

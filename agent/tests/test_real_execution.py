@@ -445,12 +445,14 @@ class TestPhase5AuditVerification:
 class TestPhase5RealVerification:
     """Tests that agent distinguishes proposed/authorized/executed/verified and real success."""
 
-    def test_real_execution_distinguished_from_mock(self):
+    def test_real_execution_distinguished_from_mock(self, monkeypatch):
         from agent.core.loop import AgentLoop
+        from agent.core import loop as loop_module
         from agent.core.agent_state import AgentTask, AgentStatus
         from agent.core.audit_crypto import CryptographicAuditLogger
         import tempfile
         from pathlib import Path as PathLib
+        monkeypatch.setattr(loop_module, "AGENT_MOCK_ONLY", False)
         with tempfile.TemporaryDirectory() as td:
             target = PathLib(td) / "readme.txt"
             target.write_text("external content", encoding="utf-8")
@@ -489,6 +491,38 @@ class TestPhase5RealVerification:
             assert authorization["status"] == "authorized"
             assert execution["real_execution"] is True
             assert "external content" in execution["execution_result"]["content"]
+
+    def test_mock_only_setting_blocks_explicit_real_execution(self, tmp_path, monkeypatch):
+        from agent.core.loop import AgentLoop
+        from agent.core import loop as loop_module
+        from agent.core.agent_state import AgentTask, AgentContext
+
+        monkeypatch.setattr(loop_module, "AGENT_MOCK_ONLY", True)
+        target = tmp_path / "secret.txt"
+        target.write_text("must remain unread", encoding="utf-8")
+        task = AgentTask(permission_level="standard", mock_only=False)
+        loop = AgentLoop(
+            task=task,
+            context=AgentContext(permission_level="standard", allowed_commands=["read_file"]),
+            workspace_path=str(tmp_path),
+            approval_verifier=_verify_test_approval,
+        )
+        proposal = loop.propose_action(
+            "read_file",
+            {"command": "read_file", "path": "secret.txt"},
+        )
+        action = proposal["action"]
+        receipt = _approval_receipt(
+            action["approval_id"],
+            action["approval_binding"],
+            "test-user",
+        )
+        assert loop.authorize_action(approval_receipt=receipt)["status"] == "authorized"
+
+        execution = loop.execute_action(mock_only=False)
+
+        assert execution.get("real_execution") is not True
+        assert "mock_execution_note" in execution
 
     def test_agent_loop_rejects_caller_supplied_identity_without_verifier(self, tmp_path):
         from agent.core.loop import AgentLoop

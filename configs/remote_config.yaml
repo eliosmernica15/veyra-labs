@@ -1,5 +1,5 @@
 remote_training:
-  data_path: datasets/processed/train.pkl
+  data_path: datasets/processed/train.pt
   tokenizer_path: datasets/processed/tokenizer.json
   output_dir: checkpoints/
   steps: 50

@@ -3,15 +3,32 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
+import sys
 
 from tokenizers import Tokenizer, models, trainers, pre_tokenizers, processors, decoders
 
+if __package__ in {None, ""}:
+    repository_root = str(Path(__file__).resolve().parents[2])
+    if repository_root not in sys.path:
+        sys.path.insert(0, repository_root)
+
+from ml.tokenizer.artifacts import (
+    DEFAULT_VALIDATION_SAMPLES,
+    default_tokenizer_version,
+    publish_tokenizer_release,
+    sha256_file,
+)
 
 def train_tokenizer(raw_path: Path, vocab_size: int = 4096) -> Tokenizer:
-    if vocab_size < 3:
-        raise ValueError("vocab_size must accommodate the three required special tokens")
+    special_tokens = ["</s>", "<pad>", "<unk>"]
+    initial_alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    minimum_vocab_size = len(initial_alphabet) + len(special_tokens)
+    if vocab_size < minimum_vocab_size:
+        raise ValueError(
+            f"vocab_size must be at least {minimum_vocab_size} to include the full "
+            "ByteLevel alphabet and required special tokens"
+        )
     if not raw_path.is_file():
         raise FileNotFoundError(f"Tokenizer corpus does not exist: {raw_path}")
     text = raw_path.read_text(encoding="utf-8")
@@ -24,7 +41,8 @@ def train_tokenizer(raw_path: Path, vocab_size: int = 4096) -> Tokenizer:
     tokenizer.post_processor = None
     trainer = trainers.BpeTrainer(
         vocab_size=vocab_size,
-        special_tokens=["</s>", "<pad>", "<unk>"],
+        special_tokens=special_tokens,
+        initial_alphabet=initial_alphabet,
         min_frequency=2,
     )
     tokenizer.train_from_iterator([text], trainer=trainer)
@@ -57,8 +75,47 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--raw", type=Path, default=Path("datasets/raw/sample.txt"))
     parser.add_argument("--vocab-size", type=int, default=4096)
-    parser.add_argument("--output", type=Path, default=Path("datasets/processed/tokenizer_v2.json"))
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Save an unmanifested legacy artifact at this path",
+    )
+    parser.add_argument(
+        "--release-version",
+        help="Publish an immutable versioned artifact under --release-root",
+    )
+    parser.add_argument(
+        "--release-root",
+        type=Path,
+        default=Path("artifacts/tokenizers"),
+    )
     args = parser.parse_args()
+    if args.output is not None and args.release_version:
+        parser.error("--output and --release-version cannot be used together")
+
     tok = train_tokenizer(args.raw, args.vocab_size)
-    save_tokenizer(tok, args.output)
-    print(f"Tokenizer saved to {args.output} (vocab size: {tok.get_vocab_size()})")
+    if args.output is None:
+        corpus_sha256 = sha256_file(args.raw)
+        with args.raw.open("r", encoding="utf-8") as corpus:
+            corpus_sample = corpus.read(4096)
+        version = args.release_version or default_tokenizer_version(
+            args.vocab_size,
+            corpus_sha256,
+        )
+        release = publish_tokenizer_release(
+            tok,
+            args.release_root,
+            version,
+            training_config={
+                "corpus_sha256": corpus_sha256,
+                "corpus_name": args.raw.name,
+                "vocab_size": args.vocab_size,
+                "minimum_frequency": 2,
+                "initial_alphabet": "sorted ByteLevel alphabet",
+            },
+            validation_samples=(*DEFAULT_VALIDATION_SAMPLES, corpus_sample),
+        )
+        print(f"Tokenizer-only release saved to {release}")
+    else:
+        save_tokenizer(tok, args.output)
+        print(f"Tokenizer saved to {args.output} (vocab size: {tok.get_vocab_size()})")

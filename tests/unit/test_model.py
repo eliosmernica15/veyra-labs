@@ -2,7 +2,7 @@
 """Unit tests for the core Veyra model, tokenizer, and checkpoint system."""
 from __future__ import annotations
 
-import tempfile, pickle
+import tempfile
 from pathlib import Path
 
 import torch
@@ -34,7 +34,7 @@ def test_tokenizer_train_encode_decode():
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False, mode="w") as f:
         f.write("The quick brown fox jumps over the lazy dog. " * 10)
         raw_path = Path(f.name)
-    tok = train_tokenizer(raw_path, vocab_size=32)
+    tok = train_tokenizer(raw_path, vocab_size=512)
     encoding = tok.encode("The quick brown fox")
     assert len(encoding.ids) > 0
     decoded = tok.decode(encoding.ids)
@@ -97,11 +97,10 @@ def test_legacy_checkpoint_infers_architecture_and_preserves_state_dict(tmp_path
 def test_training_smoke():
     # Very small smoke test
     with tempfile.TemporaryDirectory() as td:
-        data_path = Path(td) / "data.pkl"
+        data_path = Path(td) / "data.pt"
         # Create minimal synthetic data
         samples = [(torch.tensor([1, 2, 3, 4, 5, 6]), torch.tensor([2, 3, 4, 5, 6, 7]))]
-        with open(data_path, "wb") as f:
-            pickle.dump({"samples": samples, "vocab_size": 8, "tokenizer_path": "test.json"}, f)
+        torch.save({"samples": samples, "vocab_size": 8, "tokenizer_path": "test.json"}, data_path)
         output_dir = Path(td) / "checkpoints"
         # Initialize small model matching vocab_size=8
         config = Config(vocab_size=8, context_length=8, embed_dim=16, num_layers=1, num_heads=2)

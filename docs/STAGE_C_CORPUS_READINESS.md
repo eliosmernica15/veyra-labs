@@ -3,6 +3,25 @@
 **Assessment date:** 2026-10-10
 **Status:** Corpus preparation and training-loop regressions were verified; the bounded 10-step CPU pilot was evaluated; and hosted CPU baseline verification completed. Follow-up source-integrity checks now reject unpinned or changed source files before preprocessing. No further training is underway; see [Stage D](./STAGE_D_COMPUTE_AND_PILOT.md) for hosted results.
 
+### Reproducibility follow-up (2026-12-05)
+
+The current checkout does not contain the previously described raw CPython source directory or private split files. The pinned source archive and Git tree were fetched again; their SHA-256 values match `4d912793…` and `6ef5e62a…`. The collector verified all 540 source-document Git blobs and emitted a current build manifest with per-file SHA-256 pins (`3e08655b…`). Rebuilding with the pinned tokenizer, seed 42, and context 512 reproduced the private release's 429/54/54 document memberships and every input/target tensor across all three splits.
+
+The private release records historical build-manifest hash `83903159…`, whose original bytes are not available for exact reconstruction. The tracked [`source_research_manifest.json`](../datasets/source_research_manifest.json) is a source-decision ledger, not the document-level build manifest expected by `prepare_licensed_corpus.py`; their file hashes should not be compared as if they were the same artifact. The regenerated source manifest and split files were kept in temporary storage and were not added to the checkout. The result verifies reproducible source-to-split content, but does not restore the private checkpoint's missing training-manifest or tokenizer hashes.
+
+To collect the pinned source again in PowerShell, download the archive and save the recursive tree with `gh api` (`Out-File -Encoding utf8` preserves the tree hash recorded here). Verify the archive and tree SHA-256 values above, then run:
+
+```text
+curl.exe -L --fail -o cpython.zip https://codeload.github.com/python/cpython/zip/823f0323ee6ec1402088b73bce1a38473cac36dc
+gh api "repos/python/cpython/git/trees/823f0323ee6ec1402088b73bce1a38473cac36dc?recursive=1" | Out-File -FilePath tree.json -Encoding utf8
+python -m ml.data.collect_cpython_docs --archive <cpython.zip> --tree <tree.json> --output-root <source-output>
+python -m ml.data.prepare_licensed_corpus --manifest <source-output>\manifest.json --tokenizer <tokenizer_veyra004.json> --output-dir <split-output> --context-length 512 --seed 42
+```
+
+The collector's optional `--acquisition-date` records a known historical acquisition date when reproducing an existing build; otherwise it records the current date.
+
+The tokenizer trainer now seeds the complete sorted ByteLevel alphabet, preventing unseen bytes such as tabs or line breaks from disappearing. Its minimum vocabulary is the 256 byte symbols plus the three required special tokens. Regression tests cover whitespace, CRLF, Greek, CJK, emoji, and saved/reloaded tokenizer round-trips. This affects newly trained tokenizers only; it does not rewrite the hash-pinned private tokenizer or make it compatible with an existing checkpoint.
+
 ## Repository preservation and security
 
 - The reviewed Stage B/C and hosted-verification changes were selectively committed and merged through PRs #1 and #2. A separate private prerelease holds verified copies of the v5 checkpoint, tokenizer, all three CPython split files, provenance, and the pinned PSF license notice; no `.env` or credentials were uploaded.
@@ -19,7 +38,7 @@
 
 - The pinned upstream `Doc/license.rst` identifies the PSF License Version 2 for Python and its documentation. Its terms grant a worldwide, royalty-free license to reproduce, prepare derivative works, distribute, and otherwise use the documentation, subject to preserving the PSF license and copyright notices. Documentation examples, recipes, and code are additionally dual-licensed under Zero-Clause BSD.
 - Source license: [Python documentation license](https://docs.python.org/3/license.html); pinned evidence: [CPython `Doc/license.rst`](https://github.com/python/cpython/blob/823f0323ee6ec1402088b73bce1a38473cac36dc/Doc/license.rst).
-- The locally acquired archive is 34,863,910 bytes, SHA-256 `4d91279383772be3f216bd7c44fdbd45f68efe30e2ea2c16ad062348666927aa`. The pinned recursive tree SHA-256 is `6ef5e62adcb3114420680e8702b07357237b14cd7a4fa178ae6c04e420af6ab2`. All 540 selected `.rst` files were checked against Git blob hashes from that pinned tree before extraction.
+- The pinned upstream archive is 34,863,910 bytes, SHA-256 `4d91279383772be3f216bd7c44fdbd45f68efe30e2ea2c16ad062348666927aa`. The recursive tree SHA-256 is `6ef5e62adcb3114420680e8702b07357237b14cd7a4fa178ae6c04e420af6ab2`. In the 2026-12-05 rebuild, all 540 selected `.rst` files were checked against Git blob hashes from that pinned tree before extraction.
 - Retain the PSF attribution and notice with any redistribution. Legal review is still needed before distributing model artifacts or datasets, especially to determine how the corpus license, embedded examples, and notices apply to those artifacts. This is an initial licensed technical-document corpus, not a general-language corpus.
 
 ### Rejected or not acquired
@@ -29,7 +48,7 @@
 - **Project Gutenberg and Standard Ebooks candidates:** not acquired. The investigated terms and jurisdiction-specific public-domain cautions were not sufficient to approve a specific collection for this pipeline.
 - Older project corpora lacking a source-level rights manifest are not accepted into this Stage C dataset. No instruction-response targets were acquired or mixed with continuous text.
 
-The machine-readable source decisions and provenance are in [the source research manifest](../datasets/source_research_manifest.json). The acquired source files and per-file records are in `datasets/raw/cpython-3.14.7-docs/`; the acquisition/verification entry point is [collect_cpython_docs.py](../ml/data/collect_cpython_docs.py).
+The machine-readable source decisions are in [the source research manifest](../datasets/source_research_manifest.json). It is not the build manifest; source files and a per-document build manifest are generated by [collect_cpython_docs.py](../ml/data/collect_cpython_docs.py) and are not checked into this checkout.
 
 ## Corpus construction and measured quality
 
@@ -61,7 +80,7 @@ The context-512 output matches the preserved Veyra-004 checkpoint dimensions. To
 
 The total is **6,089,345 tokenizer tokens** and **6,088,808 supervised targets**. The split assignments are by document and do not overlap. Each `.pkl` file SHA-256 is recorded in `provenance.json` and was rechecked against the file. Tensor pickle byte hashes can differ across independent builds; the canonical content SHA-256 is calculated from stable metadata plus canonical little-endian input/target token IDs. The reproducibility test checks that this content hash, document membership, and tensor content repeat for the same input, tokenizer, seed, and settings.
 
-The context-512 split artifacts and detailed counts are in [the processed corpus directory](../datasets/processed/cpython_docs_3_14_7_v4_ctx512_seed42/). An earlier context-128 variant is preserved separately; neither output overwrites the other.
+The context-512 split artifacts and detailed counts are in the private hosted release, not in this checkout. The current-date rebuild is recorded in [the source research manifest](../datasets/source_research_manifest.json); its logical tensor content and document membership match the release, though its serialized pickle hashes differ because its build metadata and paths are new.
 
 ## Training-readiness corrections
 

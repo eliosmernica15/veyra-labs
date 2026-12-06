@@ -86,9 +86,21 @@ def test_generation_validates_sampling_parameters():
         model.generate(prompt, repetition_penalty=0.5)
 
 
-def test_streaming_generation_matches_complete_generation_and_preserves_long_prompt():
+@pytest.mark.parametrize(
+    ("prompt_length", "max_new_tokens"),
+    [(13, 1), (10, 3)],
+)
+def test_generation_rejects_context_overflow(prompt_length, max_new_tokens):
+    model = VeyraPrime(_small_config())
+    prompt = torch.arange(1, prompt_length + 1).reshape(1, -1)
+
+    with pytest.raises(ValueError, match="context length"):
+        model.generate(prompt, max_new_tokens=max_new_tokens)
+
+
+def test_streaming_generation_matches_complete_generation_within_context():
     model = VeyraPrime(_small_config()).eval()
-    prompt = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]])
+    prompt = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9]])
 
     complete = model.generate(prompt, max_new_tokens=3, seed=7, top_k=4)
     streamed = list(model.generate_stream(prompt, max_new_tokens=3, seed=7, top_k=4))

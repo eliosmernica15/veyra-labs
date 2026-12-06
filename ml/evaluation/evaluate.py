@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import math
-import pickle
 from pathlib import Path
 
+from ml.data.serialization import load_dataset
 from ml.models.transformer import VeyraPrime
 from ml.training.checkpoint import load_checkpoint
 from ml.training.train_loop import _validate_samples, evaluate
@@ -58,10 +58,7 @@ def evaluate_checkpoint(
     if tokenizer.get_vocab_size() != config.vocab_size:
         raise ValueError("Tokenizer vocabulary does not match the checkpoint")
 
-    with data_path.open("rb") as source:
-        dataset = pickle.load(source)
-    if not isinstance(dataset, dict) or not isinstance(dataset.get("samples"), list):
-        raise ValueError(f"{data_path} must contain a dictionary with a samples list")
+    dataset = load_dataset(data_path)
     if dataset.get("split") not in {"val", "test"}:
         raise ValueError("Evaluation dataset must declare a 'val' or 'test' split")
     manifest_hash = dataset.get("manifest_sha256")
@@ -108,7 +105,10 @@ def evaluate_checkpoint(
     )
     model.eval()
     loss = evaluate(model, samples, device=config.device)
-    perplexity = math.exp(loss) if loss < 10 else float("inf")
+    if not math.isfinite(loss) or loss < 0:
+        raise ValueError("Evaluation loss must be finite and non-negative")
+    perplexity_available = loss < 10
+    perplexity = math.exp(loss) if perplexity_available else None
 
     test_text = "The quick brown fox jumps over the lazy dog."
     encoding = tokenizer.encode(test_text, add_special_tokens=False)
@@ -127,6 +127,9 @@ def evaluate_checkpoint(
         "dataset_file_sha256": dataset_file_hash,
         "avg_loss": loss,
         "perplexity": perplexity,
+        "perplexity_status": (
+            "available" if perplexity_available else "omitted_for_numerical_safety"
+        ),
         "samples_evaluated": len(samples),
         "supervised_tokens_evaluated": sum(
             int((targets != -1).sum().item()) for _, targets in samples

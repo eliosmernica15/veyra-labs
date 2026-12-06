@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import argparse
 from datetime import date
 import hashlib
 import json
-import pickle
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +13,12 @@ import pytest
 import torch
 from tokenizers import Tokenizer
 
-from ml.data.collect_cpython_docs import CPYTHON_COMMIT, _git_blob_sha1, collect_cpython_docs
+from ml.data.collect_cpython_docs import (
+    CPYTHON_COMMIT,
+    _git_blob_sha1,
+    _parse_iso_date,
+    collect_cpython_docs,
+)
 from ml.data.prepare_licensed_corpus import prepare_corpus
 from ml.inference.generate import generate_text
 from ml.instruction_tuning.prepare_instruction_data import _encode_sample, prepare
@@ -22,6 +27,12 @@ from ml.models.transformer import Config, VeyraPrime
 from services.api import main as api
 
 TOKENIZER_PATH = Path("datasets/processed/tokenizer_veyra004.json")
+
+
+def test_collector_date_parser_requires_iso_format():
+    assert _parse_iso_date("2026-10-10") == date(2026, 10, 10)
+    with pytest.raises(argparse.ArgumentTypeError, match="ISO format"):
+        _parse_iso_date("10/10/2026")
 
 
 def _instruction_record(index: int) -> dict[str, Any]:
@@ -69,7 +80,7 @@ def test_instruction_preparation_splits_unique_prompts_and_refuses_overwrite(tmp
     rows.append(rows[0])
     source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     train_path, val_path, test_path = (
-        tmp_path / "train.pkl", tmp_path / "val.pkl", tmp_path / "test.pkl"
+        tmp_path / "train.pt", tmp_path / "val.pt", tmp_path / "test.pt"
     )
 
     prepare(source, train_path, tokenizer_path=TOKENIZER_PATH, val_output_path=val_path,
@@ -78,7 +89,7 @@ def test_instruction_preparation_splits_unique_prompts_and_refuses_overwrite(tmp
     datasets = []
     for path, split in ((train_path, "train"), (val_path, "val"), (test_path, "test")):
         with path.open("rb") as data_file:
-            dataset = pickle.load(data_file)
+            dataset = torch.load(data_file, weights_only=True, map_location="cpu")
         assert dataset["split"] == split
         assert dataset["target_policy"] == "response_tokens_and_eos_only"
         assert dataset["sources"]
@@ -103,16 +114,16 @@ def test_instruction_preparation_rejects_unverified_or_nonhuman_targets(tmp_path
     source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     with pytest.raises(ValueError, match="rights_verified must be true"):
-        prepare(source, tmp_path / "train.pkl", tokenizer_path=TOKENIZER_PATH,
-                val_output_path=tmp_path / "val.pkl", test_output_path=tmp_path / "test.pkl",
+        prepare(source, tmp_path / "train.pt", tokenizer_path=TOKENIZER_PATH,
+                val_output_path=tmp_path / "val.pt", test_output_path=tmp_path / "test.pt",
                 context_length=64)
 
     rows[0]["rights_verified"] = True
     rows[0]["target_provenance"] = "external_model"
     source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     with pytest.raises(ValueError, match="target_provenance"):
-        prepare(source, tmp_path / "train.pkl", tokenizer_path=TOKENIZER_PATH,
-                val_output_path=tmp_path / "val.pkl", test_output_path=tmp_path / "test.pkl",
+        prepare(source, tmp_path / "train.pt", tokenizer_path=TOKENIZER_PATH,
+                val_output_path=tmp_path / "val.pt", test_output_path=tmp_path / "test.pt",
                 context_length=64)
 
 
@@ -123,7 +134,7 @@ def test_masked_instruction_training_loads_paired_checkpoint_and_saves_new_candi
         encoding="utf-8",
     )
     train_path, val_path, test_path = (
-        tmp_path / "train.pkl", tmp_path / "val.pkl", tmp_path / "test.pkl"
+        tmp_path / "train.pt", tmp_path / "val.pt", tmp_path / "test.pt"
     )
     prepare(source, train_path, tokenizer_path=TOKENIZER_PATH, val_output_path=val_path,
             test_output_path=test_path, context_length=64)
@@ -255,7 +266,10 @@ def test_api_generation_uses_checkpoint_tokenizer_and_eos_handling(tmp_path, mon
     monkeypatch.setattr(api, "load_tokenizer", lambda _path: tokenizer)
     monkeypatch.delenv("VEYRA_TOKENIZER_PATH", raising=False)
 
-    result = api.generate(api.GenerateRequest(prompt="hi how are you"))
+    request = SimpleNamespace(
+        state=SimpleNamespace(principal=api.Principal("test", "local", frozenset({"admin"})))
+    )
+    result = api.generate(api.GenerateRequest(prompt="hi how are you"), request)
 
     expected_ids = tokenizer.encode("hi how are you", add_special_tokens=False).ids
     assert result["step"] == 100
@@ -330,7 +344,7 @@ def test_licensed_corpus_builds_disjoint_reproducible_splits(tmp_path):
     first_run = {}
     for split in ("train", "val", "test"):
         with outputs[split].open("rb") as data_file:
-            dataset = pickle.load(data_file)
+            dataset = torch.load(data_file, weights_only=True, map_location="cpu")
         assert hashlib.sha256(outputs[split].read_bytes()).hexdigest() == provenance["split_hashes"][split]
         assert dataset["content_sha256"] == provenance["split_content_sha256"][split]
         hashes.append({document["source_sha256"] for document in dataset["documents"]})
@@ -360,7 +374,7 @@ def test_licensed_corpus_builds_disjoint_reproducible_splits(tmp_path):
                                       context_length=32, seed=7)
     for split, path in repeated_outputs.items():
         with path.open("rb") as data_file:
-            repeated = pickle.load(data_file)
+            repeated = torch.load(data_file, weights_only=True, map_location="cpu")
         assert repeated["content_sha256"] == first_run[split]["content_sha256"]
         assert [doc["source_sha256"] for doc in repeated["documents"]] == [
             doc["source_sha256"] for doc in first_run[split]["documents"]
@@ -479,7 +493,7 @@ def test_licensed_corpus_rejects_near_duplicates(tmp_path):
     documents = [
         document
         for split in ("train", "val", "test")
-        for document in pickle.load(outputs[split].open("rb"))["documents"]
+        for document in torch.load(outputs[split], weights_only=True, map_location="cpu")["documents"]
     ]
     assert sum("doc-3.txt" in document["path"] for document in documents) == 1
     assert sum("doc-4.txt" in document["path"] for document in documents) == 0
@@ -545,10 +559,15 @@ def test_cpython_collector_verifies_pinned_git_blob_and_writes_manifest(tmp_path
         }],
     }), encoding="utf-8")
 
-    manifest_path = collect_cpython_docs(archive_path, tree_path, tmp_path / "collected")
+    acquisition_date = date(2026, 10, 10)
+    manifest_path = collect_cpython_docs(
+        archive_path, tree_path, tmp_path / "collected", acquisition_date=acquisition_date
+    )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["acquisition_date"] == acquisition_date.isoformat()
     assert manifest["source_artifact"]["commit"] == CPYTHON_COMMIT
     assert manifest["source_artifact"]["archive_sha256"]
+    assert manifest["source_artifact"]["downloaded_on"] == acquisition_date.isoformat()
     assert manifest["documents"][0]["source_git_blob_sha1"] == _git_blob_sha1(content)
     assert manifest["documents"][0]["source_file_sha256"] == hashlib.sha256(content).hexdigest()
     assert manifest["documents"][0]["rights_verified"] is True

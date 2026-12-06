@@ -8,7 +8,6 @@ import math
 import time
 import logging
 from pathlib import Path
-import pickle
 import random
 from typing import Any
 
@@ -17,6 +16,8 @@ from tokenizers import Tokenizer
 from torch.optim import AdamW
 
 from ml.models.transformer import VeyraPrime, Config
+from ml.data.serialization import load_dataset
+from ml.tokenizer.artifacts import load_tokenizer_release
 from ml.training.hardware import inspect_hardware
 from ml.path_utils import portable_path_string, resolve_portable_path
 
@@ -129,7 +130,7 @@ def _scheduled_learning_rate(
 def train(
     model_path: Path | None = None,
     checkpoint_path: Path | None = None,
-    data_path: Path = Path("datasets/processed/train.pkl"),
+    data_path: Path = Path("datasets/processed/train.pt"),
     output_dir: Path = Path("checkpoints"),
     steps: int = 50,
     batch_size: int = 4,
@@ -175,6 +176,7 @@ def train(
     samples = training_data["samples"]
     tokenizer_path = training_data.get("tokenizer_path", "")
     vocab_size = training_data.get("vocab_size", 4096)
+    _validate_dataset_tokenizer_identity(training_data, data_path, vocab_size)
     config_hint = training_data.get("context_length", 128)
     if not isinstance(vocab_size, int) or vocab_size <= 0:
         raise ValueError(f"{data_path} has an invalid vocab_size")
@@ -189,6 +191,7 @@ def train(
             raise ValueError("Training and validation datasets must be different files")
         validation_data = _read_dataset(val_data_path)
         validation_samples = validation_data["samples"]
+        _validate_dataset_tokenizer_identity(validation_data, val_data_path, vocab_size)
         if validation_data.get("vocab_size", 4096) != vocab_size:
             raise ValueError("Training and validation vocabularies must match")
         validation_tokenizer_path = validation_data.get("tokenizer_path")
@@ -434,11 +437,7 @@ def train(
 
 
 def _read_dataset(path: Path) -> dict[str, Any]:
-    with path.open("rb") as data_file:
-        dataset = pickle.load(data_file)
-    if not isinstance(dataset, dict) or not isinstance(dataset.get("samples"), list):
-        raise ValueError(f"{path} must contain a dictionary with a samples list")
-    return dataset
+    return load_dataset(path)
 
 
 def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_length: int) -> Config:
@@ -486,6 +485,14 @@ def _validate_checkpoint_tokenizer(
     dataset_hash = dataset.get("tokenizer_sha256")
     if checkpoint_hash and dataset_hash and checkpoint_hash != dataset_hash:
         raise ValueError("Checkpoint tokenizer hash does not match the training dataset")
+    checkpoint_manifest_hash = state.get("tokenizer_manifest_sha256")
+    dataset_manifest_hash = dataset.get("tokenizer_manifest_sha256")
+    if (
+        checkpoint_manifest_hash
+        and dataset_manifest_hash
+        and checkpoint_manifest_hash != dataset_manifest_hash
+    ):
+        raise ValueError("Checkpoint tokenizer manifest does not match the training dataset")
     if tokenizer_path:
         tokenizer_file = resolve_portable_path(tokenizer_path)
         actual_hash = _sha256_file(tokenizer_file)
@@ -493,9 +500,54 @@ def _validate_checkpoint_tokenizer(
             raise ValueError("Training dataset tokenizer hash does not match the tokenizer file")
         if checkpoint_hash and actual_hash != checkpoint_hash:
             raise ValueError("Checkpoint tokenizer hash does not match the tokenizer file")
+        if checkpoint_manifest_hash or dataset_manifest_hash:
+            manifest_path = tokenizer_file.parent / "manifest.json"
+            if not manifest_path.is_file():
+                raise ValueError("Tokenizer release manifest is missing")
+            actual_manifest_hash = _sha256_file(manifest_path)
+            if dataset_manifest_hash and actual_manifest_hash != dataset_manifest_hash:
+                raise ValueError("Training dataset tokenizer manifest does not match the manifest file")
+            if checkpoint_manifest_hash and actual_manifest_hash != checkpoint_manifest_hash:
+                raise ValueError("Checkpoint tokenizer manifest does not match the manifest file")
         tokenizer = Tokenizer.from_file(str(tokenizer_file))
         if tokenizer.get_vocab_size() != vocab_size:
             raise ValueError("Tokenizer vocabulary does not match the training dataset")
+
+
+def _validate_dataset_tokenizer_identity(
+    dataset: dict[str, Any],
+    dataset_path: Path,
+    vocab_size: int,
+) -> None:
+    tokenizer_hash = dataset.get("tokenizer_sha256")
+    manifest_hash = dataset.get("tokenizer_manifest_sha256")
+    if not tokenizer_hash and not manifest_hash:
+        return
+    tokenizer_path = dataset.get("tokenizer_path")
+    if not isinstance(tokenizer_path, (str, Path)) or not tokenizer_path:
+        raise ValueError(f"{dataset_path} records tokenizer fingerprints without a tokenizer path")
+    tokenizer_file = resolve_portable_path(tokenizer_path)
+    if not tokenizer_file.is_file():
+        raise FileNotFoundError(f"Dataset tokenizer does not exist: {tokenizer_file}")
+    if tokenizer_hash and _sha256_file(tokenizer_file) != tokenizer_hash:
+        raise ValueError(f"{dataset_path} tokenizer fingerprint does not match the tokenizer file")
+
+    manifest_path = tokenizer_file.parent / "manifest.json"
+    if manifest_hash:
+        if not manifest_path.is_file():
+            raise ValueError(f"{dataset_path} tokenizer release manifest is missing")
+        if _sha256_file(manifest_path) != manifest_hash:
+            raise ValueError(f"{dataset_path} tokenizer manifest fingerprint does not match")
+        tokenizer, manifest = load_tokenizer_release(
+            tokenizer_file.parent,
+            expected_fingerprint=tokenizer_hash,
+        )
+        if dataset.get("tokenizer_release_version") != manifest["tokenizer_version"]:
+            raise ValueError(f"{dataset_path} tokenizer release version does not match")
+    else:
+        tokenizer = Tokenizer.from_file(str(tokenizer_file))
+    if tokenizer.get_vocab_size() != vocab_size:
+        raise ValueError(f"{dataset_path} tokenizer vocabulary does not match the dataset")
 
 
 def _checkpoint_state(
@@ -554,6 +606,13 @@ def _checkpoint_state(
         },
         "tokenizer_path": portable_path_string(tokenizer_path),
         "tokenizer_sha256": training_data.get("tokenizer_sha256"),
+        "tokenizer_manifest_sha256": training_data.get("tokenizer_manifest_sha256"),
+        "tokenizer_release_version": training_data.get("tokenizer_release_version"),
+        "tokenizer_identity_status": (
+            "fingerprint_recorded"
+            if training_data.get("tokenizer_sha256")
+            else "unverified"
+        ),
         "vocab_size": vocab_size,
         "dataset_version": training_data.get("dataset_version"),
         "dataset_manifest_sha256": training_data.get("manifest_sha256"),
@@ -587,7 +646,7 @@ def _checkpoint_state(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", type=Path, default=Path("datasets/processed/train.pkl"))
+    parser.add_argument("--data", type=Path, default=Path("datasets/processed/train.pt"))
     parser.add_argument("--val-data", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--steps", type=int, default=50)

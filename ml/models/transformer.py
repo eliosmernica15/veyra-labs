@@ -340,6 +340,15 @@ class VeyraPrime(nn.Module):
             raise ValueError(f"eos_token_id must be in [0, {self.config.vocab_size})")
         if pad_token_id is not None and not 0 <= pad_token_id < self.config.vocab_size:
             raise ValueError(f"pad_token_id must be in [0, {self.config.vocab_size})")
+        if idx.shape[1] > self.config.context_length:
+            raise ValueError(
+                f"Input length {idx.shape[1]} exceeds context length {self.config.context_length}"
+            )
+        if idx.shape[1] + max_new_tokens > self.config.context_length:
+            raise ValueError(
+                f"Input length {idx.shape[1]} plus max_new_tokens {max_new_tokens} "
+                f"exceeds context length {self.config.context_length}"
+            )
         generator = None
         if seed is not None:
             generator = torch.Generator(device=idx.device)

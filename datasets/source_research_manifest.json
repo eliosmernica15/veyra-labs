@@ -130,6 +130,25 @@
         "test": "3c0ddba4111a21db62ae946645fdaf13c2f9a4587dafd38d5721c9b0ee8f6d79"
       }
     },
+    "corpus_rebuild_verification": {
+      "verified_on": "2026-12-05",
+      "source_archive_sha256": "4d91279383772be3f216bd7c44fdbd45f68efe30e2ea2c16ad062348666927aa",
+      "source_tree_sha256": "6ef5e62adcb3114420680e8702b07357237b14cd7a4fa178ae6c04e420af6ab2",
+      "reconstructed_build_manifest_sha256": "3e08655bd4ae21ff08a08c9fc13173578fb2f353088c6f6271dec63990dcf240",
+      "historical_release_manifest_sha256": "8390315916807c40c81a4c50662ea4465b5ece948594cd2a946dc810640d422a",
+      "historical_build_manifest_bytes_reconstructed": false,
+      "research_manifest_is_build_input": false,
+      "source_documents_verified": 540,
+      "eligible_documents": 537,
+      "release_split_file_hashes_match": true,
+      "release_split_document_membership_match": true,
+      "release_split_sample_tensor_match": true,
+      "split_sample_counts": {
+        "train": 10070,
+        "validation": 883,
+        "test": 1199
+      }
+    },
     "continuous_text_only": true,
     "pretraining_separate_from_instruction_response": true
   }
