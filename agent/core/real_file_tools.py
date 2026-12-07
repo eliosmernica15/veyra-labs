@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import os
 import pathlib
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 from agent.core.workspace_sandbox import WorkspaceSandbox
-from agent.core.file_permissions import FilePermissionEnforcer, FileOperation
+from agent.core.file_permissions import FilePermissionEnforcer
 from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.secret_redaction import SecretRedactor
 from agent.core.resource_limits import ResourceLimits
@@ -72,14 +72,9 @@ class RealFileTools:
             self.audit.log("read_file_denied", {"path": path, "reason": result["reason"]})
             return result
 
-        # Read file
+        # Read file via race-minimized safe open where possible
         try:
-            file_path = pathlib.Path(path)
-            # Resolve relative to workspace
-            if not file_path.is_absolute():
-                file_path = pathlib.Path(self.workspace_path) / path
-            file_path = file_path.resolve()
-            # Check file exists and is file
+            file_path = pathlib.Path(workspace_result["resolved_path"])
             if not file_path.exists():
                 result["status"] = "not_found"
                 result["reason"] = f"File not found: {path}"
@@ -99,8 +94,8 @@ class RealFileTools:
                 self.audit.log("read_file_too_large", {"path": path, "size": size_check.get("size_bytes")})
                 return result
 
-            # Read content with graceful encoding
-            content_bytes = file_path.read_bytes()
+            # Read content with O_NOFOLLOW race-safe helper
+            content_bytes = self.sandbox.open_safe_read(path, self.workspace_path)
             content_str = content_bytes.decode("utf-8", errors="replace")
             # Check binary / unreadable: if replacement chars exceed 50%, treat as binary and return summary
             replacement_count = content_str.count("�")

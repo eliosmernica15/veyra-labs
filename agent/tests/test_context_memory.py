@@ -2,7 +2,6 @@
 """Phase 6 tests: context, memory, project understanding, multi-step task state."""
 from __future__ import annotations
 
-import pytest
 import tempfile
 from pathlib import Path
 
@@ -11,11 +10,6 @@ from agent.core.project_memory import ProjectMemory
 from agent.core.project_understanding import ProjectUnderstanding
 from agent.core.relevant_files import RelevantFileSelector
 from agent.core.task_state import MultiStepTaskState, TaskState
-from agent.core.agent_state import AgentTask
-from agent.core.secret_redaction import SecretRedactor
-from agent.core.prompt_injection import PromptInjectionFilter
-from agent.core.safeguard_protection import SafeguardProtection
-from agent.core.audit_crypto import CryptographicAuditLogger
 
 
 class TestPhase6Context:

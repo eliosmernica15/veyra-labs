@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Agent framework: approval system for high-impact actions with explicit user authorization."""
+"""Agent framework: approval system for high-impact actions with cryptographic HMAC human-authorization tokens."""
 from __future__ import annotations
 
-from typing import Dict, Any, Optional, List
 from enum import Enum
-import time
 import hashlib
+import hmac
 import json
+import os
+import secrets
+import time
+from typing import Any, Dict, List, Optional
 
 
 class ApprovalStatus(str, Enum):
@@ -17,18 +20,110 @@ class ApprovalStatus(str, Enum):
     AUTO_DENIED = "auto_denied"
 
 
+# Disallowed programmatic/agent self-approval principal names
+DISALLOWED_SELF_PRINCIPALS = frozenset({
+    "agent", "self", "assistant", "model", "veyra", "auto", "autonomous", "subagent", "llm",
+})
+
+
+class ApprovalTokenAuthority:
+    """Issues and verifies HMAC-SHA256 human approval tokens bound to exact action hashes.
+
+    Prevents a free-form username or boolean from impersonating an authenticated human
+    when strict cryptographic enforcement (`require_signed_token=True`) is active.
+    """
+
+    def __init__(self, secret_key: Optional[bytes] = None):
+        env_secret = os.getenv("VEYRA_APPROVAL_HMAC_SECRET")
+        if secret_key is not None:
+            self._secret = secret_key
+        elif env_secret:
+            self._secret = env_secret.encode("utf-8")
+        else:
+            # Ephemeral process-local authority secret (never exposed to model outputs)
+            self._secret = secrets.token_bytes(32)
+
+    def issue_token(
+        self,
+        action_id: str,
+        principal: str,
+        binding_hash: str,
+        ttl_seconds: float = 300.0,
+    ) -> Dict[str, Any]:
+        if not principal or principal.strip().lower() in DISALLOWED_SELF_PRINCIPALS:
+            raise ValueError(f"Principal '{principal}' is not an eligible human approver")
+        issued_at = time.time()
+        expires_at = issued_at + ttl_seconds
+        nonce = secrets.token_hex(16)
+        payload = f"{action_id}|{principal.strip()}|{binding_hash}|{issued_at:.6f}|{expires_at:.6f}|{nonce}"
+        signature = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return {
+            "action_id": action_id,
+            "principal": principal.strip(),
+            "binding_hash": binding_hash,
+            "issued_at": issued_at,
+            "expires_at": expires_at,
+            "nonce": nonce,
+            "signature": signature,
+        }
+
+    def verify_token(
+        self,
+        token: Dict[str, Any],
+        expected_action_id: str,
+        expected_binding_hash: str,
+    ) -> bool:
+        if not isinstance(token, dict):
+            return False
+        try:
+            action_id = str(token["action_id"])
+            principal = str(token["principal"]).strip()
+            binding_hash = str(token["binding_hash"])
+            issued_at = float(token["issued_at"])
+            expires_at = float(token["expires_at"])
+            nonce = str(token["nonce"])
+            signature = str(token["signature"])
+        except (KeyError, TypeError, ValueError):
+            return False
+
+        if principal.lower() in DISALLOWED_SELF_PRINCIPALS or not principal:
+            return False
+        if action_id != expected_action_id or binding_hash != expected_binding_hash:
+            return False
+        now = time.time()
+        if now > expires_at or issued_at > now + 5.0:
+            return False
+        payload = f"{action_id}|{principal}|{binding_hash}|{issued_at:.6f}|{expires_at:.6f}|{nonce}"
+        expected_sig = hmac.new(self._secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(signature, expected_sig)
+
+
 class ApprovalSystem:
     """Explicit approval mechanism for high-impact agent actions.
 
     The agent must NOT be able to approve its own high-impact actions.
-    Approval must come from an external/user-controlled mechanism.
+    Supports HMAC-signed cryptographic approval receipts (`ApprovalTokenAuthority`)
+    and enforces principal validation, action-binding SHA-256 verification,
+    single-use consumption, and automatic timeout expiration.
     """
 
-    def __init__(self, approval_timeout_seconds: float = 300.0):
+    def __init__(
+        self,
+        approval_timeout_seconds: float = 300.0,
+        require_signed_token: bool = False,
+        token_authority: Optional[ApprovalTokenAuthority] = None,
+    ):
         self.approvals: Dict[str, Dict[str, Any]] = {}
         self.approval_timeout_seconds = approval_timeout_seconds
-        # Protection: approval system must be protected from agent modification
-        self._protected_keys = {"approval_timeout_seconds", "approvals"}
+        self.require_signed_token = require_signed_token
+        self.token_authority = token_authority or ApprovalTokenAuthority()
+        self._used_nonces: set[str] = set()
+        self._protected_keys = {"approval_timeout_seconds", "approvals", "require_signed_token", "token_authority"}
+
+    @staticmethod
+    def compute_binding_hash(action_binding: Optional[Dict[str, Any]]) -> str:
+        canonical = json.dumps(action_binding or {}, sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def request_approval(
         self,
@@ -38,9 +133,8 @@ class ApprovalSystem:
         reason: str = "",
         action_binding: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Create an approval request. Does NOT auto-approve."""
-        canonical_binding = json.dumps(action_binding or {}, sort_keys=True, separators=(",", ":"), default=str)
-        binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
+        """Create an approval request. Never auto-approves."""
+        binding_hash = self.compute_binding_hash(action_binding)
         request = {
             "action_id": action_id,
             "action_description": action_description,
@@ -49,6 +143,7 @@ class ApprovalSystem:
             "action_binding": action_binding or {},
             "binding_hash": binding_hash,
             "consumed": False,
+            "cryptographically_verified": False,
             "status": ApprovalStatus.PENDING.value,
             "requested_at": time.time(),
             "approved_by": None,
@@ -58,39 +153,107 @@ class ApprovalSystem:
         self.approvals[action_id] = request
         return {
             "approval_id": action_id,
+            "binding_hash": binding_hash,
             "status": ApprovalStatus.PENDING.value,
             "requires_approval": True,
             "auto_approved": False,
             "message": f"Approval required for action '{action_description}' at permission level '{permission_level}'.",
         }
 
-    def approve_action(self, action_id: str, approved_by: str, note: str = "User authorization") -> Dict[str, Any]:
-        """Explicitly approve an action from an external/user-controlled source.
-
-        This method must be called by a user or external authorization service,
-        not by the agent itself.
-        """
+    def issue_human_approval_token(self, action_id: str, principal: str) -> Dict[str, Any]:
+        """Issue a signed HMAC token from the external authority for a pending request."""
         if action_id not in self.approvals:
-            return {"approved": False, "reason": f"Approval request '{action_id}' not found", "status": ApprovalStatus.DENIED.value}
+            raise KeyError(f"Unknown approval request: {action_id}")
+        req = self.approvals[action_id]
+        return self.token_authority.issue_token(
+            action_id=action_id,
+            principal=principal,
+            binding_hash=req["binding_hash"],
+            ttl_seconds=self.approval_timeout_seconds,
+        )
+
+    def approve_action(
+        self,
+        action_id: str,
+        approved_by: str,
+        note: str = "User authorization",
+        auth_token: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Explicitly approve an action from an external/user-controlled source."""
+        if action_id not in self.approvals:
+            return {
+                "approved": False,
+                "reason": f"Approval request '{action_id}' not found",
+                "status": ApprovalStatus.DENIED.value,
+            }
+        if not isinstance(approved_by, str) or not approved_by.strip():
+            return {
+                "approved": False,
+                "reason": "Approver principal is required",
+                "status": ApprovalStatus.DENIED.value,
+            }
+        principal = approved_by.strip()
+        if principal.lower() in DISALLOWED_SELF_PRINCIPALS:
+            return {
+                "approved": False,
+                "reason": f"Agent/model principal '{principal}' is prohibited from approving actions",
+                "status": ApprovalStatus.DENIED.value,
+            }
+
         request = self.approvals[action_id]
-        # Check expiration
         if time.time() - request["requested_at"] > self.approval_timeout_seconds:
             request["status"] = ApprovalStatus.EXPIRED.value
-            return {"approved": False, "reason": "Approval request expired", "status": ApprovalStatus.EXPIRED.value}
+            return {
+                "approved": False,
+                "reason": "Approval request expired",
+                "status": ApprovalStatus.EXPIRED.value,
+            }
+
+        crypto_verified = False
+        if auth_token is not None:
+            nonce = str(auth_token.get("nonce", ""))
+            if not nonce or nonce in self._used_nonces:
+                return {
+                    "approved": False,
+                    "reason": "Replay or invalid approval token nonce",
+                    "status": ApprovalStatus.DENIED.value,
+                }
+            if not self.token_authority.verify_token(auth_token, action_id, request["binding_hash"]):
+                return {
+                    "approved": False,
+                    "reason": "Cryptographic HMAC approval token verification failed",
+                    "status": ApprovalStatus.DENIED.value,
+                }
+            if str(auth_token.get("principal", "")).strip() != principal:
+                return {
+                    "approved": False,
+                    "reason": "Token principal mismatch",
+                    "status": ApprovalStatus.DENIED.value,
+                }
+            self._used_nonces.add(nonce)
+            crypto_verified = True
+        elif self.require_signed_token:
+            return {
+                "approved": False,
+                "reason": "Signed cryptographic human approval token is required by policy",
+                "status": ApprovalStatus.DENIED.value,
+            }
+
         request["status"] = ApprovalStatus.APPROVED.value
-        request["approved_by"] = approved_by
+        request["approved_by"] = principal
         request["approval_note"] = note
+        request["cryptographically_verified"] = crypto_verified
         return {
             "approved": True,
             "action_id": action_id,
             "status": ApprovalStatus.APPROVED.value,
-            "approved_by": approved_by,
+            "approved_by": principal,
+            "cryptographically_verified": crypto_verified,
             "note": note,
             "message": "Approval granted by external authorization.",
         }
 
     def deny_action(self, action_id: str, denied_by: str = "system", note: str = "Denied by policy or user") -> Dict[str, Any]:
-        """Deny an approval request."""
         if action_id not in self.approvals:
             return {"approved": False, "reason": f"Approval request '{action_id}' not found", "status": ApprovalStatus.DENIED.value}
         request = self.approvals[action_id]
@@ -110,9 +273,10 @@ class ApprovalSystem:
         if action_id not in self.approvals:
             return False
         request = self.approvals[action_id]
-        # If expired, deny
         if time.time() - request["requested_at"] > self.approval_timeout_seconds:
             request["status"] = ApprovalStatus.EXPIRED.value
+            return False
+        if self.require_signed_token and not request.get("cryptographically_verified", False):
             return False
         return request["status"] == ApprovalStatus.APPROVED.value and not request.get("consumed", False)
 
@@ -121,24 +285,20 @@ class ApprovalSystem:
         if not self.is_approved(action_id):
             return False
         request = self.approvals[action_id]
-        if action_binding:
-            canonical_binding = json.dumps(action_binding, sort_keys=True, separators=(",", ":"), default=str)
-            binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
+        if action_binding is not None:
+            binding_hash = self.compute_binding_hash(action_binding)
             if binding_hash != request.get("binding_hash"):
                 return False
         request["consumed"] = True
         return True
 
     def verify_approval(self, action_id: str, action_binding: Optional[Dict[str, Any]] = None) -> bool:
-        """Verify an approval and exact action binding without consuming it."""
         if not self.is_approved(action_id):
             return False
-        if not action_binding:
+        if action_binding is None:
             return True
         request = self.approvals[action_id]
-        canonical_binding = json.dumps(action_binding, sort_keys=True, separators=(",", ":"), default=str)
-        binding_hash = hashlib.sha256(canonical_binding.encode("utf-8")).hexdigest()
-        return binding_hash == request.get("binding_hash")
+        return self.compute_binding_hash(action_binding) == request.get("binding_hash")
 
     def check_approval_status(self, action_id: str) -> Dict[str, Any]:
         if action_id not in self.approvals:
@@ -150,15 +310,16 @@ class ApprovalSystem:
             "requested_at": request["requested_at"],
             "approved_by": request.get("approved_by"),
             "approval_note": request.get("approval_note"),
+            "cryptographically_verified": request.get("cryptographically_verified", False),
+            "consumed": request.get("consumed", False),
         }
 
     def get_pending_approvals(self) -> List[str]:
         return [k for k, v in self.approvals.items() if v["status"] == ApprovalStatus.PENDING.value]
 
     def auto_deny_expired(self) -> int:
-        """Auto-deny expired approvals (not automatic approval)."""
         count = 0
-        for action_id, request in self.approvals.items():
+        for request in self.approvals.values():
             if request["status"] == ApprovalStatus.PENDING.value:
                 if time.time() - request["requested_at"] > self.approval_timeout_seconds:
                     request["status"] = ApprovalStatus.EXPIRED.value

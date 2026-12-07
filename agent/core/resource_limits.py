@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import time
-import signal
 import threading
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 
 class ResourceLimits:
@@ -30,16 +29,19 @@ class ResourceLimits:
         max_file_size_bytes: int = 10 * 1024 * 1024,
     ):
         self.max_iterations = max(1, max_iterations)
-        self.per_tool_timeout = max(1.0, per_tool_timeout)
-        self.overall_task_timeout = max(10.0, overall_task_timeout)
-        self.max_output_bytes = max(1024, max_output_bytes)
-        self.max_file_size_bytes = max(1024, max_file_size_bytes)
+        self.per_tool_timeout = max(0.01, per_tool_timeout)
+        self.overall_task_timeout = max(0.05, overall_task_timeout)
+        self.max_output_bytes = max(16, max_output_bytes)
+        self.max_file_size_bytes = max(64, max_file_size_bytes)
         self.start_time = time.time()
         self.cancelled = False
         self._cancel_event = threading.Event()
 
     def reset_timer(self):
         self.start_time = time.time()
+
+    def is_within_limits(self, current_iteration: int = 0) -> bool:
+        return self.is_within_time_limit() and self.is_iteration_within_limit(current_iteration)
 
     def is_within_time_limit(self) -> bool:
         if self.cancelled:
@@ -55,7 +57,7 @@ class ResourceLimits:
         return size <= self.max_output_bytes
 
     def truncate_output(self, content: str | bytes, max_bytes: Optional[int] = None) -> str:
-        max_b = max_bytes or self.max_output_bytes
+        max_b = max_bytes if max_bytes is not None else self.max_output_bytes
         if isinstance(content, bytes):
             return content[:max_b].decode("utf-8", errors="replace")
         encoded = content.encode("utf-8")

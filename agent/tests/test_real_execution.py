@@ -4,20 +4,10 @@ from __future__ import annotations
 
 import pytest
 import tempfile
-import os
 from pathlib import Path
 
 # Phase 4 security components (must remain enforced)
-from agent.core.workspace_sandbox import WorkspaceSandbox
-from agent.core.file_permissions import FilePermissionEnforcer, FileOperation
-from agent.core.terminal_security import TerminalCommandEnforcer
-from agent.core.approval_system import ApprovalSystem
 from agent.core.audit_crypto import CryptographicAuditLogger
-from agent.core.secret_redaction import SecretRedactor
-from agent.core.safeguard_protection import SafeguardProtection
-from agent.core.prompt_injection import PromptInjectionFilter
-from agent.core.resource_limits import ResourceLimits
-from agent.core.config import AGENT_MOCK_ONLY, AGENT_AUTONOMOUS_EXECUTION, AGENT_PERMISSION_LEVEL
 
 # Phase 5 real execution components
 try:
@@ -234,7 +224,7 @@ class TestPhase5RealVerification:
 
     def test_real_execution_distinguished_from_mock(self):
         from agent.core.loop import AgentLoop
-        from agent.core.agent_state import AgentTask, AgentStatus
+        from agent.core.agent_state import AgentTask
         from agent.core.audit_crypto import CryptographicAuditLogger
         import tempfile
         from pathlib import Path as PathLib

@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import time
 import logging
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 from agent.core.task_state import MultiStepTaskState, TaskState
 from agent.core.project_memory import ProjectMemory
 from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.agent_state import AgentTask, AgentStatus, AgentContext
 from agent.core.audit import AuditLogger
-from agent.core.permission import PermissionEnforcer, PERMISSION_LEVELS
+from agent.core.permission import PermissionEnforcer
 from agent.core.approval_system import ApprovalSystem
 from agent.core.resource_limits import ResourceLimits
-from agent.core.config import AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY
+from agent.core.config import AGENT_AUTONOMOUS_EXECUTION
 
 # Phase 5 real execution imports (restricted, not autonomous)
 try:
@@ -34,12 +34,18 @@ class AgentLoop:
         self.context = context
         self.audit = audit_logger or AuditLogger()
         self.enforcer = PermissionEnforcer(level=permission_level or task.permission_level)
+        self.permissions = self.enforcer
         self.approval_system = ApprovalSystem()
+        max_out = (
+            context.get("max_output_size_bytes", 1024 * 1024)
+            if isinstance(context, dict)
+            else getattr(context, "max_output_size_bytes", 1024 * 1024)
+        )
         self.resource_limits = ResourceLimits(
             max_iterations=task.max_iterations,
             per_tool_timeout=30.0,
             overall_task_timeout=task.timeout_seconds,
-            max_output_bytes=context.max_output_size_bytes,
+            max_output_bytes=max_out,
         )
         self.start_time = time.time()
         self.iteration = 0
@@ -100,8 +106,11 @@ class AgentLoop:
         note: str = "",
         approval_id: Optional[str] = None,
         approved_by: Optional[str] = None,
+        auth_token: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         # Authorization requires an external approval receipt bound to this exact action.
+        if AGENT_AUTONOMOUS_EXECUTION:
+            raise RuntimeError("AGENT_AUTONOMOUS_EXECUTION must remain False; autonomous authorization is prohibited.")
         if approval_id is None and self.task.proposed_action:
             approval_id = self.task.proposed_action.get("approval_id")
         if not approval or not approval_id or not approved_by:
@@ -118,14 +127,16 @@ class AgentLoop:
             "description": (self.task.proposed_action or {}).get("description", ""),
             "details": (self.task.proposed_action or {}).get("details", {}),
         }
-        approval_result = self.approval_system.approve_action(approval_id, approved_by, note)
+        approval_result = self.approval_system.approve_action(
+            approval_id, approved_by, note, auth_token=auth_token
+        )
         if not approval_result["approved"]:
             return {"status": "denied", "reason": approval_result["reason"]}
         if not self.approval_system.verify_approval(approval_id, action_binding):
             return {"status": "denied", "reason": "Approval is not bound to this exact action"}
         self.task.authorized_action = self.task.proposed_action
         self.task.status = AgentStatus.AUTHORIZED
-        self.task.add_audit("authorize_granted", {"note": note, "action": self.task.authorized_action})
+        self.task.add_audit("authorize_granted", {"note": note, "approved_by": approved_by, "action": self.task.authorized_action})
         self.task_state.transition_to(TaskState.EXECUTING, f"Authorized: {note}")
         return {"status": "authorized", "action": self.task.authorized_action}
 
@@ -164,7 +175,7 @@ class AgentLoop:
 
         if not mock_only and not self.task.mock_only and REAL_FILE_TOOLS_AVAILABLE and self.real_file_tools is not None:
             # Check resource limits before execution
-            if not self.resource_limits.is_within_limits():
+            if not self.resource_limits.is_within_limits(self.iteration):
                 result = {
                     "executed": False,
                     "executed_action": action,

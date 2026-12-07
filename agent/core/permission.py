@@ -2,7 +2,7 @@
 """Agent framework: permission schema and enforcement."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, Any
 from agent.core.agent_state import AgentTask, AgentContext
 
 

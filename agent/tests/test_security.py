@@ -7,11 +7,9 @@ AGENT_AUTONOMOUS_EXECUTION remains False. No broad autonomous execution enabled.
 """
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
 import tempfile
 import time
-import os
 
 # Import security components
 from agent.core.workspace_sandbox import WorkspaceSandbox

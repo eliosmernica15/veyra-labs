@@ -162,19 +162,26 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
             audit = CryptographicAuditLogger(log_path=PathLib(td) / "audit.jsonl")
             task = AgentTask(objective=user_task or "Inspect workspace", max_iterations=3, timeout_seconds=120, permission_level="restricted")
             loop = AgentLoop(task=task, context={"permission_level": "restricted"}, audit_logger=audit)
-            # Show proposed action
+            # Show proposed action (do NOT auto-approve programmatically)
             proposal = loop.propose_action(description="Inspect workspace and report status.")
             st.write(f"**Proposed:** ``{proposal.get('status')}``")
             st.write(f"**Requires authorization:** ``True``")
-            # Show authorization state
-            authorization = loop.authorize_action(
-                approval=True,
-                note="Manual approval for demonstration",
-                approved_by="studio-user",
-            )
+            approve_clicked = st.checkbox("Explicitly authorize this inspection action", value=False)
+            if approve_clicked:
+                token = loop.approval_system.issue_human_approval_token(
+                    proposal["action"]["approval_id"], principal="studio-human-operator"
+                )
+                authorization = loop.authorize_action(
+                    approval=True,
+                    note="Explicit interactive operator approval",
+                    approved_by="studio-human-operator",
+                    auth_token=token,
+                )
+            else:
+                authorization = {"status": "pending_operator_approval"}
             st.write(f"**Authorized:** ``{authorization.get('status')}``")
-            # Real execution (Phase 5): use real_file_tools if available
-            if AGENT_MOCK_ONLY is False:
+            # Real execution (Phase 5): only runs if operator explicitly clicked approval
+            if approve_clicked and AGENT_MOCK_ONLY is False:
                 execution_result = loop.execute_action(mock_only=False)
                 st.write(f"**Executed:** ``Real restricted execution``")
                 if execution_result.get("execution_result") is not None:

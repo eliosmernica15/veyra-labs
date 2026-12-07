@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import time
 from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 
-from agent.core.agent_state import AgentTask, AgentStatus
 from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.secret_redaction import SecretRedactor
 from agent.core.prompt_injection import PromptInjectionFilter
@@ -94,7 +93,7 @@ class ConversationContext:
 
     def get_summary(self) -> Dict[str, Any]:
         total_chars = sum(
-            len(t.user_message) + len(t.agent_response) + sum(str(tr) for tr in t.tool_results)
+            len(t.user_message) + len(t.agent_response) + sum(len(str(tr)) for tr in t.tool_results)
             for t in self.turns
         )
         within_limit = total_chars < self.limits.max_context_chars
