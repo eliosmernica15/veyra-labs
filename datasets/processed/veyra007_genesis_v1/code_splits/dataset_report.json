@@ -1,0 +1,29 @@
+{
+  "accepted_documents": 9,
+  "contamination_check": {
+    "clean": true,
+    "contaminated_train_doc_indices": [],
+    "exact_document_overlaps": 0,
+    "ngram_size": 12,
+    "ngram_span_overlaps": 0
+  },
+  "corpus_id": "genesis_code_v1",
+  "domain": "code",
+  "excluded_documents": [],
+  "language_distribution": {
+    "code": 9
+  },
+  "pii_redactions": {},
+  "split_counts": {
+    "test": 1,
+    "train": 7,
+    "val": 1
+  },
+  "split_digests": {
+    "test": "60d4683861511b70fae7a70862ebcbc185d0c29b7ae8ec4879a7a41e22397b9b",
+    "train": "847e3070e5f2c5d62bd839208ab95b37beef1b01d7c2b9e4f76fb6b8de30b1de",
+    "val": "a8b81c52351ed8659d6429bb2d1714c24f9633e5f2ba42f840b23508d16b3758"
+  },
+  "total_tokens": 18546,
+  "unique_tokens": 577
+}

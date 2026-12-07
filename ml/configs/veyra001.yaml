@@ -55,8 +55,8 @@ dataset:
   version: veyra001-v1.0
   source: synthetic original / user-created
   license: public-use permitted / synthetic
-  train_path: datasets/processed/train_veyra001.pkl
-  val_path: datasets/processed/val_veyra001.pkl
+  train_path: datasets/processed/train_veyra001.pt
+  val_path: datasets/processed/val_veyra001.pt
   tokenizer_path: datasets/processed/tokenizer_veyra001.json
 
 status: CONFIG_READY — waiting for explicit user approval before smoke verification (E) and evaluation (G/K)

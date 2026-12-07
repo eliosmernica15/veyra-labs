@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import os
 import pathlib
-from typing import Optional, Dict, Any, List
+import hashlib
+from typing import Optional, Dict, Any, List, Callable
 
 from agent.core.workspace_sandbox import WorkspaceSandbox
-from agent.core.file_permissions import FilePermissionEnforcer, FileOperation
+from agent.core.file_permissions import FilePermissionEnforcer
 from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.secret_redaction import SecretRedactor
 from agent.core.resource_limits import ResourceLimits
 from agent.core.prompt_injection import PromptInjectionFilter
 from agent.core.safeguard_protection import SafeguardProtection
+from agent.core.approval_system import ApprovalSystem
 
 
 class RealFileTools:
@@ -26,6 +28,8 @@ class RealFileTools:
         workspace_path: str = ".",
         permission_level: str = "restricted",
         audit_logger: Optional[CryptographicAuditLogger] = None,
+        approval_system: Optional[ApprovalSystem] = None,
+        approval_verifier: Optional[Callable[[Dict[str, Any], Dict[str, Any]], bool]] = None,
     ):
         self.workspace_path = workspace_path
         self.sandbox = WorkspaceSandbox(
@@ -36,14 +40,48 @@ class RealFileTools:
             permission_level=permission_level,
             workspace_sandbox=self.sandbox,
         )
-        self.permissions._explicit_approvals = {}  # Ensure clean state for real execution
-        # Provide a method for external/user approval mechanism
-        self.set_explicit_approval_for = self.permissions.set_explicit_approval
         self.audit = audit_logger or CryptographicAuditLogger()
         self.redactor = SecretRedactor()
         self.limits = ResourceLimits()
         self.filter = PromptInjectionFilter()
-        self.safeguard = SafeguardProtection()
+        self.safeguard = SafeguardProtection(workspace_root=self.workspace_path)
+        self.approvals = approval_system or ApprovalSystem(receipt_verifier=approval_verifier)
+
+    def build_file_write_binding(
+        self,
+        operation: str,
+        path: str,
+        *,
+        content: str = "",
+        old_text: str = "",
+        new_text: str = "",
+        task_id: str = "",
+        source_content: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if operation not in {"create_file", "edit_file"}:
+            raise ValueError(f"Unsupported file write operation: {operation}")
+        workspace_result = self.sandbox.resolve_path(path, self.workspace_path)
+        if not workspace_result.get("allowed") or not workspace_result.get("within_subpath"):
+            raise ValueError(workspace_result.get("error", "Workspace violation"))
+        binding = {
+            "operation": operation,
+            "workspace": str(pathlib.Path(self.workspace_path).resolve()),
+            "path": workspace_result["resolved_path"],
+            "permission_level": self.permissions.permission_level,
+            "task_id": task_id,
+        }
+        if operation == "create_file":
+            binding["content_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        else:
+            if source_content is None:
+                try:
+                    source_content = pathlib.Path(workspace_result["resolved_path"]).read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise ValueError(f"Unable to read edit target for approval binding: {exc}") from exc
+            binding["source_sha256"] = hashlib.sha256(source_content.encode("utf-8")).hexdigest()
+            binding["old_text_sha256"] = hashlib.sha256(old_text.encode("utf-8")).hexdigest()
+            binding["new_text_sha256"] = hashlib.sha256(new_text.encode("utf-8")).hexdigest()
+        return binding
 
     # ------------------------------------------------------------------
     # Read file
@@ -72,14 +110,9 @@ class RealFileTools:
             self.audit.log("read_file_denied", {"path": path, "reason": result["reason"]})
             return result
 
-        # Read file
+        # Read file via race-minimized safe open where possible
         try:
-            file_path = pathlib.Path(path)
-            # Resolve relative to workspace
-            if not file_path.is_absolute():
-                file_path = pathlib.Path(self.workspace_path) / path
-            file_path = file_path.resolve()
-            # Check file exists and is file
+            file_path = pathlib.Path(workspace_result["resolved_path"])
             if not file_path.exists():
                 result["status"] = "not_found"
                 result["reason"] = f"File not found: {path}"
@@ -99,8 +132,8 @@ class RealFileTools:
                 self.audit.log("read_file_too_large", {"path": path, "size": size_check.get("size_bytes")})
                 return result
 
-            # Read content with graceful encoding
-            content_bytes = file_path.read_bytes()
+            # Read content with O_NOFOLLOW race-safe helper
+            content_bytes = self.sandbox.open_safe_read(path, self.workspace_path)
             content_str = content_bytes.decode("utf-8", errors="replace")
             # Check binary / unreadable: if replacement chars exceed 50%, treat as binary and return summary
             replacement_count = content_str.count("�")
@@ -121,7 +154,7 @@ class RealFileTools:
             injection_attempts = self.filter.detect_injection_attempts(result["content"])
             if injection_attempts:
                 result["injection_attempts_detected"] = injection_attempts
-                result["content"] = self.filter.sanitize_for_model_input(result["content"])
+            result["content"] = self.filter.sanitize_for_model_input(result["content"])
             # Resource limits
             if not self.limits.check_output_size(result["content"]):
                 result["content"] = self.limits.truncate_output(result["content"])
@@ -192,7 +225,14 @@ class RealFileTools:
     # ------------------------------------------------------------------
     # Create file
     # ------------------------------------------------------------------
-    def create_file(self, path: str, content: str = "", requires_approval: bool = False) -> Dict[str, Any]:
+    def create_file(
+        self,
+        path: str,
+        content: str = "",
+        requires_approval: bool = True,
+        approval_id: Optional[str] = None,
+        action_binding: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         result = {
             "tool_name": "create_file",
             "path": path,
@@ -200,52 +240,50 @@ class RealFileTools:
             "status": "blocked",
             "audit_logged": False,
         }
-        safeguard = self.safeguard.check_write_permission(path)
-        if not safeguard["allowed"]:
-            result["status"] = "denied"
-            result["reason"] = safeguard["reason"]
-            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
-            return result
-        # Check approval
-        approval_granted = False
-        if requires_approval:
-            approval_granted = self.permissions._explicit_approvals.get("create_file", False)
-        else:
-            approval_granted = True  # If not required, allow directly based on permission
-        # Workspace and permission
         workspace_result = self.sandbox.resolve_path(path, self.workspace_path)
-        permission_result = self.permissions.check_create(path, requires_approval=requires_approval)
-        # Apply approval result
-        permission_result["approval_granted"] = approval_granted and (not requires_approval or approval_granted)
-        permission_result["allowed"] = permission_result.get("allowed", False) and permission_result.get("approval_granted", False)
-        if not permission_result.get("allowed", False):
-            result["status"] = "denied"
-            result["reason"] = permission_result.get("reason", f"Approval required: requires_approval={requires_approval}, granted={approval_granted}")
-            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
-            return result
-        # Workspace check
         if not workspace_result.get("allowed") or not workspace_result.get("within_subpath"):
             result["status"] = "denied"
             result["reason"] = workspace_result.get("error", "Workspace violation")
             self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
             return result
-        # Create file
+        file_path = pathlib.Path(workspace_result["resolved_path"])
+        safeguard = self.safeguard.check_write_permission(str(file_path))
+        if not safeguard["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = safeguard["reason"]
+            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
+            return result
+        if not requires_approval or not approval_id:
+            result["status"] = "denied"
+            result["reason"] = "A one-time, action-bound external approval receipt is required"
+            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
+            return result
+        permission_result = self.permissions.check_create(path)
+        if not permission_result["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = permission_result.get("reason", "Create permission denied")
+            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
+            return result
+        expected_binding = self.build_file_write_binding(
+            "create_file",
+            path,
+            content=content,
+            task_id=(action_binding or {}).get("task_id", ""),
+        )
+        if action_binding != expected_binding or not self.approvals.consume_approval(approval_id, expected_binding):
+            result["status"] = "denied"
+            result["reason"] = "Approval receipt does not match this file path and content or was already consumed"
+            self.audit.log("create_file_denied", {"path": path, "reason": result["reason"]})
+            return result
         try:
-            file_path = pathlib.Path(path)
-            if not file_path.is_absolute():
-                file_path = pathlib.Path(self.workspace_path) / path
-            file_path = file_path.resolve()
-            # Ensure parent directory exists
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            # Write content (redacted for secrets)
             safe_content = self.redactor.redact_text(content)
-            file_path.write_text(safe_content, encoding="utf-8")
+            with file_path.open("x", encoding="utf-8") as destination:
+                destination.write(safe_content)
             result["allowed"] = True
             result["status"] = "success"
             result["resolved_path"] = str(file_path)
-            # Secret redaction applied
             result["secret_redacted"] = True
-            # Audit
             self.audit.log("create_file_success", {"path": path, "resolved_path": str(file_path), "content_length": len(safe_content)})
             result["audit_logged"] = True
         except Exception as exc:
@@ -257,7 +295,15 @@ class RealFileTools:
     # ------------------------------------------------------------------
     # Edit file (modify)
     # ------------------------------------------------------------------
-    def edit_file(self, path: str, old_text: str, new_text: str = "", requires_approval: bool = True) -> Dict[str, Any]:
+    def edit_file(
+        self,
+        path: str,
+        old_text: str,
+        new_text: str = "",
+        requires_approval: bool = True,
+        approval_id: Optional[str] = None,
+        action_binding: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         result = {
             "tool_name": "edit_file",
             "path": path,
@@ -265,36 +311,31 @@ class RealFileTools:
             "status": "blocked",
             "audit_logged": False,
         }
-        safeguard = self.safeguard.check_write_permission(path)
-        if not safeguard["allowed"]:
-            result["status"] = "denied"
-            result["reason"] = safeguard["reason"]
-            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
-            return result
-        approval_granted = False
-        if requires_approval:
-            approval_granted = self.permissions._explicit_approvals.get("modify_file", False)
-        else:
-            approval_granted = True
         workspace_result = self.sandbox.resolve_path(path, self.workspace_path)
-        permission_result = self.permissions.check_modify(path, requires_approval=requires_approval)
-        permission_result["approval_granted"] = approval_granted and (not requires_approval or approval_granted)
-        permission_result["allowed"] = permission_result.get("allowed", False) and permission_result.get("approval_granted", False)
-        if not permission_result.get("allowed", False):
-            result["status"] = "denied"
-            result["reason"] = f"Modify denied: requires_approval={requires_approval}, approval_granted={approval_granted}, permission_level={self.permissions.permission_level}"
-            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
-            return result
         if not workspace_result.get("allowed") or not workspace_result.get("within_subpath"):
             result["status"] = "denied"
             result["reason"] = workspace_result.get("error", "Workspace violation")
             self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
             return result
+        file_path = pathlib.Path(workspace_result["resolved_path"])
+        safeguard = self.safeguard.check_write_permission(str(file_path))
+        if not safeguard["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = safeguard["reason"]
+            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
+            return result
+        if not requires_approval or not approval_id:
+            result["status"] = "denied"
+            result["reason"] = "A one-time, action-bound external approval receipt is required"
+            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
+            return result
+        permission_result = self.permissions.check_modify(path)
+        if not permission_result["allowed"]:
+            result["status"] = "denied"
+            result["reason"] = permission_result.get("reason", "Modify permission denied")
+            self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
+            return result
         try:
-            file_path = pathlib.Path(path)
-            if not file_path.is_absolute():
-                file_path = pathlib.Path(self.workspace_path) / path
-            file_path = file_path.resolve()
             if not file_path.exists():
                 result["status"] = "not_found"
                 result["reason"] = f"File not found: {path}"
@@ -308,6 +349,19 @@ class RealFileTools:
                 result["status"] = "match_failed"
                 result["reason"] = f"Old text not found in file: {path}"
                 self.audit.log("edit_file_match_failed", {"path": path})
+                return result
+            expected_binding = self.build_file_write_binding(
+                "edit_file",
+                path,
+                old_text=old_text,
+                new_text=new_text,
+                task_id=(action_binding or {}).get("task_id", ""),
+                source_content=current_content,
+            )
+            if action_binding != expected_binding or not self.approvals.consume_approval(approval_id, expected_binding):
+                result["status"] = "denied"
+                result["reason"] = "Approval receipt does not match this edit or was already consumed"
+                self.audit.log("edit_file_denied", {"path": path, "reason": result["reason"]})
                 return result
             new_content = current_content.replace(old_text, new_text)
             # Secret redaction on new content

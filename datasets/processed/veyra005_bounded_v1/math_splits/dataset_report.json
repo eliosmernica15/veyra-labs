@@ -1,0 +1,29 @@
+{
+  "accepted_documents": 6,
+  "contamination_check": {
+    "clean": true,
+    "contaminated_train_doc_indices": [],
+    "exact_document_overlaps": 0,
+    "ngram_size": 10,
+    "ngram_span_overlaps": 0
+  },
+  "corpus_id": "veyra_math_v1",
+  "domain": "mathematics",
+  "excluded_documents": [],
+  "language_distribution": {
+    "en": 6
+  },
+  "pii_redactions": {},
+  "split_counts": {
+    "test": 1,
+    "train": 4,
+    "val": 1
+  },
+  "split_digests": {
+    "test": "88bcd8373dc2870b8c87005886c023d25aae47b0a0263d26ba5abbc2a5247dd0",
+    "train": "b3ccaa31b90d4699d3bb4d012ae5f770df1e68309c4f9ba74b99890adfcde9fe",
+    "val": "7c08198f3bd5e3e7c53aab7c7112dc15203ed7753a4cd117766e505061e0b99b"
+  },
+  "total_tokens": 2194,
+  "unique_tokens": 163
+}

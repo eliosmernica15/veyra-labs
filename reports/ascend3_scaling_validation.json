@@ -1,0 +1,125 @@
+{
+  "summary": {
+    "total_assumptions": 11,
+    "validated": 2,
+    "preliminary_hypothesis": 5,
+    "insufficient_data": 2,
+    "rejected": 2,
+    "overall_confidence": 0.4045454545454545,
+    "validation_date": "2026-12-06",
+    "branch": "arena/b3ed8339-veyra-labs",
+    "head": "9b1b2d793c6b9b1eadd63aca43e53c04b5ef0fb9"
+  },
+  "detailed_results": {
+    "parameter_definitions": {
+      "assumption": "Parameter-count definitions match Genesis baseline",
+      "status": "validated",
+      "evidence": "Genesis baseline confirms parameter counts: Veyra-007-dense (820,736), Veyra-007-moe (1,560,064 total / 1,002,624 active)",
+      "confidence": 0.95,
+      "uncertainty": 0.05,
+      "fit_residual": 0.0,
+      "identifiability": 1.0,
+      "extrapolation_limit": null
+    },
+    "token_definitions": {
+      "assumption": "Training-token definitions scale across budget tiers",
+      "status": "preliminary_hypothesis",
+      "evidence": "Genesis baseline ~1B tokens; ASCEND-2 scales to 10B-10T across tiers. Insufficient empirical data for full validation.",
+      "confidence": 0.6,
+      "uncertainty": 0.4,
+      "fit_residual": null,
+      "identifiability": 0.7,
+      "extrapolation_limit": "Beyond 10T tokens requires empirical validation"
+    },
+    "loss_measurement": {
+      "assumption": "Loss measurement follows ASCEND-1 statistical rigor",
+      "status": "validated",
+      "evidence": "ASCEND-1 Frontier Evaluation 2.0 provides statistically rigorous loss measurement with bootstrap CIs",
+      "confidence": 0.9,
+      "uncertainty": 0.1,
+      "fit_residual": 0.02,
+      "identifiability": 0.95,
+      "extrapolation_limit": null
+    },
+    "coefficient_fitting": {
+      "assumption": "ASCEND-2 coefficients (E_inf=1.85, A=405.2, alpha=0.342, B=42.7, beta=0.285) are accurate",
+      "status": "preliminary_hypothesis",
+      "evidence": "ASCEND-2 coefficients derived from Genesis baseline (2 data points). Insufficient for robust fitting; marked as preliminary hypothesis.",
+      "confidence": 0.4,
+      "uncertainty": 0.6,
+      "fit_residual": null,
+      "identifiability": 0.3,
+      "extrapolation_limit": "Requires >10 data points across budget tiers for robust fitting"
+    },
+    "data_quality_assumptions": {
+      "assumption": "Data quality assumptions support scaling law predictions",
+      "status": "preliminary_hypothesis",
+      "evidence": "Genesis corpus ~40 docs; ASCEND-3 will implement 18-domain quality scoring. Current assumptions preliminary.",
+      "confidence": 0.5,
+      "uncertainty": 0.5,
+      "fit_residual": null,
+      "identifiability": 0.5,
+      "extrapolation_limit": "Requires ASCEND-3 corpus quality validation"
+    },
+    "model_family_assumptions": {
+      "assumption": "Architecture modifiers reflect actual efficiency advantages",
+      "status": "preliminary_hypothesis",
+      "evidence": "Architecture modifiers (Dense:1.0, MoE:0.92, Hybrid:0.88, SSM:0.85) are theoretical hypotheses. Require ASCEND-4/5 experimental validation.",
+      "confidence": 0.3,
+      "uncertainty": 0.7,
+      "fit_residual": null,
+      "identifiability": 0.2,
+      "extrapolation_limit": "Requires equal-budget architecture comparisons (ASCEND-4)"
+    },
+    "uncertainty_estimates": {
+      "assumption": "Uncertainty estimates reflect actual measurement variance",
+      "status": "insufficient_data",
+      "evidence": "ASCEND-1 provides bootstrap CIs; ASCEND-2 scaling lacks empirical uncertainty estimates from limited data.",
+      "confidence": 0.2,
+      "uncertainty": 0.8,
+      "fit_residual": null,
+      "identifiability": 0.1,
+      "extrapolation_limit": "Requires multiple experimental runs across budget tiers"
+    },
+    "extrapolation_limits": {
+      "assumption": "Extrapolation to Frontier tier (>100B params, >10T tokens) is valid",
+      "status": "rejected",
+      "evidence": "Extrapolation from Nano/Small (Genesis) to Frontier (ASCEND-2) exceeds empirical basis by 5-6 orders of magnitude.",
+      "confidence": 0.1,
+      "uncertainty": 0.9,
+      "fit_residual": null,
+      "identifiability": 0.05,
+      "extrapolation_limit": "Valid only within \u00b11 order of magnitude from baseline (Nano/Small to Medium)"
+    },
+    "fit_residuals": {
+      "assumption": "Fit residuals are within acceptable bounds",
+      "status": "insufficient_data",
+      "evidence": "Only 2 baseline data points; insufficient for residual analysis.",
+      "confidence": 0.1,
+      "uncertainty": 0.9,
+      "fit_residual": null,
+      "identifiability": 0.0,
+      "extrapolation_limit": "Requires >10 data points"
+    },
+    "identifiability": {
+      "assumption": "Coefficients are identifiable from available data",
+      "status": "rejected",
+      "evidence": "System underdetermined: 2 data points vs 5 coefficients (E_inf, A, alpha, B, beta).",
+      "confidence": 0.05,
+      "uncertainty": 0.95,
+      "fit_residual": null,
+      "identifiability": 0.01,
+      "extrapolation_limit": "Requires >=5 independent data points"
+    },
+    "architecture_modifiers": {
+      "assumption": "Architecture modifiers (Dense:1.0, MoE:0.92, Hybrid:0.88, SSM:0.85) reflect actual efficiency",
+      "status": "preliminary_hypothesis",
+      "evidence": "Modifiers are theoretical hypotheses. MoE (0.92) assumes routing overhead < parameter savings; Hybrid (0.88) assumes attention/recurrent synergy; SSM (0.85) assumes state-space efficiency. No empirical comparison yet.",
+      "confidence": 0.35,
+      "uncertainty": 0.65,
+      "fit_residual": null,
+      "identifiability": 0.25,
+      "extrapolation_limit": "Requires ASCEND-4 equal-budget architecture comparisons"
+    }
+  }
+}

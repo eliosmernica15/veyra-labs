@@ -2,10 +2,8 @@
 """Cloud-readiness and portability tests: device portability, checkpoint resume, config portability."""
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
-import torch
 
 from ml.training.train_loop import train
 from ml.training.checkpoint import load_checkpoint
@@ -29,8 +27,18 @@ def test_checkpoint_resume_on_cpu(tmp_path):
     if not checkpoint_path.exists():
         import pytest
         pytest.skip("Checkpoint step 30 not available for resume test")
+    from ml.data.prepare import prepare_dataset
+
+    data_path = tmp_path / "train.pt"
+    prepare_dataset(
+        Path("datasets/raw/sample.txt"),
+        Path("datasets/processed/tokenizer.json"),
+        data_path,
+        max_samples=8,
+        smoke_test=True,
+    )
     result_path, model, losses = train(
-        data_path=Path("datasets/processed/train.pkl"),
+        data_path=data_path,
         steps=5,
         batch_size=2,
         lr=1e-3,

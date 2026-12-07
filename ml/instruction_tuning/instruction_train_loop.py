@@ -5,13 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
-import pickle
 import time
 from pathlib import Path
 
 import torch
 from torch.optim import AdamW
 
+from ml.data.serialization import load_dataset
 from ml.models.transformer import Config, VeyraPrime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -20,8 +20,7 @@ DEVICE = torch.device("cpu")
 
 
 def _load_dataset(path: Path, *, expected_split: str, vocab_size: int, context_length: int):
-    with path.open("rb") as data_file:
-        dataset = pickle.load(data_file)
+    dataset = load_dataset(path)
     if dataset.get("split") != expected_split:
         raise ValueError(f"{path} must declare split={expected_split!r}")
     if dataset.get("label_ignore_index") != -1:
@@ -53,8 +52,8 @@ def _load_dataset(path: Path, *, expected_split: str, vocab_size: int, context_l
 
 def train_instruct(
     checkpoint_path: Path = Path("checkpoints/veyra004_pretrain_v5/checkpoint_final.pt"),
-    data_path: Path = Path("datasets/processed/instruction_train.pkl"),
-    val_path: Path = Path("datasets/processed/instruction_val.pkl"),
+    data_path: Path = Path("datasets/processed/instruction_train.pt"),
+    val_path: Path = Path("datasets/processed/instruction_val.pt"),
     output_dir: Path = Path("checkpoints/veyra004_instruction_candidate"),
     steps: int = 15,
     batch_size: int = 2,
@@ -180,8 +179,8 @@ def _save_candidate(path, model, optimizer, config, step, train_data, losses, va
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, default=Path("checkpoints/veyra004_pretrain_v5/checkpoint_final.pt"))
-    parser.add_argument("--data", type=Path, default=Path("datasets/processed/instruction_train.pkl"))
-    parser.add_argument("--val", type=Path, default=Path("datasets/processed/instruction_val.pkl"))
+    parser.add_argument("--data", type=Path, default=Path("datasets/processed/instruction_train.pt"))
+    parser.add_argument("--val", type=Path, default=Path("datasets/processed/instruction_val.pt"))
     parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/veyra004_instruction_candidate"))
     parser.add_argument("--steps", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=2)

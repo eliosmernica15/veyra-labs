@@ -1,0 +1,29 @@
+{
+  "accepted_documents": 9,
+  "contamination_check": {
+    "clean": true,
+    "contaminated_train_doc_indices": [],
+    "exact_document_overlaps": 0,
+    "ngram_size": 12,
+    "ngram_span_overlaps": 0
+  },
+  "corpus_id": "genesis_math_v1",
+  "domain": "mathematics",
+  "excluded_documents": [],
+  "language_distribution": {
+    "en": 9
+  },
+  "pii_redactions": {},
+  "split_counts": {
+    "test": 1,
+    "train": 7,
+    "val": 1
+  },
+  "split_digests": {
+    "test": "2597e0a7c0409a9dc50091f2cc04d84d561ed1a26637ea7f9423eedd0a8801e7",
+    "train": "9205ad781845846d793858ed86f1fde0cf21a3fe74ad9acb5d03c83c8fed03e9",
+    "val": "c9f2f44da95aafac927b83157511b9ae1a3428e8850001c02d8af0f7828483f3"
+  },
+  "total_tokens": 1298,
+  "unique_tokens": 222
+}

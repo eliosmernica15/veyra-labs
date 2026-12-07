@@ -2,15 +2,14 @@
 """Agent framework tests: architecture only (Phase 3 — no broad autonomous execution)."""
 from __future__ import annotations
 
-import pytest
 from agent.core.agent_state import AgentTask, AgentStatus, AgentContext
-from agent.core.tool_interface import ToolSchema, ToolCall
+from agent.core.tool_interface import ToolCall
 from agent.core.tool_registry import ToolRegistry
 from agent.core.permission import PermissionEnforcer, PERMISSION_LEVELS
 from agent.core.audit import AuditLogger
 from agent.core.validation import ActionValidator
 from agent.core.loop import AgentLoop
-from agent.core.mock_tools import MOCK_READ_FILE, ALL_MOCK_TOOLS, MOCK_LIST_DIR
+from agent.core.mock_tools import MOCK_READ_FILE
 from agent.core.config import AGENT_ENABLED, AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY, AGENT_MAX_ITERATIONS
 
 
@@ -149,8 +148,7 @@ def test_validation_result_mock_only():
 def test_config_framework_flags():
     assert AGENT_ENABLED is False  # Default off; framework exists but autonomous execution disabled
     assert AGENT_AUTONOMOUS_EXECUTION is False
-    # Phase 5: AGENT_MOCK_ONLY set to False for real restricted execution
-    assert AGENT_MOCK_ONLY is False  # Phase 5: real execution enabled (not autonomous)
+    assert AGENT_MOCK_ONLY is True
     assert AGENT_MAX_ITERATIONS == 10
     assert AGENT_MAX_ITERATIONS > 0
 

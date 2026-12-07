@@ -1,50 +1,85 @@
-# Veyra Labs — Experimental Decoder-Only Transformer (Local, $0)
+# Veyra Labs — Research-Grade Foundation Model & Verifiable Intelligence Platform
 
-Status: **Experimental / In Development**. Veyra-004 has not demonstrated reliable, coherent language generation; evaluation outputs are token-ID fragments with rapid EOS and repetition patterns (see reports below). Do not treat as finished assistant.
+Status: **Experimental / In Development**. This checkout contains only the small Veyra-000 checkpoint family (vocab 155, context 128); the larger Veyra-004 weights cited in historical reports are not present here. A legacy five-sample pickle has no held-out split and is not loaded by default. No reliable, coherent language-generation capability has been established; do not treat this as a finished assistant.
 
-## Purpose
-Build and evaluate a small decoder-only Transformer (VeyraPrime) locally with $0 cost, preserving security (`AGENT_AUTONOMOUS_EXECUTION=False`), documenting all results honestly, and using real only — no fabricated coherence claims.
+Veyra Labs is an open, auditable, $0-local-cost foundation-model engineering and verifiable intelligence platform built in PyTorch, FastAPI, React/TypeScript, and Three.js. Every model checkpoint, tokenizer SHA-256 digest, parameter count, evaluation score, and security invariant in this repository is backed by executable code and automated tests — never fabricated claims.
+
+---
 
 ## Project Structure
 - `ml/` — model (`transformer.py`), training loop (`train_loop.py`), tokenizer (`train_tokenizer.py`), data prep (`prepare_expanded.py`)
 - `agent/` — agent framework (`core/`, tests, security/prerequisites)
 - `apps/` — Studio / API (`app.py`)
 - `configs/` — training config (`default.yaml`)
-- `datasets/` — processed tokenizer (`tokenizer_veyra004.json`, 4096 vocab), pretraining corpora, dataset manifests
-- `checkpoints/` — versioned model weights (local only; not uploaded — see backup report)
+- `datasets/` — legacy tokenizer and a five-sample smoke-test dataset
+- `checkpoints/` — six small Veyra-000 checkpoints; no Veyra-004 weights are present in this checkout
 - `docs/` — architecture, reports, evaluations, root-cause analyses, backup report
 
-## Dependencies
-- Python 3.11+
-- PyTorch (CPU; CUDA preferred when available)
-- Required packages: see install instructions below (no remote dependency injection)
+## Key Platform Capabilities (Phases 0–11 + VEYRA GENESIS)
 
-## Setup (local only)
+1. **Versioned Transformer & Hybrid Architectures (`ml/models/`, `ml/cognitive/`)**
+   - **`Veyra-007` (`veyra-007` Dense & `veyra-007-moe` Shared+Routed MoE in `ml/models/veyra007_008.py`)**: Per-head `QK-RMSNorm`, NTK-scaled `RoPE`, Grouped-Query Attention (`GQA`), Multi-Token Prediction (`mtp_num_heads >= 1`) auxiliary lookahead heads, DeepSeek-style always-on Shared Expert + Top-$k$ Routed SwiGLU Experts with Router Z-Loss + capacity telemetry, and live `NeuralDiagnosticsInspector` (SVD effective-rank collapse, Shannon entropy, MoE routing CV, grad norms).
+   - **`Veyra-008-Hybrid` (`veyra-008-hybrid`)**: Interleaves $O(T d_h^2)$ Gated Delta-Rule associative linear attention layers with periodic exact GQA global-anchor layers.
+   - **`Veyra-005` & `Veyra-006-MoE` (`ml/models/veyra005.py`)** + **6-Pillar Typed Cognitive Architecture (`ml/cognitive/interfaces.py`)**: Versioned `CognitiveEnvelope` strictly separating native model weights from retrieved evidence and deterministic verifiers.
+   - **Backward-Compatible Unified Loader (`ml/models/loader.py`)**: Seamlessly loads `Veyra-000` (`564,992` params, preserved `.pt`), `Veyra-004`, `Veyra-005`, `Veyra-006`, `Veyra-007`, and `Veyra-008` in `.safetensors` or `.pt`.
+
+2. **Decontaminated Multi-Domain Corpus, Replay SFT & Verifiable-Reward GRPO (`ml/data/`, `ml/post_training/`)**
+   - **`veyra-tok-v5.0`**: NFC + individual digit splitting + Byte-Level BPE (`vocab=768` in Genesis run), strict 6-to-8-gram held-out benchmark decontamination gate, and structural code-priority language identification (`9/9` Python files classified `"code"`).
+   - **Post-Training & RL (`ml/post_training/grpo.py`)**: Multi-turn tool-aware SFT + DPO/ORPO/KTO + 50/50 pretraining-replay curriculum mixing + Group Relative Policy Optimization (**GRPO**) driven strictly by deterministic verifiers on separate Dense (`820,736` params) and Sparse MoE (`1,560,064` params) lineages.
+
+3. **Reasoning 2.0, SymPy Math/Science Lab & Veyra Algorithm Lab (`ml/reasoning/v2.py`, `ml/algorithms/`)**
+   - `AdaptiveReasoningController`, `SymPyMathLab` (symbolic identity proofs, root-verified equations, calculus, `dsolve` ODEs, exact rational linear algebra, number theory), `PropositionalLogicVerifier` (exact DPLL CNF refutation), `ScientificWorkflowEngine`, and `FailureDrivenLearningStore`.
+   - `ml/algorithms/`: Certified Dijkstra, Dinic Max-Flow == Min-Cut duality, Tarjan SCC, $O(N \log N)$ LIS, KMP, Andrew 2D Convex Hull, Count-Min Sketch, plus `AlgorithmLabEngine` (16-step synthesis, 40/40 differential fuzzing against brute-force oracles, and empirical asymptotic $O(N)$ curve fitting).
+
+4. **Veyra Code 2.0, Build Engine, 16 Typed Tools & Research Hybrid RAG (`agent/core/veyra_code_v2.py`, `ml/rag/research_engine.py`)**
+   - Incremental SHA-256 cached polyglot AST/CFG/DFG indexer, `ReproductionFirstDebugger` (enforcing pre-patch failure & automatic rollback on failed fix), `VeyraBuildEngine` (5-stage persistent multi-file project synthesis), 16 typed schema-checked tools + `LongHorizonTaskDAG` (`AGENT_AUTONOMOUS_EXECUTION = False`), `HybridEvidenceRetriever` + `EvidenceGraphBuilder` (inter-document contradiction detection), and `TokenAwareContextCompressor`.
+
+5. **Trained Multimodal Hub, Spatial 3D glTF/GLB Engine, Quantization & 26-Section 3D Studio**
+   - `GenesisMultimodalHub` (`ml/multimodal/genesis_multimodal.py`): Trained & evaluated on disjoint held-out splits across Vision, Log-Mel Audio, Temporal Video, and 3D Point Clouds (`100%` held-out accuracy vs `0–25%` random-init baseline).
+   - `ml/spatial3d/`: Watertight procedural 3D primitives (Euler $V-E+F$ & half-edge manifold validator, mesh repair, voxel LOD simplification), Möller–Trumbore ray-casting, $SE(3)$ forward kinematics, and lossless Khronos **glTF 2.0 / `.glb` binary** round-trip codec.
+   - `ml/inference/`: Prefix-hash KV-cache store (`424 tok/s` warm CPU decode) + Dynamic INT8 & Symmetric Groupwise INT4 (`7.11x` linear compression) quality audit.
+   - `apps/studio-3d/`: 26-section React 18 + TypeScript + Three.js studio adding **Genesis Algorithm Lab**, **Genesis 3D Creation Lab**, and **Model Intelligence Lab**.
+
+---
+
+## Quickstart ($0 Local CPU)
+
 ```bash
-# Verify security preserved
-python -c "import agent.core.config; print('AGENT_AUTONOMOUS_EXECUTION =', agent.core.config.AGENT_AUTONOMOUS_EXECUTION)"
+# 1. Set up Python environment & run full verification suite (197+ tests)
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt tokenizers safetensors pypdf python-docx psutil
+PYTHONPATH=. .venv/bin/pytest tests/ agent/tests/ -v
 
-# Install dependencies (local environment; no external auth required for execution)
-pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA if available
-# (Additional deps: inspect requirements files if present)
+# 2. Execute full VEYRA GENESIS pipeline (Dense + MoE pretrain, SFT, ORPO, GRPO, Multimodal, glTF/GLB & Benchmarks)
+PYTHONPATH=. .venv/bin/python3 scripts/run_genesis_pipeline.py
+
+# 3. Start FastAPI backend & 3D Veyra Studio
+PYTHONPATH=. .venv/bin/python3 -m services.api.main
+cd apps/studio-3d && npm install && npm run dev
 ```
 
 ## Running
 - **API / Studio**: `python apps/studio/app.py` (check `apps/` for exact entry point)
-- **Train**: `python -m ml.training.train_loop --data datasets/processed/pretrain_v5_1500.pkl --steps 50 --batch-size 4 --lr 5e-4`
-- **Evaluate**: Use `ml/evaluation/evaluate.py` or manual inference via `VeyraPrime` + tokenizer load
+- **Prepare and train**: `python -m ml.data.prepare --smoke-test --output datasets/processed/train.pt` then `python -m ml.training.train_loop --data datasets/processed/train.pt --output-dir checkpoints/smoke-run --steps 1 --batch-size 1`. This is only a local pipeline smoke test, not meaningful pretraining.
+- **Evaluate**: `python -m ml.evaluation.evaluate --checkpoint checkpoints/checkpoint_final.pt --tokenizer datasets/processed/tokenizer.json --data <manifested-heldout-dataset>`; the checked-in dataset is not a valid evaluation set
 - **Data prep**: `python ml/data/prepare_expanded.py`
 
 ## Model / Tokenizer
-- Best current checkpoint: `checkpoints/veyra004_pretrain_v5/checkpoint_final.pt` (v4 vocab 4096, ~60.2M params, local 690MB, SHA-256 `7aaee496...` — verified, NOT uploaded due to $0/LFS safeguard)
-- Tokenizer: `datasets/processed/tokenizer_veyra004.json` (ByteLevel v4, digit/punct preserved)
-- Load: `torch.load(path, weights_only=False)`; reconstruct `Config` from saved `config`; `model.load_state_dict`
+- Available baseline: `checkpoints/checkpoint_final.pt` (step 35, vocab 155, context 128, 564,352 unique parameters); five additional step checkpoints are preserved
+- The baseline tokenizer is coupled to these weights but decodes ordinary text with incorrect spacing. It is intentionally not modified.
+- New tokenizer training writes `datasets/processed/tokenizer_v2.json` by default; it must be paired with newly trained weights and must not be substituted for a legacy checkpoint's tokenizer.
+- Load checkpoints with `ml.training.checkpoint.load_checkpoint()`; it safely loads and strictly validates the legacy state dict.
 
 ## Known Limitations (honest)
-- Veyra-002 / Veyra-003 / early Veyra-004 outputs show token sequences, not coherent text.
+- The available Veyra-000 checkpoint is a smoke-test baseline, not a capable assistant.
+- Historical Veyra-002 / Veyra-003 / Veyra-004 reports describe experiments whose larger weights are not present in this checkout.
 - Instruction-tuning attempts (3 prior) collapsed to EOS (`P(0)≈0.9999`) due to empty/incorrect targets; masked-target format built (`datasets/processed/pretrain_it_masked.pkl`) but full IT not executed (interrupted / stop honored).
 - Overfit confirmed: rapid loss drop on fixed datasets at 60M params regardless of diversity; larger/multi-source pretraining needed.
+- No held-out evaluation is currently possible: the legacy `datasets/processed/train.pkl` contains five samples, no declared split, and no manifest.
 - No claim of finished assistant; no deployment to production without coherent-output verification.
+
+See [docs/MODEL_REGISTRY.md](docs/MODEL_REGISTRY.md) for verified checkpoint facts and current Veyra Prime v2 implementation status.
+See [docs/enterprise_frontier_baseline.md](docs/enterprise_frontier_baseline.md) for the audited initiative baseline, principal blockers, and verified limits.
 
 ## Key Reports (all verified, not rewritten)
 - `docs/VEYRA003_MASTER_REPORT.md` — pipeline + architecture
@@ -63,4 +98,28 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA if
 ## Security / Cost
 - All computation local CPU; $0.
 - `AGENT_AUTONOMOUS_EXECUTION = False` preserved (verified `agent/core/config.py:24`).
+- Agent execution is mock-only by default; real restricted execution requires explicit `VEYRA_AGENT_MOCK_ONLY=false` configuration and action-bound external approval.
 - No secrets committed; `.env` excluded; `.gitignore` protects caches / virtualenv / large binaries.
+
+---
+
+## Documentation Index (`docs/`)
+
+- [`PHASE0_BASELINE_AUDIT.md`](docs/PHASE0_BASELINE_AUDIT.md) — Forensic baseline audit, SHA-256 artifact inventory & discrepancy reconciliation
+- [`ARCHITECTURE.md`](docs/ARCHITECTURE.md) — `Veyra-004`, `Veyra-005` & `Veyra-006-MoE` architecture & exact parameter formulas
+- [`MODEL_REGISTRY.md`](docs/MODEL_REGISTRY.md) — Promotion lifecycle (`Research` → `Accepted`/`Rejected`) & verified checkpoints
+- [`TOKENIZER.md`](docs/TOKENIZER.md) — `veyra-tok-v5.0` Byte-Level BPE + digit splitting, special tokens & chat template masking
+- [`DATASETS.md`](docs/DATASETS.md) — Licensing governance, PII/corruption/contamination filters & `ModularCorpusRegistry`
+- [`TRAINING.md`](docs/TRAINING.md) — Hardware feasibility, deterministic resume, SFT & DPO/ORPO alignment
+- [`EVALUATION.md`](docs/EVALUATION.md) — 6-track benchmark harness, 8-stage verifiable reasoning & bounded run metrics
+- [`AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) — 12-specialist orchestrator, 6-layer SQLite memory & typed JSON-schema tool router
+- [`CODING_INTELLIGENCE.md`](docs/CODING_INTELLIGENCE.md) — `VeyraCodeAnalyzer` AST indexing, dependency graph, vuln scanner & SWE loop
+- [`RAG_SYSTEM.md`](docs/RAG_SYSTEM.md) — Multi-format ingestion, BM25 + dense vector RRF & untrusted-content quarantine
+- [`MULTIMODAL.md`](docs/MULTIMODAL.md) — Vision ViT, Voice STFT/VAD & Spatial 3D point-cloud / 6-DoF kinematic encoders
+- [`STUDIO_3D.md`](docs/STUDIO_3D.md) — React + Three.js 3D Veyra Studio architecture & 23 research views
+- [`SECURITY.md`](docs/SECURITY.md) — Threat model, symlink-safe sandbox, HMAC approvals, shell-free terminal & API hardening
+- [`API.md`](docs/API.md) — FastAPI REST, SSE & WebSocket endpoint reference
+- [`TESTING.md`](docs/TESTING.md) — Unit, integration, adversarial security & smoke test matrix
+- [`REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) — Deterministic seeds, RNG resume & preserved SHA-256 digests
+- [`ROADMAP.md`](docs/ROADMAP.md) — Completed Phases 0–11 & next multi-GPU scaling milestones
+- [`GENESIS_MASTER_REPORT.md`](docs/GENESIS_MASTER_REPORT.md) — **VEYRA GENESIS** master index linking all 17 `GENESIS_*.md` architecture, ablation, RL, algorithm, 3D spatial, quantization & frontier benchmark reports

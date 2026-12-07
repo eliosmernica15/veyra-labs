@@ -19,4 +19,4 @@ def remote_training_command(data_path: Path, output_dir: Path, steps: int = 50, 
 
 if __name__ == "__main__":
     print("Remote runner template — copy code + datasets/checkpoints, then run:")
-    print(remote_training_command(Path("datasets/processed/train.pkl"), Path("checkpoints"), steps=50))
+    print(remote_training_command(Path("datasets/processed/train.pt"), Path("checkpoints"), steps=50))

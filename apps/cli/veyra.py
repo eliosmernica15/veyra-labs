@@ -125,7 +125,7 @@ def inspect_model(args):
         sys.path.insert(0, ".")
         # Load with known vocab from dataset or file metadata if available
         # For simplicity, load using the file's own vocab size
-        state = torch.load(str(checkpoint_path), weights_only=False, map_location="cpu")
+        state = torch.load(str(checkpoint_path), weights_only=True, map_location="cpu")
         vocab_size = state.get("vocab_size", state.get("config", {}).get("vocab_size", 4096))
         config = Config(vocab_size=vocab_size)
         # Apply saved config if present
@@ -212,7 +212,7 @@ def train_cmd(args):
         # Show estimated model size
         import torch
         try:
-            state = torch.load(str(result_path), weights_only=False, map_location="cpu")
+            state = torch.load(str(result_path), weights_only=True, map_location="cpu")
             vocab_size = state.get("vocab_size", 4096)
             from ml.models.transformer import Config
             config = Config(vocab_size=vocab_size)
@@ -251,7 +251,7 @@ def eval_cmd(args):
             from ml.evaluation.evaluate import evaluate_checkpoint
             checkpoint_path = Path(os.getenv("VEYRA_CHECKPOINT_DIR", "checkpoints")) / "checkpoint_final.pt"
             tokenizer_path = Path(os.getenv("VEYRA_TOKENIZER_PATH", "datasets/processed/tokenizer.json"))
-            data_path = Path(os.getenv("VEYRA_DATASET_PROCESSED", "datasets/processed/train.pkl"))
+            data_path = Path(os.getenv("VEYRA_DATASET_PROCESSED", "datasets/processed/train.pt"))
             if checkpoint_path.exists():
                 result = evaluate_checkpoint(checkpoint_path, tokenizer_path, data_path)
                 print("=== Direct CLI Evaluation ===")
@@ -359,7 +359,7 @@ def main():
     p_train.add_argument("--steps", type=int, default=50)
     p_train.add_argument("--batch-size", type=int, default=4)
     p_train.add_argument("--lr", type=float, default=1e-3)
-    p_train.add_argument("--data", type=Path, default=Path(os.getenv("VEYRA_DATASET_PROCESSED", "datasets/processed/train.pkl")))
+    p_train.add_argument("--data", type=Path, default=Path(os.getenv("VEYRA_DATASET_PROCESSED", "datasets/processed/train.pt")))
     p_train.add_argument("--resume", type=Path, default=None)
     p_train.set_defaults(func=lambda args: train_cmd(args))
 

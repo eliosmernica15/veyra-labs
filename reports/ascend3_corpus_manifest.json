@@ -1,0 +1,33 @@
+{
+  "total_documents": 29,
+  "domain_distribution": {
+    "general_language": 2,
+    "mathematics": 2,
+    "computer_science": 2,
+    "algorithms": 1,
+    "software_engineering": 2,
+    "programming_languages": 2,
+    "systems": 2,
+    "databases": 2,
+    "physics": 1,
+    "chemistry": 1,
+    "biology": 1,
+    "statistics": 2,
+    "engineering": 1,
+    "robotics": 1,
+    "geometry_cad": 2,
+    "computer_vision": 2,
+    "audio_speech_video": 1,
+    "research_methodology": 2
+  },
+  "language_distribution": {
+    "en": 29
+  },
+  "sources_processed": 1,
+  "processing_timestamp": "2026-12-07T18:19:59.827924",
+  "branch": "arena/b3ed8339-veyra-labs",
+  "head": "9b1b2d793c6b9b1eadd63aca43e53c04b5ef0fb9",
+  "documents_loaded": 29,
+  "unmatched_file_patterns": 0,
+  "corpus_scope_note": "Single local repository source. Domain assignment reflects file content, not a diverse external corpus; every domain is limited to 1-2 files."
+}

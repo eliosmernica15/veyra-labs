@@ -7,7 +7,6 @@ from pathlib import Path
 
 import torch
 
-from ml.models.transformer import VeyraPrime, Config
 from ml.training.checkpoint import load_checkpoint
 from ml.tokenizer.train_tokenizer import load_tokenizer
 from ml.path_utils import resolve_portable_path

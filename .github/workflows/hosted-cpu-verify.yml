@@ -2,14 +2,21 @@ name: Hosted CPU verification
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - "feat/**"
+      - "arena/**"
   pull_request:
     branches:
       - master
     paths:
       - .github/workflows/hosted-cpu-verify.yml
       - ml/**
-      - scripts/hosted_cpu_verify.py
-      - tests/unit/**
+      - agent/**
+      - services/**
+      - apps/**
+      - scripts/**
+      - tests/**
       - datasets/source_research_manifest.json
 
 permissions:
@@ -23,6 +30,7 @@ jobs:
       OMP_NUM_THREADS: "2"
       MKL_NUM_THREADS: "2"
       TOKENIZERS_PARALLELISM: "false"
+      PYTHONPATH: "."
     steps:
       - name: Check out repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -32,13 +40,32 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js for 3D Veyra Studio verification
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
       - name: Install CPU-only test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers numpy fastapi httpx
+          python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx ruff
+          # The GENESIS/ASCEND suites import these at module scope (graph algorithms and
+          # symbolic maths). Without them pytest fails during collection, before any test runs.
+          python -m pip install networkx sympy
+
+      - name: Run full Python unit, integration, security, equivalence & agent test suites
+        run: |
+          python -m pytest tests/ agent/tests/ -q
+
+      - name: Build & typecheck 3D Veyra Studio (if package.json present)
+        run: |
+          if [ -f apps/studio-3d/package.json ]; then
+            cd apps/studio-3d && npm ci && npm run build
+          fi
 
       - name: Download the pinned private artifacts
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -60,7 +87,7 @@ jobs:
 
       - name: Run Stage B/C regression tests
         run: |
-          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py -q
+          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py tests/unit/test_data.py -q
 
       - name: Verify baseline validation and fixed prompts
         if: github.event_name == 'workflow_dispatch'

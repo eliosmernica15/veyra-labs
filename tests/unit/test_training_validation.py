@@ -10,6 +10,8 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from ml.models.transformer import Config, VeyraPrime
+from ml.data.serialization import load_dataset
+from scripts.convert_legacy_dataset import convert_legacy_pickle
 from ml.path_utils import portable_path_string, resolve_portable_path
 from ml.training.train_loop import evaluate, train
 
@@ -20,6 +22,18 @@ def _samples() -> list[tuple[torch.Tensor, torch.Tensor]]:
         (torch.tensor([2, 3, 4, 5, 6, 7, 8, 9]), torch.tensor([3, 4, 5, -1, -1, -1, -1, -1])),
         (torch.tensor([3, 4, 5, 6, 7, 8, 9, 10]), torch.tensor([4, -1, -1, -1, -1, -1, -1, -1])),
     ]
+
+
+def _write_marker(path: str) -> None:
+    Path(path).write_text("executed", encoding="utf-8")
+
+
+class _UnsafeDatasetMarker:
+    def __init__(self, path: Path):
+        self.path = str(path)
+
+    def __reduce__(self):
+        return _write_marker, (self.path,)
 
 
 def _write_tokenizer(path: Path) -> str:
@@ -43,8 +57,49 @@ def _write_dataset(path: Path, split: str, documents: list[str],
         "manifest_sha256": f"{split}-manifest",
         "documents": [{"normalized_content_sha256": digest} for digest in documents],
     }
-    with path.open("wb") as output:
-        pickle.dump(payload, output)
+    torch.save(payload, path)
+
+
+def test_dataset_loader_rejects_unsafe_legacy_pickle(tmp_path):
+    marker = tmp_path / "pickle-executed.txt"
+    legacy_path = tmp_path / "legacy.pkl"
+    with legacy_path.open("wb") as output:
+        pickle.dump({"samples": [], "payload": _UnsafeDatasetMarker(marker)}, output, protocol=2)
+
+    with pytest.raises(ValueError, match="legacy pickle loading is disabled"):
+        load_dataset(legacy_path)
+
+    assert not marker.exists()
+
+
+def test_legacy_conversion_requires_opt_in_and_preserves_input(tmp_path):
+    marker = tmp_path / "pickle-executed.txt"
+    legacy_path = tmp_path / "legacy.pkl"
+    with legacy_path.open("wb") as output:
+        pickle.dump({"samples": [], "payload": _UnsafeDatasetMarker(marker)}, output, protocol=2)
+    safe_path = tmp_path / "converted.pt"
+
+    with pytest.raises(ValueError, match="can execute code"):
+        convert_legacy_pickle(legacy_path, safe_path)
+
+    assert legacy_path.exists()
+    assert not marker.exists()
+    assert not safe_path.exists()
+
+
+def test_legacy_conversion_writes_weights_only_dataset(tmp_path):
+    legacy_path = tmp_path / "legacy.pkl"
+    safe_path = tmp_path / "converted.pt"
+    samples = [(torch.tensor([1, 2]), torch.tensor([2, 3]))]
+    with legacy_path.open("wb") as output:
+        pickle.dump({"samples": samples, "vocab_size": 8}, output, protocol=2)
+
+    convert_legacy_pickle(legacy_path, safe_path, trust_legacy_pickle=True)
+
+    converted = load_dataset(safe_path)
+    assert converted["vocab_size"] == 8
+    assert torch.equal(converted["samples"][0][0], samples[0][0])
+    assert legacy_path.exists()
 
 
 def _write_checkpoint(
@@ -55,7 +110,9 @@ def _write_checkpoint(
     checkpoint_tokenizer_hash: str | None = None,
 ) -> VeyraPrime:
     config = Config(vocab_size=16, context_length=8, embed_dim=16,
-                    num_layers=1, num_heads=2, hidden_dim=32, dropout=0.3)
+                    num_layers=1, num_heads=2, hidden_dim=32, dropout=0.3,
+                    positional_encoding="learned", normalization="layernorm",
+                    feed_forward_type="gelu")
     model = VeyraPrime(config)
     torch.save({
         "model_state_dict": model.state_dict(),
@@ -125,8 +182,8 @@ def test_validation_loss_is_weighted_by_nonignored_target_tokens():
 
 
 def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tmp_path, monkeypatch):
-    train_path = tmp_path / "train.pkl"
-    val_path = tmp_path / "val.pkl"
+    train_path = tmp_path / "train.pt"
+    val_path = tmp_path / "val.pt"
     tokenizer_path = tmp_path / "datasets" / "processed" / "tokenizer.json"
     tokenizer_path.parent.mkdir(parents=True)
     tokenizer_hash = _write_tokenizer(tokenizer_path)
@@ -136,11 +193,9 @@ def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tm
     _write_checkpoint(checkpoint, tokenizer_path, tokenizer_hash)
     windows_style_tokenizer_path = r"datasets\processed\tokenizer.json"
     for dataset_path in (train_path, val_path):
-        with dataset_path.open("rb") as source:
-            dataset = pickle.load(source)
+        dataset = torch.load(dataset_path, weights_only=True, map_location="cpu")
         dataset["tokenizer_path"] = windows_style_tokenizer_path
-        with dataset_path.open("wb") as destination:
-            pickle.dump(dataset, destination)
+        torch.save(dataset, dataset_path)
     checkpoint_state = torch.load(checkpoint, weights_only=True, map_location="cpu")
     checkpoint_state["tokenizer_path"] = windows_style_tokenizer_path
     torch.save(checkpoint_state, checkpoint)
@@ -182,6 +237,13 @@ def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tm
     assert state["validation_losses"][0]["step"] == 1
     assert state["validation_losses"][0]["loss"] > 0
     assert state["validation_dataset_file_sha256"] == hashlib.sha256(val_path.read_bytes()).hexdigest()
+    assert state["gradient_norm"] > 0
+    assert state["tokens_per_second"] > 0
+    assert state["hardware_info"]["device"] == "cpu"
+    assert state["config"]["positional_encoding"] == "learned"
+    assert state["config"]["normalization"] == "layernorm"
+    assert state["config"]["feed_forward_type"] == "gelu"
+    assert state["config"]["num_kv_heads"] == state["config"]["num_heads"]
 
     checkpoint_hash = hashlib.sha256(result_path.read_bytes()).hexdigest()
     with pytest.raises(FileExistsError, match="Refusing to overwrite"):
@@ -198,9 +260,80 @@ def test_train_counts_only_supervised_targets_validates_and_saves_exclusively(tm
     assert hashlib.sha256(result_path.read_bytes()).hexdigest() == checkpoint_hash
 
 
+def test_warmup_cosine_scheduler_state_restores_on_resume(tmp_path, monkeypatch):
+    train_path = tmp_path / "train.pt"
+    torch.save({"samples": _samples(), "vocab_size": 16, "context_length": 8}, train_path)
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+
+    first_path, _, _ = train(
+        data_path=train_path,
+        output_dir=tmp_path / "first",
+        steps=3,
+        batch_size=1,
+        checkpoint_interval=1,
+        lr=0.01,
+        warmup_steps=1,
+        seed=3,
+    )
+    initial_state = torch.load(first_path, weights_only=True, map_location="cpu")
+    assert initial_state["config"]["positional_encoding"] == "rope"
+    assert initial_state["config"]["normalization"] == "rmsnorm"
+    assert initial_state["config"]["feed_forward_type"] == "swiglu"
+    assert initial_state["config"]["num_kv_heads"] == initial_state["config"]["num_heads"]
+    checkpoint_path = tmp_path / "first" / "checkpoint_step_1.pt"
+    first_state = torch.load(checkpoint_path, weights_only=True, map_location="cpu")
+    assert first_state["lr_schedule"] == "warmup_cosine"
+    assert first_state["scheduler_state_dict"] == {
+        "step": 1,
+        "total_steps": 3,
+        "warmup_steps": 1,
+        "base_lr": 0.01,
+    }
+
+    resumed_path, _, _ = train(
+        resume_from=checkpoint_path,
+        data_path=train_path,
+        output_dir=tmp_path / "resumed",
+        steps=1,
+        batch_size=1,
+        checkpoint_interval=1,
+        seed=3,
+    )
+    resumed_state = torch.load(resumed_path, weights_only=True, map_location="cpu")
+    assert resumed_state["scheduler_state_dict"]["step"] == 2
+    assert resumed_state["scheduler_state_dict"]["total_steps"] == 3
+    assert resumed_state["lr_schedule"] == "warmup_cosine"
+
+
+@pytest.mark.parametrize("failure", ["loss", "gradient"])
+def test_training_fails_on_nonfinite_loss_or_gradient(tmp_path, monkeypatch, failure):
+    train_path = tmp_path / "train.pt"
+    torch.save({"samples": _samples(), "vocab_size": 16, "context_length": 8}, train_path)
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+    original_compute_loss = VeyraPrime.compute_loss
+
+    def failing_compute_loss(model, batch):
+        loss = original_compute_loss(model, batch)
+        if failure == "loss":
+            return loss * float("nan")
+        parameter = next(model.parameters())
+        parameter.register_hook(lambda gradient: torch.full_like(gradient, float("nan")))
+        return loss
+
+    monkeypatch.setattr(VeyraPrime, "compute_loss", failing_compute_loss)
+    with pytest.raises(FloatingPointError, match="Nonfinite training loss|Nonfinite gradient"):
+        train(
+            data_path=train_path,
+            output_dir=tmp_path / "candidate",
+            steps=1,
+            batch_size=1,
+            checkpoint_interval=1,
+        )
+
+
 def test_train_rejects_split_leakage_and_checkpoint_tokenizer_mismatch(tmp_path, monkeypatch):
-    train_path = tmp_path / "train.pkl"
-    val_path = tmp_path / "val.pkl"
+    train_path = tmp_path / "train.pt"
+    val_path = tmp_path / "val.pt"
     tokenizer_path = tmp_path / "tokenizer.json"
     tokenizer_hash = _write_tokenizer(tokenizer_path)
     _write_dataset(train_path, "train", ["overlap"], tokenizer_path, tokenizer_hash)
@@ -232,3 +365,17 @@ def test_train_rejects_split_leakage_and_checkpoint_tokenizer_mismatch(tmp_path,
     with pytest.raises(ValueError, match="tokenizer hash"):
         train(model_path=mismatched_hash_checkpoint, data_path=train_path,
               val_data_path=val_path, output_dir=tmp_path / "candidate-hash", steps=1)
+
+
+def test_scratch_training_rejects_tampered_dataset_tokenizer(tmp_path, monkeypatch):
+    train_path = tmp_path / "train.pt"
+    tokenizer_path = tmp_path / "tokenizer.json"
+    tokenizer_hash = _write_tokenizer(tokenizer_path)
+    _write_dataset(train_path, "train", ["train-a"], tokenizer_path, tokenizer_hash)
+    tokenizer_path.write_text("changed after dataset preparation", encoding="utf-8")
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+
+    with pytest.raises(ValueError, match="tokenizer fingerprint does not match"):
+        train(data_path=train_path, output_dir=tmp_path / "candidate", steps=1)
+
+    assert not (tmp_path / "candidate").exists()

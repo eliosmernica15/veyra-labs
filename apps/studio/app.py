@@ -1,156 +1,500 @@
 #!/usr/bin/env python3
-"""Veyra Studio — Python-only Streamlit interface."""
+"""Veyra Studio — backend-connected model operations workspace."""
 from __future__ import annotations
 
-import streamlit as st
+import os
+from typing import Any
+
 import requests
-import json
-from pathlib import Path
-import torch
+import streamlit as st
 
-st.set_page_config(page_title="Veyra Studio", layout="wide")
+from apps.studio.api_client import api_get, api_post
+
+SECTIONS = (
+    "Overview",
+    "Model Hub",
+    "Training Lab",
+    "Dataset Center",
+    "Experiment Center",
+    "Evaluation Center",
+    "Playground",
+    "Agent Lab",
+    "Security Center",
+    "Settings",
+)
+
+st.set_page_config(page_title="Veyra Studio", page_icon=":material/hub:", layout="wide")
 st.title("Veyra Studio")
+st.caption("Local-first model development and operations")
 
-# Sidebar: system info
+
+def _request_error(exc: requests.RequestException) -> str:
+    response = exc.response
+    if response is not None:
+        message = f"Backend returned HTTP {response.status_code}."
+        if response.status_code == 422:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            detail = payload.get("detail") if isinstance(payload, dict) else None
+            if isinstance(detail, str) and detail.strip():
+                detail = " ".join(detail.split())
+                if len(detail) > 300:
+                    detail = f"{detail[:297]}..."
+                return f"{message} {detail}"
+        return message
+    return "Could not connect to the configured backend."
+
+
+def _get_json(path: str, *, timeout: float = 3) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        response = api_get(path, timeout=timeout)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        return None, _request_error(exc)
+    except ValueError as exc:
+        return None, f"Backend configuration error: {exc}"
+    try:
+        payload = response.json()
+    except ValueError:
+        return None, "Backend returned invalid JSON."
+
+    if not isinstance(payload, dict):
+        return None, "Backend returned an unexpected response."
+    return payload, None
+
+
+def _post_json(
+    path: str,
+    payload: dict[str, Any] | None = None,
+    *,
+    timeout: float = 30,
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        response = api_post(path, json=payload, timeout=timeout)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        return None, _request_error(exc)
+    except ValueError as exc:
+        return None, f"Backend configuration error: {exc}"
+    try:
+        result = response.json()
+    except ValueError:
+        return None, "Backend returned invalid JSON."
+
+    if not isinstance(result, dict):
+        return None, "Backend returned an unexpected response."
+    return result, None
+
+
+def _show_error(error: str | None) -> None:
+    if error:
+        st.warning(error)
+
+
+def _show_unavailable(feature: str, endpoint: str) -> None:
+    st.info(f"{feature} is not available from this backend yet.")
+    st.caption(f"Backend capability endpoint: `{endpoint}`")
+
+
 with st.sidebar:
-    st.header("System")
-    try:
-        r = requests.get("http://localhost:8000/api/system", timeout=3)
-        info = r.json() if r.status_code == 200 else {"error": "API unreachable"}
-    except Exception as exc:
-        info = {"error": str(exc)}
-    st.json(info)
+    st.header("Workspace")
+    section = st.radio("Navigate", SECTIONS, key="studio_section")
+    st.caption("Model outputs and operations are reported only after backend confirmation.")
 
-# Main tabs: Overview | Models | Training | Chat | Evaluation | Logs
-tabs = st.tabs(["Overview", "Models", "Training", "Chat", "Evaluation", "Logs"])
+if section == "Overview":
+    st.header("Overview")
+    health, health_error = _get_json("/api/health")
+    system, system_error = _get_json("/api/system")
+    if health is not None:
+        st.metric("API status", str(health.get("status", "available")))
+    else:
+        st.metric("API status", "Unavailable")
+        _show_error(health_error)
 
-with tabs[0]:
-    st.subheader("Overview")
-    st.write("Veyra Labs — Real AI model development platform (Python-first).")
-    st.info("Checkpoints, model config, and hardware info shown above.")
-    # Try to load latest checkpoint info
-    try:
-        r = requests.get("http://localhost:8000/api/checkpoints", timeout=3)
-        data = r.json() if r.status_code == 200 else {}
-        checkpoints = data.get("checkpoints", [])
-        if checkpoints:
-            st.write(f"Available checkpoints: {len(checkpoints)}")
-            for cp in checkpoints[:3]:
-                st.code(str(cp.get("path", "unknown")) + f" (step={cp.get('step')})")
+    if system is not None:
+        st.subheader("System readiness")
+        st.json(system)
+    else:
+        _show_error(system_error)
+
+    checkpoints, checkpoint_error = _get_json("/api/checkpoints")
+    if checkpoints is not None:
+        available = checkpoints.get("checkpoints", [])
+        st.metric("Available checkpoints", len(available) if isinstance(available, list) else "Unknown")
+        st.json(checkpoints)
+    else:
+        _show_error(checkpoint_error)
+
+elif section == "Model Hub":
+    st.header("Model Hub")
+    models, model_error = _get_json("/api/models")
+    if models is None:
+        _show_error(model_error)
+    else:
+        st.json(models)
+    checkpoints, checkpoint_error = _get_json("/api/checkpoints")
+    if checkpoints is None:
+        _show_error(checkpoint_error)
+    else:
+        st.subheader("Checkpoint inventory")
+        st.json(checkpoints)
+    configured_backends, backend_error = _get_json("/v1/backends")
+    if configured_backends is not None:
+        st.subheader("Optional configured inference backends")
+        st.json(configured_backends)
+    else:
+        _show_error(backend_error)
+
+elif section == "Training Lab":
+    st.header("Training Lab")
+    config, config_error = _get_json("/api/training/config")
+    if config is not None:
+        st.subheader("Backend training configuration")
+        st.json(config)
+    else:
+        _show_error(config_error)
+    max_steps = config.get("max_steps_per_job", 100) if config is not None else 100
+    max_batch_size = config.get("max_batch_size", 8) if config is not None else 8
+    if not isinstance(max_steps, int) or max_steps < 1:
+        max_steps = 100
+    if not isinstance(max_batch_size, int) or max_batch_size < 1:
+        max_batch_size = 8
+    st.warning(
+        "Training runs on this local backend and can consume CPU, memory, and disk. "
+        "A reliable runtime/cost estimate is not currently available."
+    )
+
+    runs, runs_error = _get_json("/api/training/runs")
+    run_items: list[dict[str, Any]] = []
+    if runs is None:
+        _show_unavailable("Persistent training jobs", "/api/training/runs")
+        _show_error(runs_error)
+    else:
+        candidate_runs = runs.get("runs", runs.get("jobs", []))
+        if isinstance(candidate_runs, list):
+            run_items = [item for item in candidate_runs if isinstance(item, dict)]
+        if run_items:
+            st.subheader("Training jobs")
+            st.json(run_items)
         else:
-            st.warning("No checkpoints found in checkpoints/.")
-    except Exception as exc:
-        st.error(f"Could not connect to backend: {exc}")
+            st.info("The backend reports no training jobs.")
 
-with tabs[1]:
-    st.subheader("Models")
-    try:
-        r = requests.get("http://localhost:8000/api/models", timeout=3)
-        data = r.json() if r.status_code == 200 else {}
-        st.json(data)
-    except Exception as exc:
-        st.error(f"Backend unreachable: {exc}")
-
-with tabs[2]:
-    st.subheader("Training")
-    col1, col2 = st.columns(2)
-    with col1:
-        st.write("Configuration (from .env / backend):")
-        try:
-            r = requests.get("http://localhost:8000/api/training/config", timeout=3)
-            cfg = r.json() if r.status_code == 200 else {}
-            st.json(cfg)
-        except Exception as exc:
-            st.error(str(exc))
-    with col2:
-        st.write("Status")
-        # Show latest checkpoint info
-        try:
-            r = requests.get("http://localhost:8000/api/checkpoints", timeout=3)
-            checkpoints = r.json().get("checkpoints", []) if r.status_code == 200 else []
-            if checkpoints:
-                latest = checkpoints[0]
-                st.metric("Latest Step", latest.get("step", "N/A"))
-                st.metric("Vocab Size", latest.get("vocab_size", "N/A"))
+    with st.form("training_job_form"):
+        steps = st.number_input(
+            "Training steps",
+            min_value=1,
+            max_value=max_steps,
+            value=min(50, max_steps),
+        )
+        batch_size = st.number_input(
+            "Batch size",
+            min_value=1,
+            max_value=max_batch_size,
+            value=min(4, max_batch_size),
+        )
+        confirm_local_training = st.checkbox(
+            "I understand this starts a real local training process",
+            value=False,
+            key="confirm_local_training",
+        )
+        start_job = st.form_submit_button(
+            "Start local training",
+            key="start_local_training",
+        )
+    if start_job:
+        if not confirm_local_training:
+            st.error("Training was not started because local execution was not confirmed.")
+        else:
+            created, create_error = _post_json(
+                "/api/training/runs",
+                {"steps": int(steps), "batch_size": int(batch_size)},
+                timeout=10,
+            )
+            if created is not None:
+                st.success("The backend accepted the training job.")
+                st.json(created)
             else:
-                st.info("Run training first.")
-        except Exception as exc:
-            st.error(str(exc))
+                st.error("Training job was not started.")
+                _show_error(create_error)
 
-with tabs[3]:
-    st.subheader("Chat (Inference)")
-    prompt = st.text_input("Prompt:", value="The quick brown fox jumps over")
-    temperature = st.slider("Temperature", 0.1, 2.0, 1.0, 0.1)
-    max_new = st.slider("Max new tokens", 5, 100, 20)
-    if st.button("Generate"):
-        try:
-            payload = {
-                "prompt": prompt,
-                "max_new_tokens": max_new,
-                "temperature": temperature,
-                "top_k": 50,
-                "top_p": 0.9,
-            }
-            r = requests.post("http://localhost:8000/api/generate", json=payload, timeout=30)
-            if r.status_code == 200:
-                result = r.json()
-                st.success("Generation complete.")
-                st.write(f"**Checkpoint:** `{result.get('checkpoint', 'unknown')}` (step {result.get('step', 'N/A')})")
-                st.write(f"**Prompt:** {result.get('prompt', '')}")
-                st.code(result.get("output", ""), language="text")
+    run_ids = [str(item.get("run_id") or item.get("id")) for item in run_items]
+    run_ids = [run_id for run_id in run_ids if run_id and run_id != "None"]
+    if run_ids:
+        selected_run = st.selectbox("Inspect a training run", run_ids)
+        run_detail, detail_error = _get_json(f"/api/training/{selected_run}")
+        if run_detail is not None:
+            st.subheader("Run status")
+            st.json(run_detail)
+        else:
+            _show_error(detail_error)
+
+        logs, logs_error = _get_json(f"/api/training/{selected_run}/logs")
+        if logs is not None:
+            st.subheader("Run logs")
+            st.code(str(logs.get("logs", ""))[-12_000:])
+        else:
+            _show_error(logs_error)
+
+        if st.button("Cancel selected run", key="cancel_training_run"):
+            cancelled, cancel_error = _post_json(
+                f"/api/training/{selected_run}/cancel", timeout=10
+            )
+            if cancelled is not None:
+                st.success("The backend confirmed the cancellation request.")
+                st.json(cancelled)
             else:
-                st.error(f"Generate failed: {r.status_code} — {r.text}")
-        except Exception as exc:
-            st.error(f"Request error: {exc}")
-    st.caption("Uses real loaded checkpoint weights — no simulated responses.")
+                st.error("The backend did not confirm cancellation.")
+                _show_error(cancel_error)
 
-with tabs[4]:
-    st.subheader("Evaluation")
-    if st.button("Run Evaluation"):
-        try:
-            r = requests.post("http://localhost:8000/api/evaluate", timeout=60)
-            if r.status_code == 200:
-                result = r.json()
-                st.success("Evaluation completed.")
+    st.caption("Training runs only on the configured local backend. This UI does not start remote compute.")
+
+elif section == "Dataset Center":
+    st.header("Dataset Center")
+    st.caption("Local knowledge documents with explicit provenance and review status.")
+    documents, document_error = _get_json("/api/knowledge/documents")
+    if documents is None:
+        _show_unavailable("Knowledge document indexing", "/api/knowledge/documents")
+        _show_error(document_error)
+    else:
+        document_items = documents.get("documents", [])
+        st.subheader("Indexed documents")
+        if document_items:
+            st.json(document_items)
+        else:
+            st.info("No documents have been added to the local knowledge index.")
+
+        pending = [
+            item
+            for item in document_items
+            if isinstance(item, dict) and item.get("review_status") == "pending"
+        ]
+        if pending:
+            review_ids = [str(item["source_id"]) for item in pending]
+            review_id = st.selectbox("Review a pending source", review_ids)
+            review_status = st.selectbox(
+                "Rights and content review outcome",
+                ["pending", "approved", "rejected"],
+                help="Approval is a human review declaration, not independent legal verification.",
+            )
+            if st.button("Save review status", key="save_document_review"):
+                result, review_error = _post_json(
+                    f"/api/knowledge/documents/{review_id}/review",
+                    {"review_status": review_status},
+                    timeout=10,
+                )
+                if result is not None:
+                    st.success("The backend recorded the review status.")
+                    st.json(result)
+                else:
+                    st.error("The backend did not confirm the review update.")
+                    _show_error(review_error)
+
+    with st.expander("Add a source document", expanded=False):
+        with st.form("knowledge_document_form"):
+            source_id = st.text_input("Source identifier")
+            title = st.text_input("Document title")
+            source_uri = st.text_input("Source URI or repository path")
+            license_name = st.text_input("License identifier")
+            source_version = st.text_input("Source version")
+            category = st.text_input("Category")
+            document_text = st.text_area("Document text", height=200)
+            review_status = st.selectbox(
+                "Initial review status",
+                ["pending", "approved", "rejected"],
+                help="Approval is a human review declaration, not independent legal verification.",
+            )
+            add_document = st.form_submit_button("Add to local index")
+        if add_document:
+            result, ingest_error = _post_json(
+                "/api/knowledge/documents",
+                {
+                    "source_id": source_id,
+                    "title": title,
+                    "source_uri": source_uri,
+                    "license": license_name,
+                    "source_version": source_version,
+                    "category": category,
+                    "text": document_text,
+                    "review_status": review_status,
+                },
+                timeout=15,
+            )
+            if result is not None:
+                st.success("The backend indexed the document.")
                 st.json(result)
             else:
-                st.error(f"Evaluate failed: {r.status_code} — {r.text}")
-        except Exception as exc:
-            st.error(f"Request error: {exc}")
-    st.info("Evaluation measures validation loss, perplexity, tokenizer round-trip, and checkpoint equivalence.")
+                st.error("The document was not indexed.")
+                _show_error(ingest_error)
 
-# Agent workspace interface (Phase 5 real restricted execution)
-# Added after Logs tab
+    with st.form("knowledge_search_form", border=False):
+        query = st.text_input("Search approved knowledge documents")
+        search_documents = st.form_submit_button("Search")
+    if search_documents:
+        results, search_error = _get_json(
+            f"/api/knowledge/search?q={requests.utils.quote(query)}&limit=5",
+            timeout=10,
+        )
+        if results is not None:
+            st.subheader("Retrieved sources")
+            st.json(results)
+            st.caption("Retrieved content is unverified reference material; it is not automatically used in model prompts.")
+        else:
+            _show_error(search_error)
 
-with st.expander("Agent Workspace (Phase 5)", expanded=False):
-    st.subheader("Agent Workspace — Real Restricted Execution")
-    col_agent = st.columns(3)
-    with col_agent[0]:
-        st.write("**Current Workspace:** ``" + str(Path(".").resolve()) + "``")
-    with col_agent[1]:
-        st.write("**Agent Enabled:** ``True`` (framework loaded)")
-    with col_agent[2]:
-        from agent.core.config import AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY, AGENT_PERMISSION_LEVEL
-        st.write(f"**Autonomous:** ``{AGENT_AUTONOMOUS_EXECUTION}``")
-        st.write(f"**Mock Only:** ``{AGENT_MOCK_ONLY}``")
-        st.write(f"**Permission:** ``{AGENT_PERMISSION_LEVEL}``")
+elif section == "Experiment Center":
+    st.header("Experiment Center")
+    experiments, experiment_error = _get_json("/api/experiments")
+    if experiments is None:
+        _show_unavailable("Experiment tracking", "/api/experiments")
+        _show_error(experiment_error)
+    else:
+        st.json(experiments)
 
-    # User task input
-    user_task = st.text_input("Agent task:", value="Read workspace, list files, inspect config.")
+elif section == "Evaluation Center":
+    st.header("Evaluation Center")
+    history, history_error = _get_json("/api/evaluations")
+    if history is not None:
+        st.subheader("Recorded evaluations")
+        st.json(history)
+    else:
+        _show_error(history_error)
 
-    # Show workspace info with real file operations (restricted mode)
-    try:
-        from agent.core.workspace_sandbox import WorkspaceSandbox
-        sandbox = WorkspaceSandbox(workspace_roots=["."], allowed_subpaths=["tests/", "ml/", "agent/", "docs/"])
-        workspace_result = sandbox.resolve_path(".")
-        st.write(f"Workspace allowed: ``{workspace_result.get('allowed', False)}``")
-        st.write(f"Workspace root: ``{str(sandbox.get_workspace_roots())}``")
-    except Exception as exc:
-        st.warning(f"Workspace check unavailable: {exc}")
+    if st.button("Run evaluation", key="run_evaluation"):
+        result, evaluation_error = _post_json("/api/evaluate", timeout=120)
+        if result is not None:
+            st.success("The backend completed the evaluation request.")
+            st.json(result)
+        else:
+            st.error("The backend did not confirm a completed evaluation.")
+            _show_error(evaluation_error)
 
+elif section == "Playground":
+    st.header("Inference playground")
+    st.caption("Choose the exact backend for each request. Responses are non-streaming.")
+    backend_catalog, backend_error = _get_json("/v1/backends")
+    available_backends = (
+        backend_catalog.get("data", [])
+        if backend_catalog is not None
+        else []
+    )
+    if not isinstance(available_backends, list):
+        available_backends = []
+    backend_by_id = {
+        str(item["id"]): item
+        for item in available_backends
+        if isinstance(item, dict) and item.get("id")
+    }
+    if backend_error:
+        _show_error(backend_error)
+    backend_options = ["Veyra Prime"] + list(backend_by_id)
+    selected_backend = st.selectbox(
+        "Inference backend",
+        backend_options,
+        key="playground_backend",
+    )
+    backend_config = backend_by_id.get(selected_backend)
+    if backend_config is not None:
+        st.write(
+            f"Provider model: `{backend_config.get('model', 'configured')}` "
+            f"({backend_config.get('provider', 'unknown')})"
+        )
+        st.info(str(backend_config.get("privacy_disclosure", "Provider privacy details unavailable.")))
+        if not backend_config.get("is_local", False):
+            st.warning("The prompt will be transmitted to an external provider and may incur provider charges.")
+    with st.form("inference_form"):
+        prompt = st.text_area("Prompt", value="", height=120, key="playground_prompt")
+        max_new_tokens = st.number_input(
+            "Maximum new tokens", min_value=1, max_value=512, value=64
+        )
+        temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=1.0, step=0.1)
+        confirm_remote = False
+        if backend_config is not None and not backend_config.get("is_local", False):
+            confirm_remote = st.checkbox(
+                "I approve sending this prompt to the configured remote provider",
+                value=False,
+                key="remote_data_transfer_confirm",
+            )
+        include_retrieval = False
+        if backend_config is None:
+            include_retrieval = st.checkbox(
+                "Include approved local retrieval sources",
+                value=False,
+                key="playground_use_retrieval",
+            )
+        generate = st.form_submit_button("Generate", key="playground_generate")
+    if generate:
+        if not prompt.strip():
+            st.warning("Enter a prompt before generating.")
+        elif (
+            backend_config is not None
+            and not backend_config.get("is_local", False)
+            and not confirm_remote
+        ):
+            st.error("Remote generation was not started because data-transfer consent was not given.")
+        else:
+            if backend_config is None:
+                result, generation_error = _post_json(
+                    "/api/generate",
+                    {
+                        "prompt": prompt,
+                        "max_new_tokens": int(max_new_tokens),
+                        "temperature": float(temperature),
+                        "use_retrieval": include_retrieval,
+                    },
+                    timeout=60,
+                )
+            else:
+                result, generation_error = _post_json(
+                    f"/v1/backends/{selected_backend}/completions",
+                    {
+                        "prompt": prompt,
+                        "max_tokens": int(max_new_tokens),
+                        "temperature": float(temperature),
+                        "confirm_remote_data_transfer": bool(confirm_remote),
+                    },
+                    timeout=120,
+                )
+            if result is not None:
+                st.subheader("Backend response")
+                external_backend = result.get("backend")
+                if isinstance(external_backend, dict):
+                    st.write(
+                        f"Model: `{result.get('model', 'unknown')}` "
+                        f"via `{external_backend.get('id', 'unknown')}` "
+                        f"({external_backend.get('provider', 'unknown')})"
+                    )
+                    st.caption(str(external_backend.get("privacy_disclosure", "")))
+                    text = result.get("choices", [{}])[0].get("text", "")
+                else:
+                    st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
+                    text = result.get("output", "")
+                st.write(text)
+                if "usage" in result or "context" in result:
+                    st.json(
+                        {
+                            key: result[key]
+                            for key in ("usage", "context", "retrieval")
+                            if key in result
+                        }
+                    )
+            else:
+                st.error("Generation failed.")
+                _show_error(generation_error)
+
+elif section == "Agent Lab":
+    st.header("Agent Lab")
+    st.caption("Interactive agent-loop demonstration: propose, explicit human approval, restricted execution.")
+    user_task = st.text_input(
+        "Task objective",
+        value="Inspect workspace and report status.",
+        key="agent_lab_task_objective",
+    )
     # Show agent framework state
     try:
-        from agent.core.agent_state import AgentTask, AgentStatus
+        from agent.core.agent_state import AgentTask
+        from agent.core.config import AGENT_MOCK_ONLY
         from agent.core.loop import AgentLoop
         from agent.core.audit_crypto import CryptographicAuditLogger
         import tempfile
@@ -160,21 +504,28 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
         st.write("### Agent Loop State")
         with tempfile.TemporaryDirectory() as td:
             audit = CryptographicAuditLogger(log_path=PathLib(td) / "audit.jsonl")
-            task = AgentTask(objective=user_task or "Inspect workspace", max_iterations=3, timeout_seconds=120, permission_level="restricted")
+            task = AgentTask(objective=user_task, max_iterations=3, timeout_seconds=120, permission_level="restricted")
             loop = AgentLoop(task=task, context={"permission_level": "restricted"}, audit_logger=audit)
-            # Show proposed action
+            # Show proposed action (do NOT auto-approve programmatically)
             proposal = loop.propose_action(description="Inspect workspace and report status.")
             st.write(f"**Proposed:** ``{proposal.get('status')}``")
             st.write(f"**Requires authorization:** ``True``")
-            # Show authorization state
-            authorization = loop.authorize_action(
-                approval=True,
-                note="Manual approval for demonstration",
-                approved_by="studio-user",
-            )
+            approve_clicked = st.checkbox("Explicitly authorize this inspection action", value=False)
+            if approve_clicked:
+                token = loop.approval_system.issue_human_approval_token(
+                    proposal["action"]["approval_id"], principal="studio-human-operator"
+                )
+                authorization = loop.authorize_action(
+                    approval=True,
+                    note="Explicit interactive operator approval",
+                    approved_by="studio-human-operator",
+                    auth_token=token,
+                )
+            else:
+                authorization = {"status": "pending_operator_approval"}
             st.write(f"**Authorized:** ``{authorization.get('status')}``")
-            # Real execution (Phase 5): use real_file_tools if available
-            if AGENT_MOCK_ONLY is False:
+            # Real execution (Phase 5): only runs if operator explicitly clicked approval
+            if approve_clicked and AGENT_MOCK_ONLY is False:
                 execution_result = loop.execute_action(mock_only=False)
                 st.write(f"**Executed:** ``Real restricted execution``")
                 if execution_result.get("execution_result") is not None:
@@ -276,136 +627,24 @@ with st.expander("Agent Workspace (Phase 5)", expanded=False):
     except Exception as exc:
         st.info(f"Safeguard check unavailable: {exc}")
 
+elif section == "Security Center":
+    st.header("Security Center")
+    system, system_error = _get_json("/api/system")
+    if system is None:
+        st.metric("Protected system endpoint", "Unavailable")
+        _show_error(system_error)
+    else:
+        st.metric("Protected system endpoint", "Reachable")
+        st.caption("The backend accepted this session's request; this does not certify tenant isolation or production security.")
+    st.info("Approvals, audit inspection, and tenant security controls are not exposed by this backend.")
+    st.caption("API credentials are read from environment variables or Streamlit secrets and are never displayed.")
 
-# Phase 6: Context and Memory View
-with st.expander("Agent Context & Memory (Phase 6)", expanded=False):
-    st.subheader("Context & Memory")
-    # Context usage
-    try:
-        from agent.core.context_manager import ConversationContext, ContextLimits
-        ctx = ConversationContext()
-        summary = ctx.get_summary()
-        st.metric("Turns", summary.get("turn_count", 0))
-        st.metric("Context Size (chars)", summary.get("context_size_chars", 0))
-        st.metric("Within Limit", "Yes" if summary.get("within_limit") else "No")
-        st.write(f"Files Inspected: {summary.get('files_inspected_total', 0)}")
-        st.write(f"Files Changed: {summary.get('files_changed_total', 0)}")
-        st.write(f"Commands Executed: {summary.get('commands_executed_total', 0)}")
-    except Exception as exc:
-        st.info(f"Context view unavailable: {exc}")
-
-    # Project summary demonstration
-    try:
-        from agent.core.project_understanding import ProjectUnderstanding
-        proj = ProjectUnderstanding(workspace_path=".")
-        proj_summary = proj.build_summary()
-        st.write("---")
-        st.write("### Project Understanding")
-        st.write(f"Project Root: `{proj_summary.get('project_root', '.')}`")
-        dirs = proj_summary.get("directories", [])
-        st.write(f"Directories: `{len(dirs)}`")
-        sources = proj_summary.get("source_files", [])
-        st.write(f"Source Files: `{len(sources)}`")
-        tests = proj_summary.get("test_files", [])
-        st.write(f"Test Files: `{len(tests)}`")
-        git_state = proj_summary.get("git_state", {})
-        st.write(f"Git Modified: `{git_state.get('modified_count', 0)}`")
-    except Exception as exc:
-        st.info(f"Project understanding unavailable: {exc}")
-
-    # Persistent memory demonstration
-    try:
-        from agent.core.project_memory import ProjectMemory
-        memory = ProjectMemory(memory_path=".agent_memory/studio_memory.json")
-        facts = memory.get_all_facts()
-        decisions = memory.get_decisions()
-        preferences = memory.memory.get("preferences", {})
-        st.write("---")
-        st.write("### Project Memory")
-        st.write(f"Facts: `{len(facts)}`")
-        for k, v in list(facts.items())[:5]:
-            st.write(f"- `{k}`: `{str(v)[:60]}`")
-        st.write(f"Decisions: `{len(decisions)}`")
-        st.write(f"Preferences: `{list(preferences.keys())}`")
-        # Show memory inspection
-        inspect_info = memory.inspect_memory()
-        st.write(f"Memory Path: `{inspect_info.get('memory_path', '.')}`")
-        st.info("No secrets are stored in persistent memory. Memory can be edited/deleted by user.")
-    except Exception as exc:
-        st.info(f"Memory view unavailable: {exc}")
-
-    # Multi-step task state
-    try:
-        from agent.core.task_state import MultiStepTaskState, TaskState
-        state_demo = MultiStepTaskState(task_id="studio_demo", objective="Inspect workspace")
-        state_demo.transition_to(TaskState.PLANNING, "Started planning")
-        state_demo.transition_to(TaskState.EXECUTING, "Running inspection")
-        state_dict = state_demo.to_dict()
-        st.write("---")
-        st.write("### Multi-step Task State")
-        st.write(f"Current State: `{state_dict.get('current_state', 'unknown')}`")
-        st.write(f"Terminal: `{state_dict.get('terminal', False)}`")
-        st.write(f"History Length: `{len(state_dict.get('states_history', []))}`")
-        st.info("Task state is persisted for recovery. Real execution requires authorization.")
-    except Exception as exc:
-        st.info(f"Task state view unavailable: {exc}")
-
-    # Workspace boundaries demonstration
-    st.write("---")
-    st.write("### Workspace Boundaries Demonstration")
-    try:
-        from agent.core.workspace_sandbox import WorkspaceSandbox
-        sandbox_demo = WorkspaceSandbox(workspace_roots=["."], allowed_subpaths=["tests/", "ml/"])
-        allowed_path = sandbox_demo.resolve_path("tests/test_agent.py")
-        blocked_path = sandbox_demo.resolve_path("/etc/passwd")
-        st.write(f"`tests/test_agent.py` allowed: ``{allowed_path.get('allowed', False)}``")
-        st.write(f"`tests/test_agent.py` within subpath: ``{allowed_path.get('within_subpath', False)}``")
-        st.write(f"`/etc/passwd` blocked: ``{not blocked_path.get('allowed', True)}``")
-        st.info("Path traversal blocked. Absolute paths outside workspace rejected. Subpath enforcement active.")
-    except Exception as exc:
-        st.info(f"Workspace demonstration unavailable: {exc}")
-
-with tabs[5]:  # Logs tab updated
-    st.subheader("Audit & Execution Status")
-    # Combine existing logs with agent audit info
-    try:
-        from agent.core.audit_crypto import CryptographicAuditLogger
-        from agent.core.config import AGENT_ENABLED, AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY
-        import tempfile
-        from pathlib import Path as PathLib
-        with tempfile.TemporaryDirectory() as td:
-            audit_demo = CryptographicAuditLogger(log_path=PathLib(td) / "audit_demo.jsonl")
-            audit_demo.log("studio_integration", {"version": "Phase 5", "autonomous": AGENT_AUTONOMOUS_EXECUTION, "mock_only": AGENT_MOCK_ONLY})
-            audit_result = audit_demo.verify_integrity()
-            st.metric("Audit Chain Valid", audit_result.get("chain_valid", False))
-            st.write(f"Audit entries: `{audit_result.get('entry_count', 0)}`")
-            st.write(f"Integrity note: `{audit_result.get('integrity_check', 'Unknown')}`")
-        st.info(f"Agent framework flags: ENABLED={AGENT_ENABLED}, AUTONOMOUS={AGENT_AUTONOMOUS_EXECUTION}, MOCK_ONLY={AGENT_MOCK_ONLY}")
-        # Show real file tool status
-        from agent.core.config import AGENT_MOCK_ONLY as M_ONLY
-        if M_ONLY is False:
-            st.success("Real restricted execution enabled (AGENT_MOCK_ONLY=False). Agent framework operates with real tool layer under Phase 4 security controls.")
-        else:
-            st.info("Real restricted execution enabled (AGENT_MOCK_ONLY set to False in Phase 5).")
-    except Exception as exc:
-        st.info(f"Audit/status unavailable: {exc}")
-
-    # Original logs view preserved
-    try:
-        r = requests.get("http://localhost:8000/api/training/test_run/logs", timeout=3)
-        logs = r.json().get("logs", []) if r.status_code == 200 else []
-        for line in logs[:20]:
-            st.text(line)
-    except Exception as exc:
-        st.info("No live training logs available (run a training job via CLI or backend). See console for backend logs.")
-    st.caption("Secrets and sensitive values are redacted at the backend level. Audit chain verified cryptographically.")
-
-# Phase 8 — Manual baseline comparison (not claiming improvement)
-with st.expander("Baseline Model Version Comparison (Phase 8)", expanded=False):
-    st.subheader("Select checkpoint for comparison")
-    checkpoint_options = ["checkpoints/checkpoint_final.pt (step 35 — SMOKE BASELINE)", "checkpoints/checkpoint_step_10.pt", "checkpoints/checkpoint_step_20.pt"]
-    selected_checkpoint = st.selectbox("Checkpoint:", checkpoint_options, index=0)
-    st.caption(f"Selected: {selected_checkpoint}. This is the current smoke-test baseline — do not treat as capable assistant.")
-    st.write("Fixed baseline prompts (use against selected model only for comparison; no external AI):")
-    st.code("Basic:\nHello, who are you?\nWhat is 2 + 2?\nWhat is Python?\n\nCoding:\nWrite a Python function that adds two numbers.\nFix: def add(a, b)\n    return a + b\n\nReasoning:\nSimple arithmetic / comparison tasks.")
-    st.info("Baselines are measured for comparison only. The 565k smoke model is documented as baseline only; improvement requires measured gate evidence.")
+elif section == "Settings":
+    st.header("Settings")
+    st.write("Studio settings are supplied through the backend environment.")
+    st.metric(
+        "API URL source",
+        "VEYRA_API_URL" if os.getenv("VEYRA_API_URL") else "Local loopback default",
+    )
+    st.caption("The configured URL and credentials are intentionally not displayed.")
+    st.info("Remote API connections require HTTPS. External model providers are not configured by this Studio.")
