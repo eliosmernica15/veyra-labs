@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 def compare_checkpoints(checkpoint_a: Path, checkpoint_b: Path, prompts: list[str], tokenizer_path: Path = Path("datasets/processed/tokenizer.json")):
-    import torch, math
+    import torch
     state_a = torch.load(str(checkpoint_a), weights_only=False, map_location="cpu")
     state_b = torch.load(str(checkpoint_b), weights_only=False, map_location="cpu")
     meta_a = {"check": str(checkpoint_a), "version": checkpoint_a.name, "step": state_a.get("step",0), "vocab": state_a.get("vocab_size"), "training_config": state_a.get("config",{})}

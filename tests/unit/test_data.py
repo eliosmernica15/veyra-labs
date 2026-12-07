@@ -2,10 +2,8 @@
 """Data pipeline tests: provenance, preparation, validation."""
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
-import torch
 
 
 def test_dataset_readme_exists():

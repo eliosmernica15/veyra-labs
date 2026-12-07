@@ -9,9 +9,8 @@ import torch
 import pytest
 
 from ml.models.transformer import VeyraPrime, Config
-from ml.training.train_loop import train
 from ml.training.checkpoint import load_checkpoint, save_checkpoint
-from ml.tokenizer.train_tokenizer import train_tokenizer, save_tokenizer, load_tokenizer
+from ml.tokenizer.train_tokenizer import train_tokenizer
 
 
 def test_model_init_and_forward():
@@ -34,7 +33,7 @@ def test_tokenizer_train_encode_decode():
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False, mode="w") as f:
         f.write("The quick brown fox jumps over the lazy dog. " * 10)
         raw_path = Path(f.name)
-    tok = train_tokenizer(raw_path, vocab_size=32)
+    tok = train_tokenizer(raw_path, vocab_size=64, allow_synthetic_for_testing=True)
     encoding = tok.encode("The quick brown fox")
     assert len(encoding.ids) > 0
     decoded = tok.decode(encoding.ids)
@@ -70,7 +69,6 @@ def test_training_smoke():
         # Initialize small model matching vocab_size=8
         config = Config(vocab_size=8, context_length=8, embed_dim=16, num_layers=1, num_heads=2)
         # Run a tiny training directly (bypass full loop for speed)
-        from ml.training.train_loop import train
         # We won't call full train here; just verify loop starts without error
         # Instead, verify compute_loss works
         model = VeyraPrime(config)

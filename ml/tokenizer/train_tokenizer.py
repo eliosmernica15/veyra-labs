@@ -1,62 +1,67 @@
 #!/usr/bin/env python3
-"""Train a BPE tokenizer from a small public-domain text corpus."""
+"""Train and load versioned Byte-Level BPE tokenizers (synthetic fallbacks prohibited in production)."""
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
+import tempfile
 
-from tokenizers import Tokenizer, models, trainers, pre_tokenizers, processors, decoders
+from tokenizers import Tokenizer
+
+from ml.path_utils import resolve_portable_path
+from ml.tokenizer.schema import build_versioned_bpe_tokenizer, save_versioned_tokenizer
 
 
-def train_tokenizer(raw_path: Path, vocab_size: int = 4096) -> Tokenizer:
-    # Read raw text
-    text = raw_path.read_text(encoding="utf-8", errors="ignore") if raw_path.is_file() else ""
-    # If empty, create a minimal synthetic dataset for smoke tests
-    if len(text) < 200:
-        # Synthetic public-domain style text for smoke testing
+def train_tokenizer(
+    raw_path: Path,
+    vocab_size: int = 4096,
+    *,
+    allow_synthetic_for_testing: bool = False,
+) -> Tokenizer:
+    resolved = resolve_portable_path(raw_path)
+    if resolved.is_file():
+        text = resolved.read_text(encoding="utf-8", errors="strict")
+    else:
+        text = ""
+
+    if len(text.strip()) < 64:
+        if not allow_synthetic_for_testing:
+            raise ValueError(
+                f"Input corpus '{raw_path}' is missing or < 64 characters. "
+                "Production tokenizer training refuses silent synthetic data fallbacks."
+            )
         text = (
             "The quick brown fox jumps over the lazy dog. " * 30
             + "In science we investigate phenomena through observation and experiment. " * 20
-            + "Machine learning models learn patterns from data using mathematical optimization. " * 15
         )
-    # Write temporary training file
-    train_file = Path("/tmp/veyra_tokenizer_train.txt")
-    train_file.write_text(text, encoding="utf-8")
 
-    tokenizer = Tokenizer(models.BPE())
-    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel()
-    tokenizer.decoder = decoders.ByteLevel()
-    tokenizer.post_processor = processors.ByteLevel(add_prefix_space=True)
-    tokenizer.processor = processors.TemplateProcessing(
-        single="$A </s>",
-        pair="$A </s> $B </s>",
-        special_tokens=[("</s>", 1), ("<pad>", 2), ("<unk>", 3)],
-    )
-    trainer = trainers.BpeTrainer(
-        vocab_size=vocab_size,
-        special_tokens=["</s>", "<pad>", "<unk>"],
-        min_frequency=2,
-    )
-    tokenizer.train([str(train_file)], trainer)
-    return tokenizer
+    with tempfile.NamedTemporaryFile(suffix=".txt", mode="w", encoding="utf-8", delete=False) as tmp:
+        tmp.write(text)
+        tmp_path = Path(tmp.name)
+    try:
+        tok, _ = build_versioned_bpe_tokenizer([tmp_path], vocab_size=vocab_size, min_frequency=1)
+        return tok
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def save_tokenizer(tokenizer: Tokenizer, out_path: Path) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tokenizer.save(str(out_path))
+    resolved_out = Path(str(out_path).replace("\\", "/"))
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
+    tokenizer.save(str(resolved_out))
 
 
-def load_tokenizer(path: Path) -> Tokenizer:
-    return Tokenizer.from_file(str(path))
+def load_tokenizer(path: Path | str) -> Tokenizer:
+    resolved = resolve_portable_path(path)
+    return Tokenizer.from_file(str(resolved))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--raw", type=Path, default=Path("datasets/raw/sample.txt"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw", type=Path, required=True)
     parser.add_argument("--vocab-size", type=int, default=4096)
-    parser.add_argument("--output", type=Path, default=Path("datasets/processed/tokenizer.json"))
+    parser.add_argument("--output", type=Path, default=Path("datasets/processed/tokenizer_v5.json"))
     args = parser.parse_args()
-    tok = train_tokenizer(args.raw, args.vocab_size)
-    save_tokenizer(tok, args.output)
-    print(f"Tokenizer saved to {args.output} (vocab size: {tok.get_vocab_size()})")
+    tok, meta = build_versioned_bpe_tokenizer([args.raw], vocab_size=args.vocab_size)
+    saved = save_versioned_tokenizer(tok, meta, args.output)
+    print(f"Tokenizer saved to {args.output} (vocab size: {saved['vocab_size']}, sha256: {saved['tokenizer_sha256']})")

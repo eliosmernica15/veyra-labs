@@ -1,7 +1,6 @@
 """Veyra Labs — Configurable decoder-only Transformer (PyTorch)."""
 from __future__ import annotations
 
-import math
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
@@ -25,14 +24,17 @@ class Config:
         self.device = torch.device(device) if device != "cpu" else torch.device("cpu")
 
     def param_estimate(self) -> int:
-        # Rough param count (embeddings + transformer layers + output head)
-        emb = self.vocab_size * self.embed_dim
-        layer = (4 * (self.embed_dim * self.embed_dim) +  # qkv proj
-                self.embed_dim * self.hidden_dim +        # ffn up
-                self.hidden_dim * self.embed_dim +        # ffn down
-                2 * self.embed_dim)                      # 2 layernorms
-        head = self.embed_dim * self.vocab_size
-        return emb + self.num_layers * layer + head
+        """Exact unique trainable parameter count matching `sum(p.numel() for p in VeyraPrime(self).parameters())`."""
+        tok_emb = self.vocab_size * self.embed_dim  # tied with lm_head.weight
+        pos_emb = self.context_length * self.embed_dim
+        per_layer = (
+            4 * (self.embed_dim * self.embed_dim)       # qkv (3*C*C) + proj (C*C), bias=False
+            + (self.embed_dim * self.hidden_dim + self.hidden_dim)  # ffn up + bias
+            + (self.hidden_dim * self.embed_dim + self.embed_dim)   # ffn down + bias
+            + 4 * self.embed_dim                        # ln1 (weight+bias) + ln2 (weight+bias)
+        )
+        ln_final = 2 * self.embed_dim
+        return tok_emb + pos_emb + self.num_layers * per_layer + ln_final
 
 
 class RotaryPositionalEmbedding(nn.Module):
@@ -138,14 +140,8 @@ class VeyraPrime(nn.Module):
         self.blocks = nn.ModuleList([TransformerBlock(config) for _ in range(config.num_layers)])
         self.ln_final = nn.LayerNorm(config.embed_dim)
         self.lm_head = nn.Linear(config.embed_dim, config.vocab_size, bias=False)
-        # Tie output head weights to token embeddings (standard practice)
-        self.tok_embed.weight = self.tok_embed.weight  # identity reference for tie
-        # Actually tie: share weights explicitly
-        self.tok_embed.weight = nn.Parameter(torch.randn(config.vocab_size, config.embed_dim) * 0.02)
-        # Re-instantiate with shared params
-        # (Simpler: just set head weight = embed weight at init and after load)
+        # Clean single-allocation initialization and explicit weight tying
         self.apply(self._init_weights)
-        # Tie after init
         self.lm_head.weight = self.tok_embed.weight
         self.param_estimate_ = config.param_estimate()
 

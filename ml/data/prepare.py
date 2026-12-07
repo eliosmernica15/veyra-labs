@@ -5,13 +5,27 @@ from __future__ import annotations
 import argparse, pickle
 from pathlib import Path
 import torch
-from ml.tokenizer.train_tokenizer import load_tokenizer, train_tokenizer
+from ml.tokenizer.train_tokenizer import load_tokenizer
 
-def prepare_dataset(raw_path: Path, tokenizer_path: Path, out_path: Path, val_path: Path = None, max_samples: int = 500):
-    tokenizer = load_tokenizer(tokenizer_path)
+def prepare_dataset(
+    raw_path: Path,
+    tokenizer_path: Path,
+    out_path: Path,
+    val_path: Path = None,
+    max_samples: int = 500,
+    *,
+    allow_synthetic_for_testing: bool = False,
+):
+    from ml.path_utils import resolve_portable_path
+    resolved_raw = resolve_portable_path(raw_path)
+    tokenizer = load_tokenizer(resolve_portable_path(tokenizer_path))
     vocab_size = tokenizer.get_vocab_size()
-    text = raw_path.read_text(encoding="utf-8", errors="ignore") if raw_path.is_file() else ""
+    text = resolved_raw.read_text(encoding="utf-8", errors="strict") if resolved_raw.is_file() else ""
     if len(text) < 200:
+        if not allow_synthetic_for_testing:
+            raise ValueError(
+                f"Input corpus {raw_path} has fewer than 200 characters; production workflows forbid silent synthetic fallbacks."
+            )
         text = (
             "The quick brown fox jumps over the lazy dog. " * 30
             + "Science is the pursuit of knowledge through observation and reasoning. " * 20

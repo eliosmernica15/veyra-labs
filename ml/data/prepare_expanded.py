@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reusable expanded dataset preparation pipeline (Part 4, 5, 7, 8)."""
 from __future__ import annotations
-import os, pickle, sys, hashlib, time, logging
+import pickle, sys, logging
 from pathlib import Path
 sys.path.insert(0, '.')
 import torch
