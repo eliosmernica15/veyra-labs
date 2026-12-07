@@ -18,13 +18,14 @@ Capabilities:
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
 import hashlib
 import json
-from pathlib import Path
+import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import networkx as nx
@@ -246,10 +247,20 @@ class ReproductionFirstDebugger:
 
     @staticmethod
     def _run_pytest_target(workspace_dir: Path, test_rel_path: str) -> Tuple[bool, str]:
-        env = dict(__import__("os").environ)
+        env = dict(os.environ)
         env["PYTHONPATH"] = str(workspace_dir) + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        # Invalidate stale bytecode: pytest rewrites within the same mtime second otherwise reloads
+        # the pre-patch .pyc, so a valid fix would be reported as unverified (and wrongly rolled back).
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        for cache_dir in workspace_dir.rglob("__pycache__"):
+            if cache_dir.is_dir():
+                for pyc in cache_dir.glob("*.pyc"):
+                    try:
+                        pyc.unlink()
+                    except OSError:
+                        pass
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", test_rel_path, "-q", "--tb=short"],
+            [sys.executable, "-m", "pytest", test_rel_path, "-q", "--tb=short", "-p", "no:cacheprovider"],
             cwd=str(workspace_dir),
             env=env,
             capture_output=True,
@@ -459,7 +470,10 @@ class TypedToolRegistry:
             return {"ok": False, "tool": tool_name, "error": str(exc), "retryable": False}
 
     def _register_builtin_16_tools(self) -> None:
-        from ml.algorithms.engine import DynamicProgrammingAndStringSuite, GraphAlgorithmSuite
+        from ml.algorithms.engine import (
+            DynamicProgrammingAndStringSuite,
+            GraphAlgorithmSuite,
+        )
         from ml.reasoning.engine import SafeMathVerifier, SandboxedCodeVerifier
         from ml.reasoning.v2 import PropositionalLogicVerifier, SymPyMathLab
 

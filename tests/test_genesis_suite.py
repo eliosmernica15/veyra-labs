@@ -419,3 +419,31 @@ def test_multimodal_training_grpo_kto_and_quantization() -> None:
     p2 = InferenceProfiler.benchmark_generation(m, prompt[:-1] + [2], max_new_tokens=4, prefix_cache=cache)
     assert p1["cached_prefix_tokens"] == 0
     assert p2["cached_prefix_tokens"] >= 8
+
+
+def test_reproduction_first_debugger_survives_stale_bytecode(tmp_path: Path) -> None:
+    """Regression: a valid fix must verify even though pytest caches bytecode inside the same mtime second.
+
+    Before the fix, `_run_pytest_target` reused the pre-patch `.pyc`, so an applied fix was scored
+    as failing and silently rolled back (`verified: False`).
+    """
+    ws = tmp_path / "stale_ws"
+    ws.mkdir()
+    (ws / "mod.py").write_text("def double(x: int) -> int:\n    return x + 2\n", encoding="utf-8")
+    (ws / "test_mod.py").write_text(
+        "from mod import double\ndef test_double():\n    assert double(5) == 10\n",
+        encoding="utf-8",
+    )
+
+    result = ReproductionFirstDebugger.execute_verified_bugfix(
+        ws,
+        "mod.py",
+        "test_mod.py",
+        "def double(x: int) -> int:\n    return x * 2\n",
+    )
+
+    assert result["verified"] is True, result
+    assert result["rolled_back"] is False
+    assert result["target_file"] == "mod.py"
+    assert "failed" in result["pre_patch_log"]
+    assert "1 passed" in result["post_patch_log"]
