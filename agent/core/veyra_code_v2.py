@@ -277,6 +277,8 @@ class ReproductionFirstDebugger:
                 "verified": False,
                 "reason": "Reproduction test already passed before applying patch; bug was not reproduced!",
                 "pre_patch_log": log_before,
+                "target_file": target_rel_path,
+                "post_patch_log": "",
             }
 
         target_file.write_text(patched_content, encoding="utf-8")
@@ -288,7 +290,9 @@ class ReproductionFirstDebugger:
                 "verified": False,
                 "rolled_back": True,
                 "reason": "Patch failed verification test; workspace rolled back cleanly.",
+                "pre_patch_log": log_before,
                 "post_patch_log": log_after,
+                "target_file": target_rel_path,
             }
 
         return {
