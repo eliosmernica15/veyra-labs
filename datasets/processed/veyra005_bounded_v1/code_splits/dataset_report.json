@@ -1,0 +1,32 @@
+{
+  "accepted_documents": 9,
+  "contamination_check": {
+    "clean": false,
+    "contaminated_train_doc_indices": [
+      1
+    ],
+    "exact_document_overlaps": 0,
+    "ngram_size": 10,
+    "ngram_span_overlaps": 1
+  },
+  "corpus_id": "veyra_code_v1",
+  "domain": "code",
+  "excluded_documents": [],
+  "language_distribution": {
+    "code": 1,
+    "en": 8
+  },
+  "pii_redactions": {},
+  "split_counts": {
+    "test": 1,
+    "train": 7,
+    "val": 1
+  },
+  "split_digests": {
+    "test": "5e087df0d8734157b41ac1df048f214852ab23ad810af96cdfdca56b2c7fdcb8",
+    "train": "ba0bf7acc222b644e237825e162071faf3cb5a3649a08d6babf68533283a2daf",
+    "val": "51a3f37dce2db2d3eed81ad8b8dafe202b562a9fe8cb0378c9edf9c9706bb17f"
+  },
+  "total_tokens": 26659,
+  "unique_tokens": 350
+}
