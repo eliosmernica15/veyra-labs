@@ -50,6 +50,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
           python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx ruff
+          # The GENESIS/ASCEND suites import these at module scope (graph algorithms and
+          # symbolic maths). Without them pytest fails during collection, before any test runs.
+          python -m pip install networkx sympy
 
       - name: Run full Python unit, integration, security, equivalence & agent test suites
         run: |
