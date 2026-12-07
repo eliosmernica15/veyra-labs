@@ -1,0 +1,193 @@
+{
+  "documents": 29,
+  "unique": 25,
+  "exact_duplicates": 4,
+  "near_duplicates": 0,
+  "duplicate_document_ids": [
+    "computer_science:ARCHITECTURE.md",
+    "robotics:engine.py",
+    "geometry_cad:engine.py",
+    "audio_speech_video:genesis_multimodal.py"
+  ],
+  "per_document": [
+    {
+      "document_id": "general_language:README.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "general_language:ARCHITECTURE.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "mathematics:laws.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "mathematics:validation.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "computer_science:interfaces.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "computer_science:ARCHITECTURE.md",
+      "status": "exact_duplicate",
+      "similarity_score": 1.0,
+      "matched_document_id": "general_language:ARCHITECTURE.md"
+    },
+    {
+      "document_id": "algorithms:engine.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "software_engineering:veyra_code_v2.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "software_engineering:CODING_INTELLIGENCE.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "programming_languages:research.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "programming_languages:TOKENIZER.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "systems:workspace_sandbox.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "systems:terminal_security.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "databases:AGENT_RUNTIME.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "databases:deduplication.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "physics:engine.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "chemistry:source_research_manifest.json",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "biology:README.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "statistics:ascend_benchmark.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "statistics:evaluate.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "engineering:TRAINING.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "robotics:engine.py",
+      "status": "exact_duplicate",
+      "similarity_score": 1.0,
+      "matched_document_id": "physics:engine.py"
+    },
+    {
+      "document_id": "geometry_cad:engine.py",
+      "status": "exact_duplicate",
+      "similarity_score": 1.0,
+      "matched_document_id": "physics:engine.py"
+    },
+    {
+      "document_id": "geometry_cad:STUDIO_3D.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "computer_vision:genesis_multimodal.py",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "computer_vision:MULTIMODAL.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "audio_speech_video:genesis_multimodal.py",
+      "status": "exact_duplicate",
+      "similarity_score": 1.0,
+      "matched_document_id": "computer_vision:genesis_multimodal.py"
+    },
+    {
+      "document_id": "research_methodology:GENESIS_MASTER_REPORT.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    },
+    {
+      "document_id": "research_methodology:EVALUATION.md",
+      "status": "unique",
+      "similarity_score": 0.0,
+      "matched_document_id": null
+    }
+  ],
+  "mean_overall_score": 0.8645,
+  "min_overall_score": 0.8142,
+  "max_overall_score": 0.896,
+  "accepted_at_0_6": 29,
+  "evaluated": 29
+}

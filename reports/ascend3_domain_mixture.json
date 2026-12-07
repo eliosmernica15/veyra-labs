@@ -1,0 +1,394 @@
+{
+  "mixtures": [
+    {
+      "domain": "general_language",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "382-476": 1.0,
+        "476-570": 0.0,
+        "570-664": 1.0
+      },
+      "vocabulary_diversity": 0.6969,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "mathematics",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "513-537": 1.0,
+        "537-562": 0.0,
+        "562-587": 1.0
+      },
+      "vocabulary_diversity": 0.5291,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "computer_science",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "370-374": 1.0,
+        "374-378": 0.0,
+        "378-382": 1.0
+      },
+      "vocabulary_diversity": 0.6476,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.5,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "algorithms",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "678-678": 1.0
+      },
+      "vocabulary_diversity": 0.5841,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "software_engineering",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "255-349": 1.0,
+        "349-443": 0.0,
+        "443-538": 1.0
+      },
+      "vocabulary_diversity": 0.6835,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "programming_languages",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "315-455": 1.0,
+        "455-595": 0.0,
+        "595-736": 1.0
+      },
+      "vocabulary_diversity": 0.7174,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "systems",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "500-506": 1.0,
+        "506-512": 0.0,
+        "512-519": 1.0
+      },
+      "vocabulary_diversity": 0.526,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "databases",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "261-334": 1.0,
+        "334-407": 0.0,
+        "407-480": 1.0
+      },
+      "vocabulary_diversity": 0.6343,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "physics",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "742-742": 1.0
+      },
+      "vocabulary_diversity": 0.6038,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "chemistry",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "429-429": 1.0
+      },
+      "vocabulary_diversity": 0.7063,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "biology",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "70-70": 1.0
+      },
+      "vocabulary_diversity": 0.8143,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "statistics",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "339-442": 1.0,
+        "442-545": 0.0,
+        "545-648": 1.0
+      },
+      "vocabulary_diversity": 0.616,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "engineering",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "243-243": 1.0
+      },
+      "vocabulary_diversity": 0.8477,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "robotics",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "742-742": 1.0
+      },
+      "vocabulary_diversity": 0.6038,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 1.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "geometry_cad",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "373-496": 1.0,
+        "496-619": 0.0,
+        "619-742": 1.0
+      },
+      "vocabulary_diversity": 0.6278,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.5,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "computer_vision",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "254-337": 1.0,
+        "337-420": 0.0,
+        "420-503": 1.0
+      },
+      "vocabulary_diversity": 0.6777,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "audio_speech_video",
+      "proportion": 0.0345,
+      "document_count": 1,
+      "language_distribution": {
+        "en": 1
+      },
+      "document_length_distribution": {
+        "503-503": 1.0
+      },
+      "vocabulary_diversity": 0.666,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 1.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    },
+    {
+      "domain": "research_methodology",
+      "proportion": 0.069,
+      "document_count": 2,
+      "language_distribution": {
+        "en": 2
+      },
+      "document_length_distribution": {
+        "182-214": 1.0,
+        "214-246": 0.0,
+        "246-279": 1.0
+      },
+      "vocabulary_diversity": 0.7939,
+      "domain_entropy_bits": 4.0994,
+      "source_concentration": 1.0,
+      "duplicate_rate": 0.0,
+      "quality_distribution": {
+        "low": 0.0,
+        "medium": 0.0,
+        "high": 1.0
+      }
+    }
+  ],
+  "corpus": {
+    "documents": 29,
+    "domains": 18,
+    "source": "src_veyra_repo_local (single local repository source)",
+    "scope_note": "Deduplication/quality numbers describe this single-source local corpus only; they are not evidence of web-scale corpus quality."
+  },
+  "timestamp": "2026-12-06T00:00:00Z",
+  "branch": "arena/b3ed8339-veyra-labs"
+}
