@@ -116,10 +116,18 @@ def identify_language(text: str) -> Dict[str, Any]:
 
     best_lang = max(scores, key=scores.get)
     best_score = scores[best_lang]
-    # Code heuristic: high frequency of def/class/return/import/function
-    code_hits = sum(word_set[w] for w in ("def", "return", "import", "class", "function", "const", "struct", "fn"))
-    if (code_hits / len(words)) > max(best_score, 0.04):
-        return {"language": "code", "confidence": min(0.99, round(code_hits / len(words) * 5, 3)), "dominant_script": dominant_script}
+    # Code heuristic: structural syntax lines (def/class/import/fn/struct/const) + indentation/braces
+    code_hits = sum(
+        word_set[w]
+        for w in ("def", "return", "import", "class", "function", "const", "struct", "fn", "elif", "isinstance", "self", "torch")
+    )
+    syntax_lines = sum(
+        1
+        for ln in text.splitlines()
+        if ln.lstrip().startswith(("def ", "class ", "import ", "from ", "return ", "async def ", "pub fn ", "export "))
+    )
+    if syntax_lines >= 2 or (code_hits / len(words)) > max(best_score, 0.03):
+        return {"language": "code", "confidence": min(0.99, round(max(0.75, code_hits / len(words) * 5), 3)), "dominant_script": dominant_script}
     if best_score < 0.015:
         return {"language": "en", "confidence": 0.5, "dominant_script": dominant_script}
     return {"language": best_lang, "confidence": min(0.99, round(best_score * 4.0, 3)), "dominant_script": dominant_script}

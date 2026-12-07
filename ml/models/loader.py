@@ -19,11 +19,12 @@ import torch
 
 from ml.models.transformer import Config as LegacyConfig, VeyraPrime
 from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
+from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
 from ml.path_utils import resolve_portable_path
 
 
-ModelType = Union[VeyraPrime, Veyra005ForCausalLM]
-ConfigType = Union[LegacyConfig, Veyra005Config]
+ModelType = Union[VeyraPrime, Veyra005ForCausalLM, Veyra007ForCausalLM]
+ConfigType = Union[LegacyConfig, Veyra005Config, Veyra007Config]
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -36,11 +37,15 @@ def compute_file_sha256(path: Path) -> str:
 
 def detect_architecture(config_dict: Dict[str, Any], state_dict_keys: Optional[list[str]] = None) -> str:
     arch = str(config_dict.get("architecture_version", "")).lower()
-    if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
+    if arch.startswith(("veyra-005", "veyra-006", "veyra-007", "veyra-008")):
         return arch
     if state_dict_keys:
+        if any("mtp_modules" in k or "q_norm" in k or "alpha_proj" in k or "shared_experts" in k for k in state_dict_keys):
+            return "veyra-007"
         if any("attn.q_proj" in k or "norm_final" in k or "ffn.gate_proj" in k for k in state_dict_keys):
             return "veyra-005"
+    if "mtp_num_heads" in config_dict or "qk_norm" in config_dict or "hybrid_linear_attention" in config_dict:
+        return "veyra-007"
     if "num_kv_heads" in config_dict or "intermediate_dim" in config_dict:
         return "veyra-005"
     return "veyra-004"
@@ -155,7 +160,15 @@ def load_any_checkpoint(
 
     model_sd = state["model_state_dict"]
     arch = detect_architecture(config_dict, list(model_sd.keys()))
-    if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
+    if arch.startswith(("veyra-007", "veyra-008")):
+        cfg7 = Veyra007Config.from_dict(config_dict)
+        cfg7.device = str(target_device)
+        model: ModelType = Veyra007ForCausalLM(cfg7)
+        model.load_state_dict(model_sd, strict=False)
+        if cfg7.tie_word_embeddings:
+            model.lm_head.weight = model.tok_embed.weight
+        config_out: ConfigType = cfg7
+    elif arch.startswith("veyra-005") or arch.startswith("veyra-006"):
         cfg5 = Veyra005Config.from_dict(config_dict)
         cfg5.device = str(target_device)
         model: ModelType = Veyra005ForCausalLM(cfg5)
@@ -204,7 +217,15 @@ def _load_from_safetensors(
     config_dict = dict(state_meta.get("config", {}))
     arch = detect_architecture(config_dict, list(tensors.keys()))
 
-    if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
+    if arch.startswith(("veyra-007", "veyra-008")):
+        cfg7 = Veyra007Config.from_dict(config_dict)
+        cfg7.device = str(target_device)
+        model: ModelType = Veyra007ForCausalLM(cfg7)
+        model.load_state_dict(tensors, strict=False)
+        if cfg7.tie_word_embeddings:
+            model.lm_head.weight = model.tok_embed.weight
+        config_out: ConfigType = cfg7
+    elif arch.startswith("veyra-005") or arch.startswith("veyra-006"):
         cfg5 = Veyra005Config.from_dict(config_dict)
         cfg5.device = str(target_device)
         model: ModelType = Veyra005ForCausalLM(cfg5)

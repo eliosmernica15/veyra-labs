@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 import torch
 
 from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
+from ml.models.veyra007_008 import Veyra007Config
 
 
 PRESET_CONFIGS: Dict[str, Veyra005Config] = {
@@ -80,6 +81,50 @@ PRESET_CONFIGS: Dict[str, Veyra005Config] = {
     ),
 }
 
+GENESIS_PRESET_CONFIGS: Dict[str, Veyra007Config] = {
+    "veyra-007-mtp-dense": Veyra007Config(
+        architecture_version="veyra-007",
+        vocab_size=4096,
+        context_length=1024,
+        embed_dim=256,
+        num_layers=6,
+        num_heads=8,
+        num_kv_heads=2,
+        intermediate_dim=688,
+        qk_norm=True,
+        mtp_num_heads=1,
+    ),
+    "veyra-007-shared-moe": Veyra007Config(
+        architecture_version="veyra-007-moe",
+        vocab_size=4096,
+        context_length=1024,
+        embed_dim=256,
+        num_layers=6,
+        num_heads=8,
+        num_kv_heads=2,
+        intermediate_dim=512,
+        qk_norm=True,
+        mtp_num_heads=1,
+        num_shared_experts=1,
+        num_routed_experts=4,
+        num_experts_per_tok=2,
+    ),
+    "veyra-008-hybrid-longctx": Veyra007Config(
+        architecture_version="veyra-008-hybrid",
+        vocab_size=4096,
+        context_length=4096,
+        embed_dim=256,
+        num_layers=8,
+        num_heads=8,
+        num_kv_heads=2,
+        intermediate_dim=688,
+        qk_norm=True,
+        mtp_num_heads=1,
+        hybrid_linear_attention=True,
+        full_attn_interval=4,
+    ),
+}
+
 
 @dataclass
 class MemoryProfile:
@@ -129,7 +174,7 @@ def estimate_memory_profile(
     act_per_layer_tokens = batch_size * seq * (
         10 * config.embed_dim + 4 * config.intermediate_dim
     ) * dtype_bytes
-    if config.gradient_checkpointing:
+    if getattr(config, "gradient_checkpointing", False):
         # Only layer boundary activations retained + 1 active layer recomputation
         activation_bytes = batch_size * seq * config.embed_dim * dtype_bytes * config.num_layers + act_per_layer_tokens
     else:

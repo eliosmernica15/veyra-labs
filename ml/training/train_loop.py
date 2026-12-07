@@ -30,6 +30,7 @@ from torch.optim import AdamW
 from ml.models.loader import detect_architecture, save_safetensors_checkpoint
 from ml.models.transformer import Config, VeyraPrime
 from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
+from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
 from ml.path_utils import portable_path_string, resolve_portable_path
 from ml.training.experiment_tracker import ExperimentTracker
 from ml.training.hardware import HardwareInspector
@@ -253,7 +254,14 @@ def train(
         completed_steps = 0
     elif architecture_config is not None:
         config = architecture_config
-        if isinstance(config, Veyra005Config):
+        if isinstance(config, Veyra007Config):
+            feasibility = HardwareInspector.check_training_feasibility(
+                config, batch_size=batch_size, precision=precision, requested_device=str(DEVICE)
+            )
+            if not feasibility["feasible"]:
+                raise RuntimeError(f"Hardware feasibility check rejected training config: {feasibility['reason']}")
+            model = Veyra007ForCausalLM(config)
+        elif isinstance(config, Veyra005Config):
             feasibility = HardwareInspector.check_training_feasibility(
                 config, batch_size=batch_size, precision=precision, requested_device=str(DEVICE)
             )
@@ -495,6 +503,17 @@ def _build_model_from_checkpoint_state(
         raise ValueError("Checkpoint has no model configuration")
     sd = state["model_state_dict"]
     arch = detect_architecture(config_data, list(sd.keys()))
+    if arch.startswith(("veyra-007", "veyra-008")):
+        cfg7 = Veyra007Config.from_dict(config_data)
+        if cfg7.vocab_size != vocab_size:
+            raise ValueError("Checkpoint and dataset vocabularies do not match")
+        if cfg7.context_length != context_length:
+            raise ValueError("Checkpoint and dataset context lengths do not match")
+        m7 = Veyra007ForCausalLM(cfg7)
+        m7.load_state_dict(sd, strict=False)
+        if cfg7.tie_word_embeddings:
+            m7.lm_head.weight = m7.tok_embed.weight
+        return cfg7, m7
     if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
         cfg5 = Veyra005Config.from_dict(config_data)
         if cfg5.vocab_size != vocab_size:
@@ -576,7 +595,7 @@ def _checkpoint_state(
     parent_checkpoint: Path | None,
     gradient_statistics: dict[str, Any],
 ) -> dict[str, Any]:
-    if isinstance(config, Veyra005Config):
+    if isinstance(config, (Veyra005Config, Veyra007Config)):
         cfg_dict = config.to_dict()
     else:
         cfg_dict = {

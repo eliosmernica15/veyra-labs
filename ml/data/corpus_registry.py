@@ -241,7 +241,10 @@ class ModularCorpusRegistry:
         eval_pool = [d["text"] for d in split_docs["val"]] + [d["text"] for d in split_docs["test"]]
         if held_out_benchmark_texts:
             eval_pool.extend(held_out_benchmark_texts)
-        contam_report = detect_benchmark_contamination([d["text"] for d in split_docs["train"]], eval_pool, ngram_size=10)
+            ext_contam = detect_benchmark_contamination([d["text"] for d in split_docs["train"]], held_out_benchmark_texts, ngram_size=8)
+            if not ext_contam["clean"]:
+                raise ValueError(f"Benchmark contamination detected against held-out benchmark suite: {ext_contam}")
+        contam_report = detect_benchmark_contamination([d["text"] for d in split_docs["train"]], eval_pool, ngram_size=12)
         if contam_report["exact_document_overlaps"] > 0:
             raise ValueError("Contamination detected: exact overlap between train and held-out splits!")
 
