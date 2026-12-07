@@ -186,7 +186,7 @@ def _discover_checkpoint_candidates() -> List[Path]:
     for st_dir in ckpt_dir.rglob("model.safetensors"):
         candidates.append(st_dir.parent)
     pts = sorted(
-        ckpt_dir.rglob("*.pt"),
+        (p for p in ckpt_dir.rglob("*.pt") if not p.name.endswith(("train_state.pt", "multimodal_hub.pt"))),
         key=lambda p: (1 if p.name == "checkpoint_final.pt" else 0, p.stat().st_mtime if p.exists() else 0),
         reverse=True,
     )
@@ -212,6 +212,8 @@ def _resolve_compatible_tokenizer(state: Dict[str, Any], expected_vocab_size: in
         candidates.append(resolve_portable_path(tokenizer_override))
     if recorded_tok:
         candidates.append(resolve_portable_path(recorded_tok))
+    candidates.append(resolve_portable_path("datasets/processed/veyra007_genesis_v1/tokenizer_veyra007.json"))
+    candidates.append(resolve_portable_path("datasets/processed/veyra005_bounded_v1/tokenizer_veyra005.json"))
     candidates.append(resolve_portable_path(TOKENIZER_PATH))
     candidates.append(resolve_portable_path("datasets/processed/tokenizer_veyra004.json"))
 
@@ -407,15 +409,22 @@ def generate(req: GenerateRequest):
     t0 = time.perf_counter()
     telemetry: Dict[str, Any] = {"data_origin": "live_model_execution"}
     with _inference_lock, torch.no_grad():
-        if hasattr(model, "architecture_version") or config.__class__.__name__ == "Veyra005Config":
+        if hasattr(model, "architecture_version") or config.__class__.__name__ in ("Veyra005Config", "Veyra007Config"):
             if req.inspect_activations:
                 fwd = model(input_ids, return_dict=True, output_attentions=True, output_hidden_states=True)
-                telemetry["hidden_layer_norms"] = [round(float(h.float().norm().item()), 4) for h in (fwd.hidden_states or [])]
+                hs = fwd["hidden_states"] if isinstance(fwd, dict) else getattr(fwd, "hidden_states", None)
+                atts = fwd["attentions"] if isinstance(fwd, dict) else getattr(fwd, "attentions", None)
+                aux_l = (
+                    fwd.get("moe_aux_loss") or fwd.get("router_aux_loss")
+                    if isinstance(fwd, dict)
+                    else getattr(fwd, "router_aux_loss", None)
+                )
+                telemetry["hidden_layer_norms"] = [round(float(h.float().norm().item()), 4) for h in (hs or [])]
                 telemetry["attention_head_entropies"] = [
                     round(float(-(a.clamp_min(1e-9) * a.clamp_min(1e-9).log()).sum(dim=-1).mean().item()), 4)
-                    for a in (fwd.attentions or [])
+                    for a in (atts or [])
                 ]
-                telemetry["router_aux_loss"] = float(fwd.router_aux_loss.item()) if fwd.router_aux_loss is not None else 0.0
+                telemetry["router_aux_loss"] = float(aux_l.item()) if aux_l is not None else 0.0
             output_ids = model.generate(
                 input_ids,
                 max_new_tokens=req.max_new_tokens,
@@ -625,6 +634,73 @@ def api_code_scan(req: CodeScanRequest):
     analyzer = VeyraCodeAnalyzer(Path("."))
     findings = analyzer.scan_bugs_and_vulnerabilities(req.source_code, req.file_path)
     return {"findings": [f.to_dict() for f in findings]}
+
+
+class SpatialPrimitiveRequest(BaseModel):
+    primitive: str = Field(default="sphere", pattern="^(box|sphere|torus)$")
+    scale: float = Field(default=1.0, gt=0.05, le=10.0)
+    lod_grid: Optional[int] = Field(default=None, ge=3, le=32)
+
+
+class AlgorithmLabRequest(BaseModel):
+    algorithm: str = Field(default="dijkstra", pattern="^(dijkstra|dinic_max_flow|convex_hull_2d|lis_nlogn|challenge_suite)$")
+
+
+@app.get("/api/genesis/report", dependencies=[Depends(verify_api_key)])
+def api_genesis_report():
+    rep_path = Path("runs/genesis_frontier_benchmark.json")
+    if not rep_path.is_file():
+        raise HTTPException(status_code=404, detail="Genesis benchmark report not generated yet.")
+    return json.loads(rep_path.read_text(encoding="utf-8"))
+
+
+@app.post("/api/genesis/algorithms", dependencies=[Depends(verify_api_key)])
+def api_genesis_algorithms(req: AlgorithmLabRequest):
+    from ml.algorithms.engine import AlgorithmLabEngine, DynamicProgrammingAndStringSuite, GraphAlgorithmSuite
+
+    if req.algorithm == "dijkstra":
+        return GraphAlgorithmSuite.dijkstra_with_certificate(
+            5, [(0, 1, 4.0), (0, 2, 1.0), (2, 1, 2.0), (1, 3, 1.0), (2, 3, 5.0), (3, 4, 3.0)], source=0
+        )
+    if req.algorithm == "dinic_max_flow":
+        return GraphAlgorithmSuite.dinic_max_flow_min_cut(
+            4, [(0, 1, 10), (0, 2, 10), (1, 2, 2), (1, 3, 4), (2, 3, 9)], source=0, sink=3
+        )
+    if req.algorithm == "convex_hull_2d":
+        return DynamicProgrammingAndStringSuite.convex_hull_2d(
+            [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (1.0, 1.0), (0.5, 1.2)]
+        )
+    if req.algorithm == "lis_nlogn":
+        return DynamicProgrammingAndStringSuite.longest_increasing_subsequence_nlogn([10, 9, 2, 5, 3, 7, 101, 18])
+    return AlgorithmLabEngine.run_genesis_challenge_suite()
+
+
+@app.post("/api/genesis/spatial3d/generate", dependencies=[Depends(verify_api_key)])
+def api_genesis_spatial3d(req: SpatialPrimitiveRequest):
+    from ml.spatial3d.engine import GLTF2Codec, MeshGeometryOps, ProceduralMeshFactory, SpatialPhysicsAndRayEngine
+
+    if req.primitive == "box":
+        mesh = ProceduralMeshFactory.create_box(req.scale, req.scale, req.scale, name="genesis_box")
+    elif req.primitive == "torus":
+        mesh = ProceduralMeshFactory.create_torus(1.2 * req.scale, 0.35 * req.scale, name="genesis_torus")
+    else:
+        mesh = ProceduralMeshFactory.create_uv_sphere(req.scale, rings=12, sectors=24, name="genesis_sphere")
+
+    if req.lod_grid is not None:
+        mesh = MeshGeometryOps.simplify_vertex_clustering(mesh, grid_resolution=req.lod_grid)
+
+    validation = MeshGeometryOps.validate_mesh(mesh)
+    ray = SpatialPhysicsAndRayEngine.raycast_mesh(mesh, [0.0, 0.0, 5.0 * req.scale], [0.0, 0.0, -1.0])
+    gltf_doc = GLTF2Codec.export_gltf_json([mesh])
+    return {
+        "name": mesh.name,
+        "vertices": mesh.vertices.round(5).tolist(),
+        "faces": mesh.faces.tolist(),
+        "validation": validation,
+        "raycast_probe": ray,
+        "gltf_asset": gltf_doc["asset"],
+        "gltf_buffer_bytes": gltf_doc["buffers"][0]["byteLength"],
+    }
 
 
 @app.post("/api/evaluate", dependencies=[Depends(verify_api_key)])

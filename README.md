@@ -4,31 +4,30 @@ Veyra Labs is an open, auditable, $0-local-cost foundation-model engineering and
 
 ---
 
-## Key Platform Capabilities
+## Key Platform Capabilities (Phases 0–11 + VEYRA GENESIS)
 
-1. **Versioned Transformer Architectures (`ml/models/`)**
-   - **`Veyra-005` (`ml/models/veyra005.py`)**: Pre-`RMSNorm` (FP32 variance), Rotary Positional Embeddings (`RoPE`) in Q/K, `SwiGLU` feed-forward networks, Grouped-Query Attention (`GQA`), PyTorch `scaled_dot_product_attention` (`SDPA`), exact `VeyraKVCache` prefill/decode separation, and repetition/frequency/presence sampling penalties.
-   - **`Veyra-006-MoE`**: Top-$k$ Sparse Mixture-of-Experts with differentiable load-balancing auxiliary loss.
-   - **Backward-Compatible Unified Loader (`ml/models/loader.py`)**: Prioritizes `.safetensors` + `metadata.json` and `torch.load(..., weights_only=True)` while preserving full compatibility with historical `Veyra-000` (564,992 params, local `checkpoints/*.pt`) and `Veyra-004 v5` (60.2M params, GitHub Release `veyra004-v5-cpython-v3.14.7-ctx512-20261010`).
+1. **Versioned Transformer & Hybrid Architectures (`ml/models/`, `ml/cognitive/`)**
+   - **`Veyra-007` (`veyra-007` Dense & `veyra-007-moe` Shared+Routed MoE in `ml/models/veyra007_008.py`)**: Per-head `QK-RMSNorm`, NTK-scaled `RoPE`, Grouped-Query Attention (`GQA`), Multi-Token Prediction (`mtp_num_heads >= 1`) auxiliary lookahead heads, DeepSeek-style always-on Shared Expert + Top-$k$ Routed SwiGLU Experts with Router Z-Loss + capacity telemetry, and live `NeuralDiagnosticsInspector` (SVD effective-rank collapse, Shannon entropy, MoE routing CV, grad norms).
+   - **`Veyra-008-Hybrid` (`veyra-008-hybrid`)**: Interleaves $O(T d_h^2)$ Gated Delta-Rule associative linear attention layers with periodic exact GQA global-anchor layers.
+   - **`Veyra-005` & `Veyra-006-MoE` (`ml/models/veyra005.py`)** + **6-Pillar Typed Cognitive Architecture (`ml/cognitive/interfaces.py`)**: Versioned `CognitiveEnvelope` strictly separating native model weights from retrieved evidence and deterministic verifiers.
+   - **Backward-Compatible Unified Loader (`ml/models/loader.py`)**: Seamlessly loads `Veyra-000` (`564,992` params, preserved `.pt`), `Veyra-004`, `Veyra-005`, `Veyra-006`, `Veyra-007`, and `Veyra-008` in `.safetensors` or `.pt`.
 
-2. **Versioned Tokenizer & Licensed Multi-Domain Data Pipeline (`ml/tokenizer/`, `ml/data/`)**
-   - **`veyra-tok-v5.0` (`ml/tokenizer/schema.py`)**: NFC + individual digit splitting + Byte-Level BPE, deterministic special tokens (`0..9` preserving `</s>=0, <pad>=1, <unk>=2`), `VeyraChatTemplate` with response-only SFT loss masking, and SHA-256 checkpoint-tokenizer binding.
-   - **Governance & Filters (`ml/data/filters.py`, `ml/data/corpus_registry.py`)**: Mandatory license/provenance verification, PII scrubbing (email/SSN/phone/Luhn card/API keys), corruption & language identification, 6-to-8-gram benchmark contamination detection, sequence packing, and zero-synthetic-fallback enforcement.
+2. **Decontaminated Multi-Domain Corpus, Replay SFT & Verifiable-Reward GRPO (`ml/data/`, `ml/post_training/`)**
+   - **`veyra-tok-v5.0`**: NFC + individual digit splitting + Byte-Level BPE (`vocab=768` in Genesis run), strict 6-to-8-gram held-out benchmark decontamination gate, and structural code-priority language identification (`9/9` Python files classified `"code"`).
+   - **Post-Training & RL (`ml/post_training/grpo.py`)**: Multi-turn tool-aware SFT + DPO/ORPO/KTO + 50/50 pretraining-replay curriculum mixing + Group Relative Policy Optimization (**GRPO**) driven strictly by deterministic verifiers on separate Dense (`820,736` params) and Sparse MoE (`1,560,064` params) lineages.
 
-3. **Hardware-Aware Training, SFT, DPO/ORPO & Verifiable Reasoning (`ml/training/`, `ml/instruction_tuning/`, `ml/reasoning/`)**
-   - `HardwareInspector` pre-flight feasibility gate, `WarmupCosineScheduler`, `AnomalyMonitor`, `EarlyStoppingController`, SQLite + JSON `ExperimentTracker`, and bit-equivalent RNG/optimizer/scheduler deterministic checkpoint resume.
-   - Multi-turn tool-aware SFT with EOS-collapse detection, plus **DPO** and reference-free **ORPO** alignment.
-   - 8-stage `VeyraReasoningEngine` with deterministic `SafeMathVerifier`, `ConstraintSatisfactionVerifier`, isolated `python -I` `SandboxedCodeVerifier`, and `FactualIntegrityVerifier`.
+3. **Reasoning 2.0, SymPy Math/Science Lab & Veyra Algorithm Lab (`ml/reasoning/v2.py`, `ml/algorithms/`)**
+   - `AdaptiveReasoningController`, `SymPyMathLab` (symbolic identity proofs, root-verified equations, calculus, `dsolve` ODEs, exact rational linear algebra, number theory), `PropositionalLogicVerifier` (exact DPLL CNF refutation), `ScientificWorkflowEngine`, and `FailureDrivenLearningStore`.
+   - `ml/algorithms/`: Certified Dijkstra, Dinic Max-Flow == Min-Cut duality, Tarjan SCC, $O(N \log N)$ LIS, KMP, Andrew 2D Convex Hull, Count-Min Sketch, plus `AlgorithmLabEngine` (16-step synthesis, 40/40 differential fuzzing against brute-force oracles, and empirical asymptotic $O(N)$ curve fitting).
 
-4. **Intelligence Runtime, Veyra Code, Hybrid RAG & Multimodal (`agent/core/`, `ml/rag/`, `ml/multimodal/`)**
-   - `VeyraOrchestrator` (12 specialist roles), `SixLayerMemorySystem` (SQLite-backed with hash-chained immutable `execution_audit` layer), and Pydantic JSON-schema `TypedToolRouter` enforcing `AGENT_AUTONOMOUS_EXECUTION = False` and HMAC-SHA256 human approvals.
-   - `VeyraCodeAnalyzer`: Python AST + TS/JS/Rust/Go/C++ symbol indexing, dependency graphs, static bug/vulnerability scanning, and controlled `inspect -> plan -> diff -> sandbox_test -> verify -> summarize` SWE workflows.
-   - `HybridRAGEngine`: Multi-format ingestion (`PDF`, `DOCX`, `HTML`, `MD`, `TXT`, `JSON`, `CSV`, code), Okapi BM25 + dense vector embeddings + RRF reranking + prompt-injection quarantine.
-   - `ml/multimodal/encoders.py`: `VeyraVisionEncoder` (ViT + MLP projector), `VeyraVoiceEncoder` (STFT log-Mel + VAD), and `VeyraSpatialMotionEncoder` (permutation-invariant 3D point cloud + 6-DoF kinematic safety verifier).
+4. **Veyra Code 2.0, Build Engine, 16 Typed Tools & Research Hybrid RAG (`agent/core/veyra_code_v2.py`, `ml/rag/research_engine.py`)**
+   - Incremental SHA-256 cached polyglot AST/CFG/DFG indexer, `ReproductionFirstDebugger` (enforcing pre-patch failure & automatic rollback on failed fix), `VeyraBuildEngine` (5-stage persistent multi-file project synthesis), 16 typed schema-checked tools + `LongHorizonTaskDAG` (`AGENT_AUTONOMOUS_EXECUTION = False`), `HybridEvidenceRetriever` + `EvidenceGraphBuilder` (inter-document contradiction detection), and `TokenAwareContextCompressor`.
 
-5. **3D Veyra Studio (`apps/studio-3d/`) & Hardened FastAPI Backend (`services/api/main.py`)**
-   - Interactive **React 18 + TypeScript + Three.js** 3D observatory covering all 23 research & governance sections, clearly distinguishing structural config geometry from live PyTorch forward-pass tensor norms and head entropies.
-   - Hardened FastAPI server (`Depends(verify_api_key)`, rate limiting, singleton model lifecycle, SSE `/api/generate/stream`, WebSocket `/ws/studio`, default `127.0.0.1` bind).
+5. **Trained Multimodal Hub, Spatial 3D glTF/GLB Engine, Quantization & 26-Section 3D Studio**
+   - `GenesisMultimodalHub` (`ml/multimodal/genesis_multimodal.py`): Trained & evaluated on disjoint held-out splits across Vision, Log-Mel Audio, Temporal Video, and 3D Point Clouds (`100%` held-out accuracy vs `0–25%` random-init baseline).
+   - `ml/spatial3d/`: Watertight procedural 3D primitives (Euler $V-E+F$ & half-edge manifold validator, mesh repair, voxel LOD simplification), Möller–Trumbore ray-casting, $SE(3)$ forward kinematics, and lossless Khronos **glTF 2.0 / `.glb` binary** round-trip codec.
+   - `ml/inference/`: Prefix-hash KV-cache store (`424 tok/s` warm CPU decode) + Dynamic INT8 & Symmetric Groupwise INT4 (`7.11x` linear compression) quality audit.
+   - `apps/studio-3d/`: 26-section React 18 + TypeScript + Three.js studio adding **Genesis Algorithm Lab**, **Genesis 3D Creation Lab**, and **Model Intelligence Lab**.
 
 ---
 
@@ -40,8 +39,8 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt tokenizers safetensors pypdf python-docx psutil
 PYTHONPATH=. .venv/bin/pytest tests/ agent/tests/ -v
 
-# 2. Execute bounded Veyra-005 pretrain + SFT + ORPO + benchmark pipeline (~6s on CPU)
-PYTHONPATH=. .venv/bin/python3 scripts/run_bounded_veyra005_pipeline.py
+# 2. Execute full VEYRA GENESIS pipeline (Dense + MoE pretrain, SFT, ORPO, GRPO, Multimodal, glTF/GLB & Benchmarks)
+PYTHONPATH=. .venv/bin/python3 scripts/run_genesis_pipeline.py
 
 # 3. Start FastAPI backend & 3D Veyra Studio
 PYTHONPATH=. .venv/bin/python3 -m services.api.main
@@ -69,3 +68,4 @@ cd apps/studio-3d && npm install && npm run dev
 - [`TESTING.md`](docs/TESTING.md) — Unit, integration, adversarial security & smoke test matrix
 - [`REPRODUCIBILITY.md`](docs/REPRODUCIBILITY.md) — Deterministic seeds, RNG resume & preserved SHA-256 digests
 - [`ROADMAP.md`](docs/ROADMAP.md) — Completed Phases 0–11 & next multi-GPU scaling milestones
+- [`GENESIS_MASTER_REPORT.md`](docs/GENESIS_MASTER_REPORT.md) — **VEYRA GENESIS** master index linking all 17 `GENESIS_*.md` architecture, ablation, RL, algorithm, 3D spatial, quantization & frontier benchmark reports

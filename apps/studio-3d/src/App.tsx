@@ -48,6 +48,9 @@ export const STUDIO_SECTIONS = [
   { id: "audit", num: 21, label: "Audit Log Viewer", icon: ShieldCheck },
   { id: "hardware", num: 22, label: "Hardware & Throughput", icon: Cpu },
   { id: "settings", num: 23, label: "Settings & Governance", icon: Terminal },
+  { id: "algorithm_lab", num: 24, label: "Genesis Algorithm Lab", icon: Code2 },
+  { id: "creation_3d_lab", num: 25, label: "Genesis 3D Creation Lab", icon: Box },
+  { id: "model_intel_lab", num: 26, label: "Model Intelligence Lab", icon: Sparkles },
 ] as const;
 
 type SectionId = (typeof STUDIO_SECTIONS)[number]["id"];
@@ -77,6 +80,14 @@ export const App: React.FC = () => {
   const [codeQuery, setCodeQuery] = useState<string>("RMSNorm RotaryPositionalEmbedding SwiGLU");
   const [codeOut, setCodeOut] = useState<any>(null);
 
+  // GENESIS Labs state
+  const [genesisReport, setGenesisReport] = useState<any>(null);
+  const [algoChoice, setAlgoChoice] = useState<string>("challenge_suite");
+  const [algoOut, setAlgoOut] = useState<any>(null);
+  const [primChoice, setPrimChoice] = useState<string>("sphere");
+  const [primScale, setPrimScale] = useState<number>(1.0);
+  const [spatialOut, setSpatialOut] = useState<any>(null);
+
   const fetchOverview = async () => {
     setLoading(true);
     setErrorMsg(null);
@@ -94,7 +105,29 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     fetchOverview();
+    fetch("/api/genesis/report")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setGenesisReport(d))
+      .catch(() => {});
   }, []);
+
+  const runAlgorithmLab = async () => {
+    const resp = await fetch("/api/genesis/algorithms", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ algorithm: algoChoice }),
+    });
+    setAlgoOut(await resp.json());
+  };
+
+  const runSpatial3DLab = async () => {
+    const resp = await fetch("/api/genesis/spatial3d/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ primitive: primChoice, scale: primScale }),
+    });
+    setSpatialOut(await resp.json());
+  };
 
   const runLiveInference = async () => {
     setGenBusy(true);
@@ -364,6 +397,17 @@ export const App: React.FC = () => {
               setCodeQuery,
               codeOut,
               runCodeSearch,
+              genesisReport,
+              algoChoice,
+              setAlgoChoice,
+              algoOut,
+              runAlgorithmLab,
+              primChoice,
+              setPrimChoice,
+              primScale,
+              setPrimScale,
+              spatialOut,
+              runSpatial3DLab,
             })
           )}
         </div>
@@ -566,6 +610,91 @@ function renderSectionBody(sec: SectionId, ctx: any): React.ReactNode {
         <h3 style={{ marginTop: 0 }}>Held-Out Benchmark Suite & Promotion Gate Decisions</h3>
         <pre style={{ background: "#090b0f", padding: 14, borderRadius: 8, overflowX: "auto", fontSize: 12 }}>
           {JSON.stringify(ov.evaluations ?? {}, null, 2)}
+        </pre>
+      </div>
+    );
+  }
+
+  if (sec === "algorithm_lab") {
+    return (
+      <div>
+        <h3 style={{ marginTop: 0 }}>Veyra Genesis Algorithm Lab — Certified Solvers & Differential Proofs</h3>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <select
+            value={ctx.algoChoice}
+            onChange={(e) => ctx.setAlgoChoice(e.target.value)}
+            style={{ background: "#090b0f", color: "#fff", border: "1px solid #334155", borderRadius: 6, padding: 8 }}
+          >
+            <option value="challenge_suite">16-Step Genesis Differential Challenge Suite</option>
+            <option value="dijkstra">Dijkstra Shortest Path + Dual Certificate</option>
+            <option value="dinic_max_flow">Dinic Max-Flow == Min-Cut Duality</option>
+            <option value="convex_hull_2d">Andrew 2D Convex Hull + Orientation Proof</option>
+            <option value="lis_nlogn">Patience Sorting O(N log N) LIS</option>
+          </select>
+          <button
+            onClick={ctx.runAlgorithmLab}
+            style={{ background: "#0284c7", color: "#fff", border: "none", borderRadius: 6, padding: "8px 16px", cursor: "pointer", fontWeight: 600 }}
+          >
+            Run & Verify Certificate
+          </button>
+        </div>
+        <pre style={{ marginTop: 14, background: "#090b0f", padding: 14, borderRadius: 8, overflowX: "auto", fontSize: 12 }}>
+          {JSON.stringify(ctx.algoOut ?? ctx.genesisReport?.algorithm_lab_report ?? {}, null, 2)}
+        </pre>
+      </div>
+    );
+  }
+
+  if (sec === "creation_3d_lab") {
+    return (
+      <div>
+        <h3 style={{ marginTop: 0 }}>Veyra 3D & Spatial Creation Lab — Watertight Meshes, glTF 2.0 & Raycast</h3>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <select
+            value={ctx.primChoice}
+            onChange={(e) => ctx.setPrimChoice(e.target.value)}
+            style={{ background: "#090b0f", color: "#fff", border: "1px solid #334155", borderRadius: 6, padding: 8 }}
+          >
+            <option value="sphere">Procedural UV-Sphere (Watertight Manifold)</option>
+            <option value="torus">Procedural Parametric Torus (Genus 1)</option>
+            <option value="box">Watertight Indexed Box (Euler V-E+F = 2)</option>
+          </select>
+          <input
+            type="number"
+            step="0.2"
+            value={ctx.primScale}
+            onChange={(e) => ctx.setPrimScale(Number(e.target.value))}
+            style={{ width: 90, background: "#090b0f", color: "#fff", border: "1px solid #334155", borderRadius: 6, padding: 8 }}
+          />
+          <button
+            onClick={ctx.runSpatial3DLab}
+            style={{ background: "#0284c7", color: "#fff", border: "none", borderRadius: 6, padding: "8px 16px", cursor: "pointer", fontWeight: 600 }}
+          >
+            Synthesize Mesh & Export glTF 2.0
+          </button>
+        </div>
+        <pre style={{ marginTop: 14, background: "#090b0f", padding: 14, borderRadius: 8, overflowX: "auto", fontSize: 12 }}>
+          {JSON.stringify(ctx.spatialOut ?? ctx.genesisReport?.spatial3d_report ?? {}, null, 2)}
+        </pre>
+      </div>
+    );
+  }
+
+  if (sec === "model_intel_lab") {
+    return (
+      <div>
+        <h3 style={{ marginTop: 0 }}>Veyra Model Intelligence Lab — Veyra-007 Dense vs MoE vs 008 Hybrid Ablations & GRPO</h3>
+        <pre style={{ background: "#090b0f", padding: 14, borderRadius: 8, overflowX: "auto", fontSize: 12 }}>
+          {JSON.stringify(
+            {
+              frontier_comparison: ctx.genesisReport?.frontier_model_comparison,
+              architecture_ablation_study: ctx.genesisReport?.architecture_ablation_study,
+              multimodal_trained_accuracy: ctx.genesisReport?.multimodal_training_report,
+              inference_and_quantization: ctx.genesisReport?.inference_and_quantization,
+            },
+            null,
+            2,
+          )}
         </pre>
       </div>
     );
