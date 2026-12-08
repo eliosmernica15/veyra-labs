@@ -1,0 +1,82 @@
+[
+  {
+    "test": "Test 1 — greeting (exact message 'hi')",
+    "status": "ok",
+    "response": " Hey! I'm listening - what do you need?\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 6,
+    "completion_tokens": 13,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 2 — capabilities",
+    "status": "ok",
+    "response": " I can chat with you, explain programming ideas like recursion, help you debug code, remember details you share during our conversation, practice arithmetic with you, and help you plan apps and websites. Everything runs locally.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 16,
+    "completion_tokens": 44,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 3 — recursion",
+    "status": "ok",
+    "response": " Recursion is when a function solves a problem by calling itself on a smaller version of the same problem. Each call peels off one piece until it reaches a base case, which is the smallest answer it already knows. Then the results travel back up and combine into the final answer.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 12,
+    "completion_tokens": 57,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 4 — debugging",
+    "status": "ok",
+    "response": " Absolutely. Start by sharing the exact error message and the smallest snippet that reproduces it. Then check three things: the inputs your function actually receives, the recent changes you made, and the first line where the values differ from what you expect. Narrow the gap until the bug is in one place.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 20,
+    "completion_tokens": 61,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 5 — arithmetic",
+    "status": "ok",
+    "response": " 842 x 933 = 664296\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 13,
+    "completion_tokens": 13,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 6 — code explanation",
+    "status": "ok",
+    "response": " Use def followed by the function name, parentheses, and a colon, then indent the body: def greet(name): return 'hello ' + name. Call it with greet('world'). Keep functions small and give them one clear job.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 14,
+    "completion_tokens": 50,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 7 — memory",
+    "status": "ok",
+    "response": " Your project is called Veyra Labs.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 22,
+    "completion_tokens": 9,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  },
+  {
+    "test": "Test 8 — app generation",
+    "status": "ok",
+    "response": " Great project idea. Start with the smallest useful version: one screen where you add a habit and tap a check-in button for today. Store entries locally with a date and habit name, show a simple streak count, and only then add reminders or charts. I can help you sketch the data model and the UI step by step.\n",
+    "finish_reason": "stop",
+    "prompt_tokens": 16,
+    "completion_tokens": 69,
+    "checkpoint": "/home/user/veyra-labs/checkpoints/veyra009_chat_v2.pt",
+    "checkpoint_step": 6000
+  }
+]

@@ -419,8 +419,8 @@ def _validate_stop(value):
 
 class GenerateRequest(BaseModel):
     prompt: str = "The quick brown fox"
-    max_new_tokens: int = Field(default=20, ge=1, le=512)
-    temperature: float = 1.0
+    max_new_tokens: int = Field(default=96, ge=1, le=512)
+    temperature: float = 0.7
     top_k: int = Field(default=50, ge=1, le=1000)
     top_p: float = Field(default=0.9, gt=0.0, le=1.0)
     repetition_penalty: float = Field(default=1.05, ge=1.0, le=3.0)
@@ -440,8 +440,8 @@ class TrainingJobRequest(BaseModel):
 class CompletionRequest(BaseModel):
     model: str = "veyra"
     prompt: str | list[str]
-    max_tokens: int = Field(default=16, ge=1, le=512)
-    temperature: float = Field(default=1.0, gt=0.0, le=2.0)
+    max_tokens: int = Field(default=96, ge=1, le=512)
+    temperature: float = Field(default=0.7, gt=0.0, le=2.0)
     top_p: float = Field(default=1.0, gt=0.0, le=1.0)
     top_k: int = Field(default=50, ge=1, le=1000)
     seed: Optional[int] = Field(default=None, ge=0)
@@ -479,8 +479,8 @@ class ChatMessage(BaseModel):
 class ChatCompletionRequest(BaseModel):
     model: str = "veyra"
     messages: list[ChatMessage]
-    max_tokens: int = Field(default=16, ge=1, le=512)
-    temperature: float = Field(default=1.0, gt=0.0, le=2.0)
+    max_tokens: int = Field(default=96, ge=1, le=512)
+    temperature: float = Field(default=0.7, gt=0.0, le=2.0)
     top_p: float = Field(default=1.0, gt=0.0, le=1.0)
     top_k: int = Field(default=50, ge=1, le=1000)
     seed: Optional[int] = Field(default=None, ge=0)

@@ -408,7 +408,7 @@ elif section == "Playground":
         max_new_tokens = st.number_input(
             "Maximum new tokens", min_value=1, max_value=512, value=64
         )
-        temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=1.0, step=0.1)
+        temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=0.7, step=0.1)
         confirm_remote = False
         if backend_config is not None and not backend_config.get("is_local", False):
             confirm_remote = st.checkbox(
@@ -434,11 +434,18 @@ elif section == "Playground":
         ):
             st.error("Remote generation was not started because data-transfer consent was not given.")
         else:
+            local_prompt_payload = None
             if backend_config is None:
+                # Chat-format the prompt exactly like the runtime's
+                # `_chat_prompt` builder so the conversational checkpoint
+                # sees the layout it was trained on. `/api/generate` echoes
+                # the prompt inside `output`, so the same payload is stripped
+                # again for display.
+                local_prompt_payload = f"user: {prompt}\nassistant:"
                 result, generation_error = _post_json(
                     "/api/generate",
                     {
-                        "prompt": prompt,
+                        "prompt": local_prompt_payload,
                         "max_new_tokens": int(max_new_tokens),
                         "temperature": float(temperature),
                         "use_retrieval": include_retrieval,
@@ -470,6 +477,8 @@ elif section == "Playground":
                 else:
                     st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
                     text = result.get("output", "")
+                    if local_prompt_payload:
+                        text = text.removeprefix(local_prompt_payload)
                 st.write(text)
                 if "usage" in result or "context" in result:
                     st.json(
