@@ -18,13 +18,13 @@ import pytest
 import torch
 import uvicorn
 from fastapi.testclient import TestClient
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from tokenizers import Tokenizer, decoders, models, normalizers, pre_tokenizers
 
 from agent.core import config as agent_config
 from agent.core.approval_system import ApprovalSystem
 from integrations.claude_desktop.app import MAX_BODY_BYTES, create_app
 from integrations.claude_desktop.config import GatewaySettings
-from integrations.claude_desktop.inference import Generation, ModelLoadError, NativeModel, PreparedRequest, StopFilter
+from integrations.claude_desktop.inference import Generation, InputError, ModelLoadError, NativeModel, PreparedRequest, StopFilter
 from integrations.claude_desktop.protocol import MessagesRequest, render_prompt
 from ml.models.transformer import Config, VeyraPrime
 from ml.models.transformer_v2 import ConfigV2, VeyraPrimeV2
@@ -302,6 +302,50 @@ def test_invalid_or_unsupported_requests_never_generate(client, patch):
     assert response.json()["type"] == "error"
     assert response.json()["error"]["type"] in ("invalid_request_error", "not_found_error")
     assert KEY not in response.text
+
+
+@pytest.mark.parametrize(("normalizer", "content"), [
+    (normalizers.Replace("!", ""), "he!llo"),
+    (normalizers.Replace("X", ""), "heXllo"),
+    (normalizers.Lowercase(), "HELLO"),
+])
+@pytest.mark.parametrize("location", ["user", "system", "assistant"])
+def test_lossy_normalizer_is_rejected_even_when_offsets_cover_input(client, monkeypatch, normalizer, content, location):
+    engine = client.app.state.engine
+    engine.tokenizer.normalizer = normalizer
+    payload = {**BASE, "messages": [{"role": "user", "content": content if location == "user" else "hello"}]}
+    if location == "system":
+        payload["system"] = content
+    elif location == "assistant":
+        payload["messages"].append({"role": "assistant", "content": content})
+    prompt = render_prompt(MessagesRequest.model_validate(payload))
+    encoding = engine.tokenizer.encode(prompt, add_special_tokens=False)
+    covered = {i for start, end in encoding.offsets for i in range(start, end)}
+    # These are deliberately cases that defeat both the old offset-only check
+    # and unknown-token detection.
+    assert all(char.isspace() or i in covered for i, char in enumerate(prompt))
+    assert not engine.special_ids.intersection(encoding.ids)
+    monkeypatch.setattr(engine, "begin", lambda _: pytest.fail("lossy input reached inference"))
+    for streaming in (False, True):
+        response = client.post("/v1/messages", headers=HEADERS, json={**payload, "stream": streaming})
+        assert response.status_code == 400
+        assert "non-whitespace" in response.json()["error"]["message"]
+        assert content not in response.text
+
+
+def test_legacy_tokenizer_whitespace_is_not_lossless():
+    tokenizer = Tokenizer.from_file("datasets/processed/tokenizer.json")
+    engine = SimpleNamespace(tokenizer=tokenizer, context_length=128,
+                             special_ids={tokenizer.token_to_id(token) for token in ("</s>", "<pad>", "<unk>")})
+    def prepare(content):
+        payload = {**BASE, "messages": [{"role": "user", "content": content}]}
+        return NativeModel.prepare(engine, MessagesRequest.model_validate(payload))
+    # Different accepted inputs can produce identical model IDs despite the
+    # non-whitespace round-trip check; this is not lossless chat serialization.
+    assert prepare("ll").ids == prepare("l l").ids
+    for content in ("heLlo", "hÉllo", "hello😀", "hel\u200db", "hello!", "he\u0301llo"):
+        with pytest.raises(InputError):
+            prepare(content)
 
 
 def test_tools_and_agent_approval_remain_disabled(client, monkeypatch, tmp_path):

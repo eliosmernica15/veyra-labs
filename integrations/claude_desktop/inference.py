@@ -176,9 +176,12 @@ class NativeModel:
             raise InputError("the conversation produced no input tokens")
         if any(id_ in self.special_ids for id_ in ids):
             raise InputError("the tokenizer produced an unknown or literal special token in the conversation")
-        # Some legacy BPE tokenizers have no unknown token and silently discard
-        # characters. Offsets catch unrepresented non-whitespace; tokenization
-        # may still normalize whitespace/case, so it is not a chat guarantee.
+        # Offsets alone do not establish fidelity: a normalizer can remove or
+        # alter characters while the resulting token still spans their offsets.
+        # Compare the complete decoded prompt as well. Ignore whitespace in
+        # this comparison because legacy tokenizers without a decoder insert
+        # spaces between BPE pieces. Consequently this is NOT a lossless
+        # round-trip check: whitespace/turn boundaries may still be lost.
         covered = bytearray(len(prompt))
         for start, end in encoding.offsets:
             if not 0 <= start <= end <= len(prompt):
@@ -189,6 +192,12 @@ class NativeModel:
         remaining = self.context_length - len(ids)
         if remaining < 1:
             raise InputError(f"prompt is too long for the model's {self.context_length}-token context window")
+        try:
+            decoded = self.tokenizer.decode(ids, skip_special_tokens=False)
+        except Exception as exc:
+            raise InputError("the configured tokenizer could not verify the conversation") from exc
+        if "".join(decoded.split()) != "".join(prompt.split()):
+            raise InputError("the tokenizer cannot preserve this conversation's non-whitespace characters")
         return PreparedRequest(
             ids=ids, max_tokens=request.max_tokens, budget=min(request.max_tokens, remaining),
             temperature=1.0 if request.temperature is None else request.temperature,

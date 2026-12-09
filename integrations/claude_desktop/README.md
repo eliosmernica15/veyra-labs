@@ -179,13 +179,20 @@ with httpx.Client(trust_env=False) as http:
 ```
 
 The tiny local tokenizer may not represent uppercase letters, digits,
-punctuation or Unicode; the gateway rejects detected unknown/dropped
-non-whitespace characters rather than silently removing them. Even valid
-input is subject to the tokenizer's normalization and whitespace handling.
-`hello` is a representable smoke input for the two checkpoints above. There is
-no guarantee of a meaningful answer. The backend's `/api/generate` is
-non-streaming and decodes prompt plus completion; it is deliberately not
-presented as a live stream.
+punctuation or Unicode. Before inference, the gateway rejects unknown or
+special IDs, invalid/uncovered offsets, and a decoded prompt whose
+**non-whitespace** characters differ from the supplied role-labelled prompt.
+Offsets alone are insufficient: a normalizer can drop characters within an
+apparently covered span. This is deliberately **not** a lossless-text check:
+the comparison ignores whitespace because this tokenizer has no decoder and
+inserts spaces between BPE pieces. Whitespace, indentation, line breaks and
+turn boundaries can be lost or changed. For example, the supplied tokenizer
+encodes `ll` and `l l` identically in the same conversation. Do not use this
+checkpoint for code or other whitespace-sensitive input, or assume faithful
+chat/history serialization. `hello` is a representable pipeline smoke input
+for the two checkpoints above, not a guarantee of a meaningful answer. The
+backend's `/api/generate` is non-streaming and decodes prompt plus completion;
+it is deliberately not presented as a live stream.
 
 ## Supported subset and security boundaries
 

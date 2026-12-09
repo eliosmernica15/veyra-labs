@@ -32,6 +32,24 @@ def test_unavailable_sandbox_never_executes(tmp_path, monkeypatch):
     assert debug["verified"] is False and debug["bug_reproduced_before_patch"] is False
 
 
+def test_setup_exit_127_is_unavailable_and_never_runs_code(namespace_available, tmp_path, monkeypatch):
+    marker = tmp_path / "must-not-run"
+    # Exercise the real setup chain, but replace only its Python executable
+    # with a nonexistent one. The previous launcher emitted READY before this
+    # exec, incorrectly classifying the failure as a user's runtime error.
+    original = "/usr/bin/python3 -I -B"
+    assert original in sandbox._LAUNCH
+    monkeypatch.setattr(sandbox, "_LAUNCH", sandbox._LAUNCH.replace(original, "/usr/bin/veyra-missing-python -I -B"))
+    result = sandbox.run_isolated_python(f"open({str(marker)!r},'w').write('bad')")
+    assert result["status"] == "unavailable" and result["exit_code"] == 127
+    assert not marker.exists()
+
+
+def test_executed_program_exit_127_is_runtime_error(namespace_available):
+    result = sandbox.run_isolated_python("raise SystemExit(127)")
+    assert result["status"] == "runtime_error" and result["exit_code"] == 127
+
+
 def test_host_secrets_workspace_and_network_are_unavailable(namespace_available, tmp_path, monkeypatch):
     secret_path = tmp_path / "host-only.txt"
     secret_path.write_text("private host file")

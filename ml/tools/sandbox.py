@@ -42,8 +42,10 @@ touch "$root/dev/null" "$root/dev/urandom"
 mount --bind /dev/null "$root/dev/null"
 mount --bind /dev/urandom "$root/dev/urandom"
 cp -- "$script" "$root/work/main.py"
-printf 'VEYRA_NAMESPACE_READY\n' >&2
-exec /usr/sbin/chroot "$root" /usr/bin/setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/prlimit --cpu="$cpu" --as=536870912 --fsize=1048576 --nproc=64 --nofile=64 -- /usr/bin/python3 -I -B /work/main.py
+# The marker must come from Python *after* chroot, privilege dropping, and
+# resource limits succeed. A loader/exec failure is unavailable, not an
+# alleged error in user code that never started.
+exec /usr/sbin/chroot "$root" /usr/bin/setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/prlimit --cpu="$cpu" --as=536870912 --fsize=1048576 --nproc=64 --nofile=64 -- /usr/bin/python3 -I -B -c 'import os,runpy,sys; os.write(2,b"VEYRA_NAMESPACE_READY\n"); sys.argv[0]="/work/main.py"; runpy.run_path("/work/main.py",run_name="__main__")'
 '''
 _MARKER = "VEYRA_NAMESPACE_READY\n"
 
