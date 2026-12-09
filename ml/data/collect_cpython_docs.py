@@ -43,10 +43,12 @@ def collect_cpython_docs(
     archive_path: Path,
     tree_path: Path,
     output_root: Path,
+    acquisition_date: date | None = None,
 ) -> Path:
     if output_root.exists():
         raise FileExistsError(f"Refusing to overwrite existing source directory: {output_root}")
 
+    recorded_date = acquisition_date or date.today()
     tree_data = json.loads(tree_path.read_text(encoding="utf-8-sig"))
     if tree_data.get("truncated") is True:
         raise ValueError("Pinned upstream tree is truncated")
@@ -121,7 +123,7 @@ def collect_cpython_docs(
 
     manifest = {
         "dataset_version": f"cpython-docs-{CPYTHON_TAG}",
-        "acquisition_date": date.today().isoformat(),
+        "acquisition_date": recorded_date.isoformat(),
         "source_artifact": {
             "source_id": "python/cpython",
             "source_name": "CPython official source repository, documentation tree",
@@ -138,7 +140,7 @@ def collect_cpython_docs(
             "license_text_path": LICENSE_TEXT_PATH,
             "attribution": ATTRIBUTION,
             "document_source_file_count": len(documents),
-            "downloaded_on": date.today().isoformat(),
+            "downloaded_on": recorded_date.isoformat(),
         },
         "documents": documents,
     }
@@ -149,10 +151,20 @@ def collect_cpython_docs(
     return manifest_path
 
 
+def _parse_iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("date must use ISO format YYYY-MM-DD") from exc
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--tree", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
+    parser.add_argument("--acquisition-date", type=_parse_iso_date)
     args = parser.parse_args()
-    print(collect_cpython_docs(args.archive, args.tree, args.output_root))
+    print(collect_cpython_docs(
+        args.archive, args.tree, args.output_root, acquisition_date=args.acquisition_date
+    ))

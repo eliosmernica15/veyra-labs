@@ -72,16 +72,8 @@ class PromptInjectionFilter:
         lines = truncated.splitlines()
         sanitized_lines = []
         for line in lines:
-            line_lower = line.lower()
-            # If line contains strong injection keywords, replace the line content
-            if any(p.pattern in line for p in self.compiled):
-                # Check if the pattern actually matches
-                for p in self.compiled:
-                    if p.search(line):
-                        sanitized_lines.append("[UNTRUSTED_CONTENT_FILTERED]")
-                        break
-                else:
-                    sanitized_lines.append(line)
+            if any(pattern.search(line) for pattern in self.compiled):
+                sanitized_lines.append("[UNTRUSTED_CONTENT_FILTERED]")
             else:
                 sanitized_lines.append(line)
         sanitized = "\n".join(sanitized_lines)

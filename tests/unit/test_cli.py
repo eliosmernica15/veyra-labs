@@ -2,9 +2,22 @@
 """CLI tests: verify real command behavior without requiring backend for basic commands."""
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _write_pickle_marker(path: str) -> None:
+    Path(path).touch()
+
+
+class _UnsafeCheckpointPayload:
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self):
+        return _write_pickle_marker, (str(self.marker),)
 
 
 def test_cli_version():
@@ -27,3 +40,18 @@ def test_cli_status_offline_graceful():
     result = subprocess.run([sys.executable, "apps/cli/veyra.py", "status"], capture_output=True, text=True)
     # May return 0 with message, or exit non-zero; key is it prints something readable
     assert "Backend" in result.stdout or "backend" in result.stdout or result.returncode in (0, 1)
+
+
+def test_cli_checkpoint_inspection_rejects_unsafe_pickle(tmp_path, capsys):
+    import torch
+
+    from apps.cli.veyra import inspect_model
+
+    checkpoint_path = tmp_path / "unsafe.pt"
+    marker_path = tmp_path / "executed.txt"
+    torch.save(_UnsafeCheckpointPayload(marker_path), checkpoint_path)
+
+    inspect_model(argparse.Namespace(checkpoint=checkpoint_path))
+
+    assert not marker_path.exists()
+    assert "ERROR inspecting checkpoint:" in capsys.readouterr().out

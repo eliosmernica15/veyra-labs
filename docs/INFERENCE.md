@@ -12,3 +12,7 @@ python ml/inference/generate.py --checkpoint checkpoints/checkpoint_final.pt --t
 - Generation loads actual model weights.
 - Temperature, top-k, and top-p sampling are implemented.
 - If using an untrained or randomly initialized checkpoint, output will be random tokens — clearly labeled by the model version/step in the response.
+- The currently available checkpoint family is the vocab-155 legacy baseline, not the larger Veyra-004 checkpoint referenced by older reports.
+- Its paired legacy tokenizer does not reconstruct ordinary spacing correctly. Keep it unchanged for legacy weight compatibility; `tokenizer_v2.json` belongs only with weights trained against that tokenizer.
+- API readiness means the checkpoint can be loaded and inference can run, not that response quality is validated. The current API identifies this explicitly as experimental.
+- For measured evaluation, use a distinct dataset whose split is `val` or `test`, whose manifest differs from the checkpoint's training manifest, and whose document hashes do not overlap training. The five-sample smoke dataset is not suitable.

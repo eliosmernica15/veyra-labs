@@ -48,6 +48,18 @@ class ConversationContext:
         self.filter = PromptInjectionFilter()
         self.audit_logger = CryptographicAuditLogger()
 
+    def _sanitize_tool_value(self, value: Any) -> Any:
+        if isinstance(value, str):
+            redacted = self.redactor.redact_text(value)
+            return self.filter.sanitize_for_model_input(redacted)
+        if isinstance(value, dict):
+            return {key: self._sanitize_tool_value(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._sanitize_tool_value(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self._sanitize_tool_value(item) for item in value)
+        return value
+
     def add_turn(
         self,
         user_message: str = "",
@@ -81,6 +93,7 @@ class ConversationContext:
         turn.agent_response = self.redactor.redact_text(turn.agent_response)
         # Filter untrusted content
         turn.agent_response = self.filter.sanitize_for_model_input(turn.agent_response)
+        turn.tool_results = [self._sanitize_tool_value(result) for result in turn.tool_results]
         self.turns.append(turn)
         # Enforce limits: truncate if too many turns
         if len(self.turns) > self.limits.max_turns:
@@ -94,7 +107,7 @@ class ConversationContext:
 
     def get_summary(self) -> Dict[str, Any]:
         total_chars = sum(
-            len(t.user_message) + len(t.agent_response) + sum(str(tr) for tr in t.tool_results)
+            len(t.user_message) + len(t.agent_response) + sum(len(str(tr)) for tr in t.tool_results)
             for t in self.turns
         )
         within_limit = total_chars < self.limits.max_context_chars
@@ -120,6 +133,7 @@ class ConversationContext:
                     "timestamp": t.timestamp,
                     "user_message": t.user_message,
                     "agent_response": t.agent_response,
+                    "tool_results": t.tool_results,
                     "current_task_state": t.current_task_state,
                     "files_inspected": t.files_inspected,
                     "files_changed": t.files_changed,

@@ -9,7 +9,11 @@ import os
 import pathlib
 import shutil
 import sys
-from typing import List, Optional, Dict, Any, Tuple
+from typing import List, Optional, Dict, Any, Tuple, Callable
+from agent.core.agent_state import AgentContext
+from agent.core.permission import PermissionEnforcer
+from agent.core.approval_system import ApprovalSystem
+from agent.core.prompt_injection import PromptInjectionFilter
 
 
 # Allowlisted commands for development/test inspection
@@ -48,23 +52,45 @@ class TerminalCommandEnforcer:
     - dangerous commands blocked by policy (not just blacklisting)
     """
 
-    def __init__(self, allowed_commands: Optional[Dict[str, Any]] = None, workspace: str = ".", max_output_bytes: int = 1024 * 1024, timeout_seconds: float = 30.0):
+    def __init__(
+        self,
+        allowed_commands: Optional[Dict[str, Any]] = None,
+        workspace: str = ".",
+        max_output_bytes: int = 1024 * 1024,
+        timeout_seconds: float = 30.0,
+        permission_level: str = "restricted",
+        permission_enforcer: Optional[PermissionEnforcer] = None,
+        permission_context: Optional[AgentContext] = None,
+        approval_system: Optional[ApprovalSystem] = None,
+        approval_verifier: Optional[Callable[[Dict[str, Any], Dict[str, Any]], bool]] = None,
+    ):
         self.allowed_commands = allowed_commands or ALLOWED_COMMANDS
         self.workspace = workspace
         self.max_output_bytes = max_output_bytes
         self.timeout_seconds = timeout_seconds
         self.audit_events: List[Dict[str, Any]] = []
-        self.trusted_executable_roots = [
-            pathlib.Path(sys.executable).resolve().parent,
-            pathlib.Path(sys.prefix).resolve(),
-            pathlib.Path(sys.base_prefix).resolve(),
-        ]
+        self.permission_level = permission_enforcer.level if permission_enforcer else permission_level
+        self.permission_enforcer = permission_enforcer or PermissionEnforcer(permission_level)
+        self.permission_context = permission_context or AgentContext(permission_level=permission_level)
+        self.approvals = approval_system or ApprovalSystem(receipt_verifier=approval_verifier)
+        self.output_filter = PromptInjectionFilter()
+        self.trusted_executable_roots = []
         if os.name == "nt":
             system_root = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            program_files = os.environ.get("ProgramFiles")
+            program_files_x86 = os.environ.get("ProgramFiles(x86)")
+            if program_files:
+                self.trusted_executable_roots.append(pathlib.Path(program_files))
+            if program_files_x86:
+                self.trusted_executable_roots.append(pathlib.Path(program_files_x86))
             self.trusted_executable_roots.extend([
                 system_root / "System32",
                 system_root / "SysWOW64",
             ])
+        else:
+            self.trusted_executable_roots.extend(
+                pathlib.Path(path) for path in ("/usr/bin", "/bin", "/usr/local/bin")
+            )
 
     def validate_command(self, command_str: str) -> Dict[str, Any]:
         """Validate a command string against the security policy."""
@@ -100,27 +126,21 @@ class TerminalCommandEnforcer:
         # Check executable exists and is allowed
         executable_path = self._resolve_executable(executable)
         if executable_path is None:
-            # Check if command name is directly allowed
-            allowed_cmd = self.allowed_commands.get(executable)
-            if allowed_cmd is None:
-                result["danger_reason"] = f"Executable '{executable}' not found and not in allowlist."
-                result["danger_detected"] = True
-                return result
-            # Command is in allowlist by name; allow only safe subcommands
-            result["allowed_command_name"] = executable
+            result["danger_reason"] = f"Executable '{executable}' not found in trusted locations."
+            result["danger_detected"] = True
+            return result
         else:
-            # Executable exists; verify it matches an allowed command
-            base_name = os.path.basename(executable_path)
+            base_name = pathlib.Path(executable_path).name.lower()
+            if base_name.endswith(".exe"):
+                base_name = base_name[:-4]
             allowed_cmd = self.allowed_commands.get(base_name)
-            if allowed_cmd is None:
-                # Check if the executable name is allowed by basename
-                allowed_cmd = self.allowed_commands.get(os.path.basename(executable_path))
             if allowed_cmd is None:
                 result["danger_reason"] = f"Executable '{executable_path}' not in allowlist."
                 result["danger_detected"] = True
                 return result
             result["allowed_command_name"] = base_name
             result["allowed"] = True
+            result["resolved_executable"] = executable_path
 
         if result.get("allowed_command_name") is None:
             result["danger_detected"] = True
@@ -217,13 +237,16 @@ class TerminalCommandEnforcer:
         return result
 
     def _resolve_executable(self, executable_name: str) -> Optional[str]:
-        # Resolve only from the fixed trusted roots associated with this runtime.
+        requested = pathlib.Path(executable_name)
+        if requested.name.lower() in {"python", "python.exe"}:
+            interpreter = pathlib.Path(sys.executable).resolve()
+            return str(interpreter) if interpreter.is_file() else None
         resolved = shutil.which(executable_name)
         if resolved:
             try:
                 target = pathlib.Path(resolved).resolve()
                 trusted = any(
-                    target == root or root in target.parents
+                    target == root or root.resolve() in target.parents
                     for root in self.trusted_executable_roots
                 )
                 if target.is_file() and trusted:
@@ -232,11 +255,27 @@ class TerminalCommandEnforcer:
                 pass
         return None
 
+    def build_approval_binding(self, command_str: str) -> Dict[str, Any]:
+        return {
+            "operation": "run_shell",
+            "command": command_str,
+            "workspace": str(pathlib.Path(self.workspace).resolve()),
+            "permission_level": self.permission_level,
+        }
+
+    def _sanitize_output(self, output: str) -> str:
+        if not output:
+            return ""
+        return self.output_filter.sanitize_for_model_input(
+            output,
+            max_length=self.max_output_bytes,
+        )
+
     def execute(
         self,
         command_str: str,
         capture_output: bool = True,
-        approval_receipt: Optional[Dict[str, Any]] = None,
+        approval_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         result = {
             "status": "started",
@@ -248,6 +287,18 @@ class TerminalCommandEnforcer:
             "audit_logged": False,
             "duration_seconds": 0.0,
         }
+        if not self.permission_enforcer.is_tool_allowed("run_shell", self.permission_context):
+            result["status"] = "blocked"
+            result["exit_code"] = -1
+            result["stderr"] = "COMMAND BLOCKED: Permission policy does not allow terminal execution."
+            self.audit_events.append({
+                "timestamp": time.time(),
+                "command_str": command_str,
+                "status": "blocked",
+                "reason": "Terminal execution is not allowed by the permission policy.",
+                "exit_code": -1,
+            })
+            return result
         # Validate before execution
         validation = self.validate_command(command_str)
         result["validation"] = validation
@@ -276,31 +327,6 @@ class TerminalCommandEnforcer:
             })
             return result
 
-        try:
-            parsed_executable = shlex.split(command_str)[0]
-        except Exception:
-            parsed_executable = ""
-        if parsed_executable in {"python", "pytest", "git"}:
-            receipt_valid = (
-                isinstance(approval_receipt, dict)
-                and approval_receipt.get("approved_by")
-                and approval_receipt.get("action_id")
-                and approval_receipt.get("consumed") is not True
-                and approval_receipt.get("command") == command_str
-            )
-            if not receipt_valid:
-                result["status"] = "blocked"
-                result["exit_code"] = -1
-                result["stderr"] = "COMMAND BLOCKED: External approval receipt required."
-                self.audit_events.append({
-                    "timestamp": time.time(),
-                    "command_str": command_str,
-                    "status": "blocked",
-                    "reason": "External approval receipt required.",
-                    "exit_code": -1,
-                })
-                return result
-
         # Parse command into list for subprocess (shell=False requires list)
         try:
             command_parts = shlex.split(command_str)
@@ -317,18 +343,32 @@ class TerminalCommandEnforcer:
             })
             return result
 
-        # Resolve executable path
-        executable_name = command_parts[0]
-        executable_path = self._resolve_executable(executable_name)
-        if executable_path is None:
+        executable_path = validation.get("resolved_executable")
+        if not executable_path:
             result["status"] = "blocked"
             result["exit_code"] = -1
-            result["stderr"] = f"COMMAND BLOCKED BY SECURITY POLICY: Executable '{executable_name}' not found or not allowed."
+            result["stderr"] = "COMMAND BLOCKED BY SECURITY POLICY: Trusted executable resolution failed."
             self.audit_events.append({
                 "timestamp": time.time(),
                 "command_str": command_str,
                 "status": "blocked",
-                "reason": f"Executable '{executable_name}' not found or not allowed.",
+                "reason": "Trusted executable resolution failed.",
+                "exit_code": -1,
+            })
+            return result
+
+        if not approval_id or not self.approvals.consume_approval(
+            approval_id,
+            self.build_approval_binding(command_str),
+        ):
+            result["status"] = "blocked"
+            result["exit_code"] = -1
+            result["stderr"] = "COMMAND BLOCKED: A valid, unconsumed external approval is required."
+            self.audit_events.append({
+                "timestamp": time.time(),
+                "command_str": command_str,
+                "status": "blocked",
+                "reason": "Missing, invalid, mismatched, or consumed approval.",
                 "exit_code": -1,
             })
             return result
@@ -351,8 +391,8 @@ class TerminalCommandEnforcer:
                 stdout, stderr = process.communicate(timeout=self.timeout_seconds)
                 duration = time.time() - start_time
                 result["status"] = "completed"
-                result["stdout"] = stdout[:self.max_output_bytes] if stdout else ""
-                result["stderr"] = stderr[:self.max_output_bytes] if stderr else ""
+                result["stdout"] = self._sanitize_output(stdout[:self.max_output_bytes])
+                result["stderr"] = self._sanitize_output(stderr[:self.max_output_bytes])
                 result["exit_code"] = process.returncode
                 result["timeout"] = False
                 result["duration_seconds"] = duration
@@ -367,8 +407,8 @@ class TerminalCommandEnforcer:
                     pass
                 duration = time.time() - start_time
                 result["status"] = "timeout"
-                result["stdout"] = stdout_remain[:self.max_output_bytes] if stdout_remain else ""
-                result["stderr"] = stderr_remain[:self.max_output_bytes] if stderr_remain else ""
+                result["stdout"] = self._sanitize_output(stdout_remain[:self.max_output_bytes])
+                result["stderr"] = self._sanitize_output(stderr_remain[:self.max_output_bytes])
                 result["exit_code"] = None
                 result["timeout"] = True
                 result["duration_seconds"] = duration

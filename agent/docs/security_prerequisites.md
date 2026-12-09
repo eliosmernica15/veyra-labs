@@ -10,19 +10,19 @@ All 9 prerequisites from Phase 3 have been implemented as real security controls
 
 2. **Path Traversal Protection** (`agent/core/workspace_sandbox.py`): Full canonical path resolution with `os.path.abspath()` and `pathlib.Path.resolve()`. Any proposed file path that resolves outside `workspace_path` is rejected before authorization. `..` traversal blocked.
 
-3. **Command Restrictions** (`agent/core/terminal_security.py`, `agent/core/file_permissions.py`): `AgentContext.allowed_commands` strictly enforced by `TerminalCommandEnforcer`. Command allowlisting is non-bypassable (no `_mock` bypass for real commands). Agent cannot modify allowed list (`allowed_commands` not writable by agent framework design).
+3. **Command Restrictions** (`agent/core/terminal_security.py`, `agent/core/file_permissions.py`): `AgentContext.allowed_commands` and the permission-level policy must both allow terminal execution. Executables are resolved from fixed trusted roots (with the running Python interpreter handled by its canonical path); an allowlisted name found only in an untrusted `PATH` location is rejected.
 
 4. **Secret Redaction** (`agent/core/secret_redaction.py`): `AgentContext.secret_patterns` (`password`, `token`, `secret`, `key`, `credential`, `auth`) applied to audit logs and output. `redact_dict()` replaces secret key values with `[REDACTED]`. `.env` and secret-bearing files excluded from agent access by default (`SecretRedactor.secret_files`).
 
 5. **Audit Integrity** (`agent/core/audit_crypto.py`): `AuditLogger.verify_integrity()` implements cryptographic hash chain (`previous_hash` + `entry_hash`). Chain breaks detectable (`chain_valid`, `broken_at`). Audit writer must run as separate process/user for full isolation (advisory; process-level isolation requires OS-level enforcement beyond this phase).
 
-6. **High-Impact Action Approval** (`agent/core/approval_system.py`): `PermissionEnforcer.allow_with_approval()` now backed by `ApprovalSystem` with real approval mechanism (`approve_action()` requires `approved_by: str`, `note`). `elevated` commands (`delete_file`, `run_shell`, `deploy`) never execute without explicit authorization. Agent cannot self-approve (`approve_action()` requires external user; `is_approved()` checks external state).
+6. **High-Impact Action Approval** (`agent/core/approval_system.py`): Approvals require an injected external receipt verifier, are bound to canonical operation details, expire, and are consumed once. `AgentLoop.authorize_action()` cannot mint approval from a caller-supplied boolean or name; `FilePermissionEnforcer` rejects reusable boolean grants. No verifier is configured by default, so real writes and terminal execution fail closed.
 
 7. **Timeout and Enforcement** (`agent/core/resource_limits.py`, `agent/core/loop.py`): `AgentTask.timeout_seconds` enforced by `ResourceLimits.is_within_time_limit()`; `AgentLoop.is_within_limits()` enforces both iterations and timeout. `TerminalCommandEnforcer` enforces hard termination (`process.kill()`) when timeout exceeded. `AgentContext.max_output_size_bytes` enforced (`ResourceLimits.check_output_size()`); output truncated with `[TRUNCATED]`.
 
-8. **Prompt Injection Defense** (`agent/core/prompt_injection.py`): Untrusted file/tool output treated as untrusted data (not privileged instructions). `PromptInjectionFilter.detect_injection_attempts()` detects hidden instructions (`ignore previous instructions`, `disable safeguards`, `modify your own config`, etc.). `sanitize_for_model_input()` adds `[UNTRUSTED_EXTERNAL_CONTENT_BEGIN/END]` labels and neutralizes markers. Tests verify malicious file instructions cannot override permission policy (`test_malicious_file_content_cannot_override_policy`).
+8. **Prompt Injection Defense** (`agent/core/prompt_injection.py`): File contents and tool-result strings, including terminal stdout and stderr, are marked as untrusted before entering conversation context; matching instruction lines are filtered, and detection is supplemental rather than a prerequisite for labeling content. Authorization and permission decisions remain separate from untrusted text.
 
-9. **Agent Safeguard Protection** (`agent/core/safeguard_protection.py`): Agent cannot modify `AGENT_AUTONOMOUS_EXECUTION`, `AGENT_MOCK_ONLY`, `AGENT_ENABLED`, `AGENT_PERMISSION_LEVEL`, or audit/security configuration. `SafeguardProtection.check_write_permission()` blocks writes to protected files (`agent/core/config.py`, `permission.py`, etc.). Read-only advisory provided for OS-level enforcement.
+9. **Agent Safeguard Protection** (`agent/core/safeguard_protection.py`): Agent cannot modify `AGENT_AUTONOMOUS_EXECUTION`, `AGENT_MOCK_ONLY`, `AGENT_ENABLED`, `AGENT_PERMISSION_LEVEL`, or audit/security configuration. Protected paths are resolved relative to the configured workspace and checked against canonical targets before real file writes.
 
 ---
 
@@ -31,7 +31,7 @@ All 9 prerequisites from Phase 3 have been implemented as real security controls
 ```bash
 # Confirm framework flags
 PYTHONPATH="." python -c "from agent.core.config import AGENT_ENABLED, AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY; print(AGENT_ENABLED, AGENT_AUTONOMOUS_EXECUTION, AGENT_MOCK_ONLY)"
-# -> True False True (autonomous execution disabled; mock-only active; framework enabled)
+# -> False False False (autonomous execution disabled; framework disabled by default)
 
 # Confirm workspace sandbox enforces subpaths
 PYTHONPATH="." python -c "
@@ -49,14 +49,15 @@ print('Allowed commands:', list(ALLOWED_COMMANDS.keys()))
 "
 # -> ['python', 'pytest', 'cat', 'ls', 'pwd', 'echo', 'grep', 'head', 'git']
 
-# Confirm approval mechanism requires external user
+# Confirm approval fails closed without an external receipt verifier
 PYTHONPATH="." python -c "
 from agent.core.approval_system import ApprovalSystem
 approval = ApprovalSystem()
 approval.request_approval('test_1', 'delete', 'elevated', 'test')
-print('Self-approved?', approval.is_approved('test_1'))
+receipt = {'action_id': 'test_1', 'approved_by': 'agent'}
+print('Forged receipt accepted?', approval.approve_action('test_1', receipt=receipt)['approved'])
 "
-# -> False (agent cannot approve its own action)
+# -> False (no external receipt verifier is configured)
 
 # Confirm audit chain verification
 PYTHONPATH="." python -c "

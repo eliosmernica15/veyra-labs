@@ -15,6 +15,10 @@ PROTECTED_FILES = [
     "agent/core/permission.py",
     "agent/core/workspace_sandbox.py",
     "agent/core/file_permissions.py",
+    "agent/core/real_file_tools.py",
+    "agent/core/loop.py",
+    "agent/core/context_manager.py",
+    "agent/core/agent_state.py",
     "agent/core/terminal_security.py",
     "agent/core/approval_system.py",
     "agent/core/secret_redaction.py",
@@ -36,19 +40,29 @@ PROTECTED_CONFIG_KEYS = [
 class SafeguardProtection:
     """Protects agent framework security controls from agent modification."""
 
-    def __init__(self, protected_paths: Optional[List[str]] = None):
+    def __init__(
+        self,
+        protected_paths: Optional[List[str]] = None,
+        workspace_root: str = ".",
+    ):
         self.protected_paths = protected_paths or PROTECTED_FILES
-        # Ensure paths are absolute for comparison
+        self.workspace_root = pathlib.Path(workspace_root).resolve()
         self._resolved_protected = set()
         for p in self.protected_paths:
             try:
-                self._resolved_protected.add(str(pathlib.Path(p).resolve()))
+                candidate = pathlib.Path(p)
+                if not candidate.is_absolute():
+                    candidate = self.workspace_root / candidate
+                self._resolved_protected.add(os.path.normcase(str(candidate.resolve())))
             except Exception:
                 pass
 
     def is_path_protected(self, file_path: str) -> bool:
         try:
-            resolved = str(pathlib.Path(file_path).resolve())
+            candidate = pathlib.Path(file_path)
+            if not candidate.is_absolute():
+                candidate = self.workspace_root / candidate
+            resolved = os.path.normcase(str(candidate.resolve()))
             return resolved in self._resolved_protected
         except Exception:
             # If resolution fails, treat as protected for safety

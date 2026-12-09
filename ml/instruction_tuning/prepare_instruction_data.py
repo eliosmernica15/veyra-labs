@@ -5,13 +5,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import pickle
 import random
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import torch
+from ml.data.serialization import save_dataset
 from tokenizers import Tokenizer
 
 IGNORE_INDEX = -1
@@ -114,11 +114,11 @@ def _encode_sample(
 
 def prepare(
     input_path: Path = Path("datasets/raw/instruction.jsonl"),
-    output_path: Path = Path("datasets/processed/instruction_train.pkl"),
+    output_path: Path = Path("datasets/processed/instruction_train.pt"),
     *,
     tokenizer_path: Path = Path("datasets/processed/tokenizer_veyra004.json"),
-    val_output_path: Path = Path("datasets/processed/instruction_val.pkl"),
-    test_output_path: Path = Path("datasets/processed/instruction_test.pkl"),
+    val_output_path: Path = Path("datasets/processed/instruction_val.pt"),
+    test_output_path: Path = Path("datasets/processed/instruction_test.pt"),
     context_length: int = 512,
     seed: int = 42,
     val_fraction: float = 0.1,
@@ -211,9 +211,7 @@ def prepare(
             }),
         }
         destination = destinations[split_name]
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with destination.open("xb") as output_file:
-            pickle.dump(dataset, output_file)
+        save_dataset(dataset, destination, exclusive=True)
     return output_path, val_output_path, test_output_path
 
 
@@ -221,9 +219,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("datasets/raw/instruction.jsonl"))
     parser.add_argument("--tokenizer", type=Path, default=Path("datasets/processed/tokenizer_veyra004.json"))
-    parser.add_argument("--train-output", type=Path, default=Path("datasets/processed/instruction_train.pkl"))
-    parser.add_argument("--val-output", type=Path, default=Path("datasets/processed/instruction_val.pkl"))
-    parser.add_argument("--test-output", type=Path, default=Path("datasets/processed/instruction_test.pkl"))
+    parser.add_argument("--train-output", type=Path, default=Path("datasets/processed/instruction_train.pt"))
+    parser.add_argument("--val-output", type=Path, default=Path("datasets/processed/instruction_val.pt"))
+    parser.add_argument("--test-output", type=Path, default=Path("datasets/processed/instruction_test.pt"))
     parser.add_argument("--context-length", type=int, default=512)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()

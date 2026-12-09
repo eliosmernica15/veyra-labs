@@ -60,7 +60,7 @@ jobs:
 
       - name: Run Stage B/C regression tests
         run: |
-          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py -q
+          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py tests/unit/test_data.py -q
 
       - name: Verify baseline validation and fixed prompts
         if: github.event_name == 'workflow_dispatch'

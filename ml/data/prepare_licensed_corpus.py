@@ -7,7 +7,6 @@ import collections
 import hashlib
 import json
 import os
-import pickle
 import random
 import re
 import math
@@ -21,6 +20,7 @@ import torch
 from tokenizers import Tokenizer
 
 from ml.path_utils import portable_path_string
+from ml.data.serialization import save_dataset
 
 SUPPORTED_LICENSES = {
     "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0", "PSF-2.0", "Public-Domain",
@@ -383,7 +383,7 @@ def prepare_corpus(
         raise ValueError("Validation and test fractions must be positive and sum to less than one")
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite existing corpus output directory: {output_dir}")
-    output_paths = {split: output_dir / f"{split}.pkl" for split in SPLITS}
+    output_paths = {split: output_dir / f"{split}.pt" for split in SPLITS}
     existing = [str(path) for path in output_paths.values() if path.exists()]
     if existing:
         raise FileExistsError(f"Refusing to overwrite existing dataset file(s): {', '.join(existing)}")
@@ -517,9 +517,8 @@ def prepare_corpus(
     try:
         split_hashes = {}
         for split, payload in split_payloads.items():
-            split_path = staging_dir / f"{split}.pkl"
-            with split_path.open("xb") as output_file:
-                pickle.dump(payload, output_file)
+            split_path = staging_dir / f"{split}.pt"
+            save_dataset(payload, split_path, exclusive=True)
             split_hashes[split] = _sha256(split_path.read_bytes())
         provenance = {
             "dataset_version": dataset_version,
