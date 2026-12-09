@@ -7,6 +7,9 @@
 .env.production
 .env.*.local
 
+# Local verification/browser tool caches
+.cache/
+
 # Python caches and compiled artifacts
 __pycache__/
 *.py[cod]

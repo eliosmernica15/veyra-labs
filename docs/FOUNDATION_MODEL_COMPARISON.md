@@ -21,10 +21,12 @@ Feasibility: computed live by `ml/hardware/inspector.feasibility_for_model` (`GE
 |---|---|---|---|---|---|
 | openai/gpt-oss-20b | 21B (3.6B active) | 131k | text | Apache-2.0 (verify) | do-not-download-here (needs ≥10–16 GB) |
 | openai/gpt-oss-120b | 120B | 131k | text | Apache-2.0 (verify) | infeasible here |
-| deepseek-ai/DeepSeek-V4.1-Flash | ~284B (verify) | ~1M | text | verify on card | teacher/distributed only |
-| google/gemma-4-26B-A4B | 26B (4B active) | 262k | text/image | Gemma Terms (restrictive) | legal review + infeasible here |
-| Qwen/Qwen3-4B class | 4B | 262k | text | Apache-2.0 (verify) | **recommended user-machine target** (INT4 ≈2.5 GB) |
-| Qwen/Qwen3-1.7B | 1.7B | 32k | text | Apache-2.0 (verify) | smallest realistic $0-CPU download |
+| Qwen/Qwen4-35B-A3B | ≈57B stored (3B active) | ≈1M | text/image | Apache-2.0 (publisher card; review artifact) | infeasible here; custom tokenizer incompatible with no-remote-code path until proven otherwise |
+| deepseek-ai/DeepSeek-V4.1-Flash-1017 | 763B displayed | ≈1M | text/image | MIT (publisher card; rights review pending) | separate variant, infeasible here |
+| deepseek-ai/DeepSeek-V4.1-Flash | ≈748B from 552B backbone + 196B Engram (other parameters possible; active 8B/16B per card) | ~1M | text/image | MIT (publisher card; rights review pending) | teacher/distributed only |
+| google/gemma-4-26B-A4B | 25.2B (3.8B active) | 262k | text/image | Apache-2.0 for Gemma 4 (publisher card; exact artifact rights review pending) | legal review + infeasible here |
+| Qwen/Qwen3-4B class | 4B | verify | text | Apache-2.0 (verify) | research candidate; quantized artifact, overhead and user-machine feasibility need review |
+| Qwen/Qwen3-1.7B | 1.7B | 32k | text | Apache-2.0 (verify) | smaller CPU research candidate; no download approval |
 | microsoft/phi-4-mini class | 3.8B | 128k | text | MIT (verify) | quantized candidate |
 | Qwen/Qwen3-Coder-Next | 80B (3B active) | 262k | text | verify | coding teacher; not locally runnable |
 | microsoft/TRELLIS.2-4B | 4B | — | image→3D | verify | GPU-required |
@@ -32,10 +34,19 @@ Feasibility: computed live by `ml/hardware/inspector.feasibility_for_model` (`GE
 | black-forest-labs/FLUX.1-schnell | 12B | — | text→image | verify variant terms | GPU-required |
 
 ## Integration status
-`HuggingFaceBackend` (`ml/foundation/hf_loader.py`) loads local safetensors checkpoints with their
-own tokenizer/chat template (incl. GPT-OSS Harmony when that backend is used), lazy-loads one
-foundation at a time through the router, and raises `FoundationUnavailable` with the exact reason
-when weights/deps are absent — in this sandbox: **transformers is not installed and Hugging Face
+`HuggingFaceBackend` (`ml/foundation/hf_loader.py`) is a local-only safetensors integration path
+that requires a tokenizer chat template (or explicit raw-prompt opt-in) and disables remote custom
+code. It has only been exercised with test doubles, not real third-party weights. In particular,
+GPT-OSS Harmony, Qwen4 custom tokenizer and non-causal multimodal model compatibility have not
+been validated. The router gates approved candidates and can unload prior backends; it raises
+`FoundationUnavailable` when weights/dependencies are absent — in this sandbox: **transformers is not installed and Hugging Face
 is unreachable**, so no third-party generation is claimed anywhere in this session's results.
 Inherited capability, when a foundation is later loaded, is labelled `third-party foundation (…)`
 in every API/Studio response — never as independently learned Veyra knowledge.
+
+
+### ASCEND-6 source refresh
+For Qwen4, the distinct DeepSeek Flash/Flash-1017 cards, Gemma 4, ASR, 3D, image and video
+references accessed on 2026-12-09, see `ASCEND6_RESEARCH_MANIFEST.json` and
+`ASCEND6_FINAL_REPORT.md`. Publisher claims are not Veyra benchmark results. Model revisions
+remain unpinned; no candidate is approved for download or deployment by these notes.

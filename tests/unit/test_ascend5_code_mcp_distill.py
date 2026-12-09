@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """ASCEND-5: sandboxed code execution, MCP tools, distillation gates."""
+import pytest
+
 from agent.mcp.server import VeyraMCPServer
 from ml.distillation.distillation import DistillationDataset, TeacherRecord
 from ml.tools.code_engine import CodeEngine, run_python_sandboxed
@@ -8,6 +10,8 @@ from ml.tools.code_engine import CodeEngine, run_python_sandboxed
 def test_sandbox_executes_and_isolates_env():
     result = run_python_sandboxed("def add(a, b):\n    return a + b\n",
                                   test_code="assert add(2, 3) == 5")
+    if result["status"] == "unavailable":
+        pytest.skip("kernel namespace isolation is unavailable; execution correctly failed closed")
     assert result["status"] == "completed" and result["test_pass"] is True
     leak = run_python_sandboxed("import os\nprint(os.environ.get('VEYRA_API_KEY'))")
     assert "None" in leak["stdout"]  # scrubbed env: host secrets never reach child
@@ -15,6 +19,8 @@ def test_sandbox_executes_and_isolates_env():
 
 def test_sandbox_timeout_and_syntax_error():
     slow = run_python_sandboxed("import time\ntime.sleep(5)", timeout_seconds=1)
+    if slow["status"] == "unavailable":
+        pytest.skip("kernel namespace isolation is unavailable; execution correctly failed closed")
     assert slow["status"] == "timeout" and slow["timeout"] is True
     bad = run_python_sandboxed("def broken(:\n pass")
     assert bad["syntax_ok"] is False
@@ -26,6 +32,8 @@ def test_reproduction_first_debugger():
         buggy_code="def add(a, b):\n    return a - b\n",
         fixed_code="def add(a, b):\n    return a + b\n",
         test_code="assert add(2, 3) == 5\nassert add(10, -4) == 6\n")
+    if result["before"]["status"] == "unavailable":
+        pytest.skip("kernel namespace isolation is unavailable; execution correctly failed closed")
     assert result["bug_reproduced_before_patch"] is True
     assert result["tests_pass_after_patch"] is True
     assert result["verified"] is True

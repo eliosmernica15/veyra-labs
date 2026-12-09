@@ -10,9 +10,14 @@ on:
       - ml/**
       - agent/**
       - services/**
+      - integrations/**
       - apps/studio/**
+      - requirements.txt
       - scripts/hosted_cpu_verify.py
+      - scripts/ascend6_verify.py
       - tests/unit/**
+      - tests/integration/test_ascend6_api.py
+      - tests/integration/test_claude_gateway.py
       - datasets/source_research_manifest.json
 
 permissions:
@@ -39,9 +44,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers numpy fastapi httpx sympy pillow safetensors streamlit requests uvicorn
+          python -m pip install pytest "tokenizers>=0.22,<1" numpy fastapi httpx sympy pillow safetensors streamlit requests uvicorn python-dotenv "anthropic>=0.40,<1"
 
-      - name: Download the pinned private artifacts
+      - name: Run ASCEND-6 fail-closed regressions
+        run: |
+          python -m pytest tests/unit/test_ascend6_sandbox.py tests/unit/test_ascend6_science_geometry.py tests/unit/test_ascend6_foundation_router.py tests/unit/test_ascend6_orchestration_security.py tests/unit/test_ascend6_studio_cache.py tests/unit/test_ascend6_verification_script.py tests/unit/test_ascend6_checkpoint_safety.py tests/integration/test_ascend6_api.py tests/integration/test_claude_gateway.py -q
+
+      # Large release artifacts are downloaded only on an explicit manual run.
+      - name: Download pinned release artifacts (manual only)
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

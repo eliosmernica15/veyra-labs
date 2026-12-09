@@ -118,27 +118,9 @@ def inspect_model(args):
         print(f"ERROR: Checkpoint not found: {checkpoint_path}")
         return
     try:
-        import torch
         from ml.training.checkpoint import load_checkpoint
-        from ml.models.transformer import Config
-        import sys
-        sys.path.insert(0, ".")
-        # Load with known vocab from dataset or file metadata if available
-        # For simplicity, load using the file's own vocab size
-        state = torch.load(str(checkpoint_path), weights_only=False, map_location="cpu")
-        vocab_size = state.get("vocab_size", state.get("config", {}).get("vocab_size", 4096))
-        config = Config(vocab_size=vocab_size)
-        # Apply saved config if present
-        if "config" in state:
-            for k, v in state["config"].items():
-                if hasattr(config, k):
-                    setattr(config, k, v)
-        config.vocab_size = vocab_size
-        import torch.nn as nn
-        from ml.models.transformer import VeyraPrime
-        model = VeyraPrime(config)
-        model.load_state_dict(state["model_state_dict"])
-        print(f"Architecture: decoder-only Transformer")
+        model, state, config = load_checkpoint(checkpoint_path)
+        print(f"Architecture: {getattr(config, 'arch_version', 'veyra-legacy-v1')}")
         print(f"Parameters (est.): {model.param_estimate_:,}")
         print(f"Vocab size: {config.vocab_size}")
         print(f"Context length: {config.context_length}")
@@ -209,26 +191,13 @@ def train_cmd(args):
             print(f"Final loss: {losses[-1]:.4f}")
             print(f"Loss improvement: {losses[0] - losses[-1]:.4f}")
             print(f"Steps completed: {len(losses)}")
-        # Show estimated model size
-        import torch
+        # Use the returned model; do not deserialize the newly written file again.
         try:
-            state = torch.load(str(result_path), weights_only=False, map_location="cpu")
-            vocab_size = state.get("vocab_size", 4096)
-            from ml.models.transformer import Config
-            config = Config(vocab_size=vocab_size)
-            if "config" in state:
-                for k, v in state["config"].items():
-                    if hasattr(config, k):
-                        setattr(config, k, v)
-            config.vocab_size = vocab_size
-            from ml.models.transformer import VeyraPrime
-            m = VeyraPrime(config)
-            m.load_state_dict(state["model_state_dict"])
-            print(f"Model vocab size: {vocab_size}")
-            print(f"Estimated parameters: {m.param_estimate_:,}")
-            print(f"Actual parameters: {sum(p.numel() for p in m.parameters()):,}")
+            print(f"Model vocab size: {model.config.vocab_size}")
+            print(f"Estimated parameters: {model.param_estimate_:,}")
+            print(f"Actual parameters: {sum(p.numel() for p in model.parameters()):,}")
         except Exception as exc:
-            print(f"Could not inspect checkpoint size: {exc}")
+            print(f"Could not inspect model size: {exc}")
     except Exception as exc:
         print(f"Training error: {exc}")
         import traceback

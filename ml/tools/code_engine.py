@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""VEYRA coding intelligence — controlled execution (ASCEND-5 §5.4/§8).
+"""Coding analysis and fail-closed isolated Python execution.
 
-Generated code is NEVER executed in the host process. It runs in a
-throwaway subprocess: scrubbed environment, temp working directory,
-wall-clock timeout, output caps, no network inheritance beyond the
-standard library defaults of the child. This extends the existing
-``TerminalCommandEnforcer`` policy (approval receipts for python/git)
-with a dedicated code-execution path for evaluation and debugging.
-
-Also implements the reproduction-first debugger, including the
-stale-bytecode fix reconciled from PR #7: CPython validates cached
-``.pyc`` files at 1-second mtime granularity, so a same-second
-before/after patch verification would reload pre-patch bytecode and
-score a correct fix as failing. The debugger therefore clears
-``__pycache__``, sets ``PYTHONDONTWRITEBYTECODE=1`` and passes
-``-p no:cacheprovider``.
+Untrusted code is never executed in the host process. Linux user, mount,
+PID and network namespaces, bounded scratch storage, resource limits and
+capability dropping are enforced by ml.tools.sandbox. If isolation cannot
+be established the operation returns unavailable; it never falls back to
+an ordinary subprocess. This is not a multi-tenant VM security boundary.
 """
 from __future__ import annotations
 
@@ -26,6 +17,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -55,56 +47,32 @@ def analyze_python(code: str) -> Dict[str, Any]:
             "lines": code.count("\n") + 1}
 
 
-def _scrubbed_env() -> Dict[str, str]:
-    keep = ("PATH", "HOME", "LANG", "LC_ALL", "SYSTEMROOT", "TEMP", "TMP")
-    env = {k: v for k, v in os.environ.items() if k in keep}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["TOKENIZERS_PARALLELISM"] = "false"
-    return env
-
-
 def run_python_sandboxed(code: str, *, test_code: Optional[str] = None,
                          timeout_seconds: float = 10.0, max_output_chars: int = 20000,
                          stdin_text: str = "") -> Dict[str, Any]:
-    """Run code (+ optional appended test harness) in an isolated subprocess."""
+    """Execute only inside the fail-closed kernel namespace sandbox."""
+    from ml.tools.sandbox import run_isolated_python
     analysis = analyze_python(code)
-    result: Dict[str, Any] = {
-        "syntax_ok": analysis["syntax_ok"], "analysis": analysis,
-        "status": "syntax_error" if not analysis["syntax_ok"] else "not_run",
-        "exit_code": None, "stdout": "", "stderr": analysis["error"] or "",
-        "duration_seconds": 0.0, "timeout": False, "test_pass": None,
-        "execution": "isolated subprocess, scrubbed env, temp cwd, wall-clock timeout",
-        "provenance": "tool-assisted (controlled code execution)",
-    }
     if not analysis["syntax_ok"]:
-        return result
-    script = code if test_code is None else code + "\n" + test_code
-    start = time.time()
-    with tempfile.TemporaryDirectory(prefix="veyra-code-") as td:
-        script_path = Path(td) / "main.py"
-        script_path.write_text(script, encoding="utf-8")
-        try:
-            proc = subprocess.run(
-                [sys.executable, str(script_path)],
-                cwd=td, env=_scrubbed_env(), input=stdin_text,
-                capture_output=True, text=True, timeout=timeout_seconds,
-            )
-            result["duration_seconds"] = time.time() - start
-            result["exit_code"] = proc.returncode
-            result["stdout"] = proc.stdout[:max_output_chars]
-            result["stderr"] = proc.stderr[:max_output_chars]
-            result["status"] = "completed" if proc.returncode == 0 else "runtime_error"
-            if test_code is not None:
-                result["test_pass"] = proc.returncode == 0
-        except subprocess.TimeoutExpired as exc:
-            result["duration_seconds"] = time.time() - start
-            result["status"] = "timeout"
-            result["timeout"] = True
-            result["stdout"] = (exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))[:max_output_chars]
-            result["stderr"] = f"execution timed out after {timeout_seconds}s"
-            if test_code is not None:
-                result["test_pass"] = False
+        return {"syntax_ok": False, "analysis": analysis, "status": "syntax_error",
+                "exit_code": None, "stdout": "", "stderr": analysis["error"],
+                "duration_seconds": 0.0, "timeout": False, "test_pass": None,
+                "execution": "not run (syntax error)", "provenance": "tool-assisted (static analysis)"}
+    has_tests = isinstance(test_code, str) and bool(test_code.strip())
+    # Completion marker avoids treating sys.exit(0) before the tests as a pass.
+    # It is not a tamper-resistant proof against adversarial submitted code.
+    marker = "VEYRA_TESTS_FINISHED_" + uuid.uuid4().hex if has_tests else None
+    script = code if not has_tests else code + "\n" + test_code + (
+        f"\nimport sys as _veyra_test_sys\n_veyra_test_sys.stdout.write({chr(10) + marker + chr(10)!r})\n")
+    result = run_isolated_python(script, timeout_seconds=timeout_seconds,
+                                 max_output_chars=max_output_chars, stdin_text=stdin_text)
+    result["syntax_ok"] = True
+    result["analysis"] = analysis
+    observed = bool(marker and marker in result["stdout"])
+    if marker:
+        result["stdout"] = result["stdout"].replace("\n" + marker + "\n", "\n")
+    result["test_pass"] = (result["status"] == "completed" and observed and not result.get("output_truncated")) if has_tests else None
+    result["test_completion_observed"] = observed if has_tests else None
     return result
 
 
@@ -125,8 +93,8 @@ class CodeEngine:
         """
         before = run_python_sandboxed(buggy_code, test_code=test_code, timeout_seconds=timeout_seconds)
         after = run_python_sandboxed(fixed_code, test_code=test_code, timeout_seconds=timeout_seconds)
-        reproduced = before["status"] != "completed" or before.get("test_pass") is False
-        fixed = after["status"] == "completed" and after.get("test_pass") is not False
+        reproduced = before["status"] == "runtime_error" and before.get("test_pass") is False
+        fixed = after["status"] == "completed" and after.get("test_pass") is True
         return {"status": "success" if (reproduced and fixed) else "unverified",
                 "bug_reproduced_before_patch": reproduced,
                 "tests_pass_after_patch": fixed,

@@ -180,7 +180,7 @@ def evaluate_code_solutions(solutions: Dict[str, str]) -> Dict[str, Any]:
             rows.append({"id": task["id"], "status": "missing", "passed": False})
             continue
         result = engine.evaluate_code(code, test_code=task["tests"])
-        passed = result["status"] == "completed" and result.get("test_pass") is not False
+        passed = result["status"] == "completed" and result.get("test_pass") is True
         rows.append({"id": task["id"], "status": result["status"], "passed": bool(passed),
                      "stderr": result["stderr"][:300]})
     passed_n = sum(r["passed"] for r in rows)

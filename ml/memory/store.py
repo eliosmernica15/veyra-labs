@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -39,6 +40,13 @@ class MemoryRecord:
     created_at: float
     updated_at: float
     deleted: bool = False
+
+
+def _expired(record: MemoryRecord) -> bool:
+    expiry = record.metadata.get("expires_at")
+    # Malformed legacy metadata is not promoted to active memory.
+    return expiry is not None and (isinstance(expiry, bool) or not isinstance(expiry, (int, float)) or
+                                   not math.isfinite(expiry) or expiry <= time.time())
 
 
 class MemoryStore:
@@ -80,20 +88,27 @@ class MemoryStore:
             raise ValueError(f"scope must be one of {MEMORY_SCOPES}, got {scope!r}")
         if _SECRET_RE.search(content) or _SECRET_RE.search(key):
             raise ValueError("refusing to store apparent secrets in memory")
+        if not owner_id or not key or len(owner_id) > 200 or len(key) > 200:
+            raise ValueError("owner_id and key must be nonempty and at most 200 characters")
+        metadata = dict(metadata or {})
+        expires = metadata.get("expires_at")
         now = time.time()
+        if expires is not None and (isinstance(expires, bool) or not isinstance(expires, (int, float)) or
+                                    not math.isfinite(expires) or expires <= now):
+            raise ValueError("expires_at must be a finite future Unix timestamp")
         record_id = uuid.uuid5(uuid.NAMESPACE_URL, f"veyra:{scope}:{owner_id}:{key}").hex[:32]
-        meta_json = json.dumps(metadata or {}, sort_keys=True, default=str)
+        meta_json = json.dumps(metadata, sort_keys=True, default=str)
         with self._lock:
             # Upsert within (scope, owner, key): re-remembering updates provenance history via audit.
             existing = self._conn.execute(
-                "SELECT id FROM memory WHERE scope=? AND owner_id=? AND key=? AND deleted=0",
+                "SELECT id, deleted FROM memory WHERE scope=? AND owner_id=? AND key=?",
                 (scope, owner_id, key)).fetchone()
             if existing:
                 record_id = existing["id"]
                 self._conn.execute(
-                    "UPDATE memory SET content=?, metadata=?, source=?, updated_at=? WHERE id=?",
+                    "UPDATE memory SET content=?, metadata=?, source=?, updated_at=?, deleted=0 WHERE id=?",
                     (content, meta_json, source, now, record_id))
-                self._audit("update", record_id, scope, owner_id, source)
+                self._audit("restore" if existing["deleted"] else "update", record_id, scope, owner_id, source)
             else:
                 self._conn.execute(
                     "INSERT INTO memory (id,scope,owner_id,key,content,metadata,source,created_at,updated_at,deleted)"
@@ -108,26 +123,29 @@ class MemoryStore:
             row = self._conn.execute(
                 "SELECT * FROM memory WHERE scope=? AND owner_id=? AND key=? AND deleted=0",
                 (scope, owner_id, key)).fetchone()
-        return self._row_to_record(row) if row else None
+        record = self._row_to_record(row) if row else None
+        return record if record and not _expired(record) else None
 
     def get_by_id(self, record_id: str) -> Optional[MemoryRecord]:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM memory WHERE id=?", (record_id,)).fetchone()
-        return self._row_to_record(row) if row else None
+            row = self._conn.execute("SELECT * FROM memory WHERE id=? AND deleted=0", (record_id,)).fetchone()
+        record = self._row_to_record(row) if row else None
+        return record if record and not _expired(record) else None
 
     def list_records(self, scope: Optional[str] = None, owner_id: Optional[str] = None,
                      include_deleted: bool = False) -> List[MemoryRecord]:
         clauses, params = [], []
         if not include_deleted:
             clauses.append("deleted=0")
-        if scope:
+        if scope is not None:
             clauses.append("scope=?"); params.append(scope)
-        if owner_id:
+        if owner_id is not None:
             clauses.append("owner_id=?"); params.append(owner_id)
         sql = "SELECT * FROM memory" + (" WHERE " + " AND ".join(clauses) if clauses else "") + " ORDER BY updated_at DESC"
         with self._lock:
             rows = self._conn.execute(sql, params).fetchall()
-        return [self._row_to_record(r) for r in rows]
+        records = [self._row_to_record(r) for r in rows]
+        return records if include_deleted else [r for r in records if not _expired(r)]
 
     def delete(self, scope: str, owner_id: str, key: str, *, actor: str = "user") -> bool:
         with self._lock:

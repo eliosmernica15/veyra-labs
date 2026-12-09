@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """ASCEND-5 §7/§8: benchmark honesty — channels separate, tool channel exact,
 consistency measured over repeated generations."""
+import pytest
+
 from ml.evaluation.benchmarks import (
     CODING_TASKS, consistency_suite, evaluate_code_solutions, evaluate_math_tool_assisted,
     generate_math_cases,
@@ -49,6 +51,10 @@ def test_coding_eval_executes_real_tests():
         "max_of_list": "def max_of_list(xs):\n    return max(xs)\n",
         "factorial": "def factorial(n):\n    import math\n    return math.factorial(n)\n",
     }
+    from ml.tools.code_engine import run_python_sandboxed
+    probe = run_python_sandboxed("print('ok')")
+    if probe["status"] == "unavailable":
+        pytest.skip("kernel namespace isolation is unavailable; execution correctly failed closed")
     result = evaluate_code_solutions(good)
     assert result["pass_rate"] == 1.0
     empty = evaluate_code_solutions({})

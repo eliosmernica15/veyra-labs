@@ -38,10 +38,14 @@ def test_studio_does_not_programmatically_authorize_on_load():
     assert approve_lines and all("studio-user" not in ln or "approver" in ln or "granted" in ln for ln in approve_lines)
 
 
-def test_code_execution_never_uses_host_exec():
-    src = Path("ml/tools/code_engine.py").read_text()
-    assert "exec(" not in src.replace("execution", "")
-    assert "subprocess.run" in src and "scrubbed" in src.lower()
+def test_code_execution_fails_closed_without_isolation(tmp_path, monkeypatch):
+    from ml.tools import sandbox
+    from ml.tools.code_engine import run_python_sandboxed
+    marker = tmp_path / "must_not_exist"
+    monkeypatch.setattr(sandbox, "_support_problem", lambda: "test: namespaces unavailable")
+    result = run_python_sandboxed(f"open({str(marker)!r}, 'w').write('executed')")
+    assert result["status"] == "unavailable"
+    assert result["exit_code"] is None and not marker.exists()
 
 
 def test_safeguard_protects_security_config():

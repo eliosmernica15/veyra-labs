@@ -1,6 +1,8 @@
 {
   "manifest_version": 1,
   "generated_for": "ASCEND-5 (both uploaded plans)",
+  "superseded_by": "docs/ASCEND6_RESEARCH_MANIFEST.json",
+  "historical_note": "ASCEND-5 candidate list retained; use the ASCEND-6 manifest for refreshed source-linked model details. Neither manifest constitutes rights approval.",
   "cost_constraint": "$0 — no paid APIs, subscriptions, or rented compute used",
   "network_note": "This sandbox can reach github.com, pypi.org and registry.npmjs.org only. Hugging Face was not reachable from here, so no foundation weights were downloaded; candidates are registered with feasibility computed against detected hardware.",
   "foundation_models": [

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seed the model registry from (a) on-disk native checkpoints with real
 SHA-256 hashes and (b) the researched foundation/specialist catalog.
-Idempotent: re-running updates hashes without invalid transitions."""
+Idempotent and non-destructive: existing records are never overwritten."""
 from __future__ import annotations
 
 import sys
@@ -21,6 +21,10 @@ def seed_native(registry: ModelRegistry) -> list[str]:
         model_id = tok_map.get(path.name, (f"veyra-legacy-{path.stem}", "legacy smoke-series checkpoint", "datasets/processed/tokenizer.json"))[0]
         note = tok_map.get(path.name, (None, "legacy intermediate/smoke checkpoint (vocab 155 series)", None))[1]
         existing = registry.get(model_id)
+        if existing:
+            # Existing lifecycle, evaluation, provenance and user metadata are authoritative.
+            seeded.append(model_id)
+            continue
         rec = ModelRecord(
             model_id=model_id, name=f"Veyra native ({path.name})", publisher="Veyra Labs",
             url="https://github.com/eliosmernica15/veyra-labs",
@@ -47,10 +51,8 @@ def main() -> None:
     registry = ModelRegistry()
     native = seed_native(registry)
     for rec in candidate_records():
-        existing = registry.get(rec.model_id)
-        if existing:
-            rec.status = existing.status
-        registry.register(rec)
+        if registry.get(rec.model_id) is None:
+            registry.register(rec)
     print("native seeded:", native)
     print("registry summary:", registry.summary())
 

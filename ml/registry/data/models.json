@@ -84,6 +84,48 @@
       "weight_format": ""
     },
     {
+      "active_parameters": null,
+      "architecture": "audio encoder + LM decoder ASR (0.6B tier, 0.8B stored)",
+      "architecture_version": "",
+      "capabilities": [
+        "speech_to_text",
+        "language_identification",
+        "streaming_asr"
+      ],
+      "context_length": 0,
+      "created_at": 1796781212.3852494,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "fine-tunable per card",
+      "hardware_requirements": "~1.6 GB fp16 weights \u2014 the most CPU-feasible new specialist; still needs download on user machine",
+      "inference_runtime": "transformers (native support noted on card) / GGUF builds exist",
+      "known_limitations": [
+        "52 languages/dialects claimed by publisher; English WER not reproduced here"
+      ],
+      "license": "Apache-2.0 (published)",
+      "license_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf",
+      "local_path": "",
+      "modalities": [
+        "audio",
+        "text"
+      ],
+      "model_id": "Qwen/Qwen3-ASR-0.6B-hf",
+      "name": "Qwen3-ASR-0.6B-hf (researched 2026)",
+      "origin": "third-party",
+      "parameter_count": 800000000,
+      "publisher": "Qwen/Alibaba",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796781212.4067323,
+      "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf",
+      "weight_format": ""
+    },
+    {
       "active_parameters": 3000000000,
       "architecture": "MoE coding specialist",
       "architecture_version": "",
@@ -123,6 +165,96 @@
       "tokenizer_sha256": "",
       "updated_at": 1796779376.2366524,
       "url": "https://huggingface.co/Qwen/Qwen3-Coder-Next",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 3000000000,
+      "architecture": "MoE hybrid: Gated DeltaNet + Qwen Sparse Attention, ViT encoder, 20B n-gram embedding + 2B MTP (35B main + extras \u224857B stored)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "coding",
+        "agentic",
+        "multimodal",
+        "long_context"
+      ],
+      "context_length": 1048576,
+      "created_at": 1796781212.3852217,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA via PEFT where supported (verify runtime)",
+      "hardware_requirements": "FULL checkpoint storage counts: BF16 \u2248114 GB, Q4_K_M \u224837 GB \u2014 infeasible locally; Tier C / big-RAM laptop candidate",
+      "inference_runtime": "model-specific Transformers/vLLM/SGLang/llama.cpp; exact build and tokenizer compatibility must be verified",
+      "known_limitations": [
+        "active-param count (3B) must never be used as storage estimate",
+        "thinking-mode sampling settings are model-specific (temp 1.0/top_p 0.95)",
+        "no independent evaluation reproduced here",
+        "reference tokenizer requires custom code; the no-remote-code HF backend may be incompatible"
+      ],
+      "license": "Apache-2.0 (published on model card Dec 2026)",
+      "license_url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "model_id": "Qwen/Qwen4-35B-A3B",
+      "name": "Qwen4 35B-A3B (researched Dec 2026)",
+      "origin": "third-party",
+      "parameter_count": 57000000000,
+      "publisher": "Qwen/Alibaba",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796781212.3941739,
+      "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "text/image-to-video diffusion (720p)",
+      "architecture_version": "",
+      "capabilities": [
+        "text_to_video",
+        "image_to_video"
+      ],
+      "context_length": 0,
+      "created_at": 1796781212.3852518,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA ecosystems exist (verify)",
+      "hardware_requirements": "\u226524 GB VRAM with offloading (80 GB recommended); A14B variants \u226580 GB",
+      "inference_runtime": "diffusers/official code (GPU)",
+      "known_limitations": [
+        "GPU-only; HunyuanVideo licenses exclude some territories \u2014 Wan is Apache-2.0"
+      ],
+      "license": "Apache-2.0 (repository)",
+      "license_url": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "model_id": "Wan-AI/Wan2.2-TI2V-5B",
+      "name": "Wan2.2 TI2V-5B (researched 2026)",
+      "origin": "third-party",
+      "parameter_count": 5000000000,
+      "publisher": "Alibaba Wan team",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796781811.6656377,
+      "url": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
       "weight_format": ""
     },
     {
@@ -167,7 +299,48 @@
     },
     {
       "active_parameters": null,
-      "architecture": "MoE (verify exact config on card)",
+      "architecture": "rectified flow transformer, text-to-image + multi-reference editing",
+      "architecture_version": "",
+      "capabilities": [
+        "text_to_image",
+        "image_editing"
+      ],
+      "context_length": 0,
+      "created_at": 1796781212.385247,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA (base variant)",
+      "hardware_requirements": "\u224813 GB VRAM (RTX 3090/4070 class)",
+      "inference_runtime": "diffusers / ComfyUI (GPU)",
+      "known_limitations": [
+        "GPU required; variant licenses differ within the family"
+      ],
+      "license": "Apache-2.0 for klein-4B (9B/dev variants are non-commercial \u2014 do not confuse)",
+      "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "model_id": "black-forest-labs/FLUX.2-klein-4B",
+      "name": "FLUX.2 [klein] 4B (researched 2026)",
+      "origin": "third-party",
+      "parameter_count": 4000000000,
+      "publisher": "Black Forest Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796781212.4049406,
+      "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 16000000000,
+      "architecture": "at least approximately 552B backbone plus 196B Engram; 8B active prefill/16B decode (card claims; other stored parameters possible)",
       "architecture_version": "",
       "capabilities": [
         "reasoning",
@@ -186,16 +359,17 @@
         "extremely large; potential teacher/distributed candidate only",
         "verify the exact repository/config exists before any use"
       ],
-      "license": "verify on model card",
+      "license": "MIT (publisher card; rights review still required)",
       "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
       "local_path": "",
       "modalities": [
-        "text"
+        "text",
+        "image"
       ],
       "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
       "name": "DeepSeek V4.1 Flash (as named in plan)",
       "origin": "third-party",
-      "parameter_count": 284000000000,
+      "parameter_count": 748000000000,
       "publisher": "DeepSeek",
       "quantization": "none",
       "revision": "unpinned",
@@ -203,13 +377,58 @@
       "status": "under_review",
       "tokenizer": "",
       "tokenizer_sha256": "",
-      "updated_at": 1796779376.2318196,
+      "updated_at": 1796781212.388347,
       "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
       "weight_format": ""
     },
     {
-      "active_parameters": 4000000000,
-      "architecture": "MoE multimodal (verify variant)",
+      "active_parameters": null,
+      "architecture": "763B total displayed on this variant's Hub page; exact active parameter count requires verification",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "coding",
+        "agentic",
+        "vision"
+      ],
+      "context_length": 1048576,
+      "created_at": 1796781212.3852274,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "teacher only for Veyra",
+      "hardware_requirements": "datacenter class (~510 GB weights; Engram tables SSD-offloadable in some runtimes)",
+      "inference_runtime": "vLLM recipe / llama.cpp b11870+ (per community quant notes; verify upstream)",
+      "known_limitations": [
+        "no Jinja chat template shipped \u2014 encoding.py reference format required",
+        "publisher-reported benchmarks only; not reproduced here",
+        "absolutely not downloadable on $0 local hardware"
+      ],
+      "license": "MIT (published on model card)",
+      "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "name": "DeepSeek V4.1 Flash 1017 (researched Oct 2026)",
+      "origin": "third-party",
+      "parameter_count": 763000000000,
+      "publisher": "DeepSeek",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796781212.395605,
+      "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 3800000000,
+      "architecture": "MoE multimodal, 25.2B total plus vision encoder per card",
       "architecture_version": "",
       "capabilities": [
         "reasoning",
@@ -225,20 +444,20 @@
       "hardware_requirements": ">=32 GB RAM quantized class",
       "inference_runtime": "transformers / llama.cpp",
       "known_limitations": [
-        "Gemma license terms restrict redistribution \u2014 legal review required"
+        "Gemma 4 card lists Apache-2.0; do not generalize license to other Gemma generations",
+        "rights review required"
       ],
-      "license": "Gemma Terms (verify; not Apache-2.0)",
+      "license": "Apache-2.0 for Gemma 4 (publisher card; review exact model terms)",
       "license_url": "https://huggingface.co/google/gemma-4-26B-A4B",
       "local_path": "",
       "modalities": [
         "text",
-        "image",
-        "audio (variant-dependent)"
+        "image"
       ],
       "model_id": "google/gemma-4-26B-A4B",
       "name": "Gemma 4 26B-A4B (as named in plan)",
       "origin": "third-party",
-      "parameter_count": 26000000000,
+      "parameter_count": 25200000000,
       "publisher": "Google",
       "quantization": "none",
       "revision": "unpinned",
@@ -246,7 +465,7 @@
       "status": "under_review",
       "tokenizer": "",
       "tokenizer_sha256": "",
-      "updated_at": 1796779376.2326875,
+      "updated_at": 1796781212.3899863,
       "url": "https://huggingface.co/google/gemma-4-26B-A4B",
       "weight_format": ""
     },
@@ -265,12 +484,12 @@
       "evaluation_results": {},
       "file_size_bytes": 0,
       "fine_tuning_support": "n/a",
-      "hardware_requirements": "substantial GPU memory (see card); not CPU-runnable",
+      "hardware_requirements": "NVIDIA GPU \u226524 GB (verified A100/H100 per upstream repo); not CPU-runnable",
       "inference_runtime": "diffusers/custom pipeline (GPU)",
       "known_limitations": [
         "GPU-required; Veyra ships deterministic procedural 3D meanwhile"
       ],
-      "license": "verify on model card",
+      "license": "MIT for TRELLIS.2 weights/code; DINOv3 image encoder under separate DINOv3 License",
       "license_url": "https://huggingface.co/microsoft/TRELLIS.2-4B",
       "local_path": "",
       "modalities": [
@@ -288,7 +507,7 @@
       "status": "under_review",
       "tokenizer": "",
       "tokenizer_sha256": "",
-      "updated_at": 1796779376.2378247,
+      "updated_at": 1796781212.4002545,
       "url": "https://huggingface.co/microsoft/TRELLIS.2-4B",
       "weight_format": ""
     },
@@ -362,7 +581,7 @@
       "model_id": "openai/gpt-oss-120b",
       "name": "GPT-OSS 120B",
       "origin": "third-party",
-      "parameter_count": 120000000000,
+      "parameter_count": 117000000000,
       "publisher": "OpenAI",
       "quantization": "none",
       "revision": "unpinned",
@@ -370,7 +589,7 @@
       "status": "under_review",
       "tokenizer": "",
       "tokenizer_sha256": "",
-      "updated_at": 1796779376.231063,
+      "updated_at": 1796781212.386817,
       "url": "https://huggingface.co/openai/gpt-oss-120b",
       "weight_format": ""
     },
@@ -390,7 +609,7 @@
       "evaluation_results": {},
       "file_size_bytes": 0,
       "fine_tuning_support": "LoRA/QLoRA via PEFT (verify)",
-      "hardware_requirements": ">=16 GB RAM fp16 / >=10 GB quantized; MXFP4 weights ~12 GB",
+      "hardware_requirements": "~42 GB fp16 weights; publisher reports MXFP4 inference within 16 GB memory",
       "inference_runtime": "transformers / vLLM / llama.cpp (Harmony template required)",
       "known_limitations": [
         "Harmony chat format must be implemented exactly",
@@ -413,7 +632,7 @@
       "status": "under_review",
       "tokenizer": "",
       "tokenizer_sha256": "",
-      "updated_at": 1796779376.2303257,
+      "updated_at": 1796781212.3852568,
       "url": "https://huggingface.co/openai/gpt-oss-20b",
       "weight_format": ""
     },
@@ -748,5 +967,5 @@
     }
   ],
   "schema_version": 1,
-  "updated_at": 1796779409.0828714
+  "updated_at": 1796781811.6658254
 }

@@ -205,7 +205,8 @@ def cube_mesh(size: float = 1.0, name: str = "cube") -> Mesh:
     h = size / 2
     verts = [Vec3(x, y, z) for z in (-h, h) for y in (-h, h) for x in (-h, h)]
     # verts index: (z,y,x) nesting -> 0:--- 1:+-- 2:-+- 3:++- 4:--+ 5:+-+ 6:-++ 7:+++
-    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    # Counter-clockwise from outside: positive signed volume and outward normals.
+    faces = [(2, 3, 1, 0), (5, 7, 6, 4), (1, 5, 4, 0), (6, 7, 3, 2), (4, 6, 2, 0), (3, 7, 5, 1)]
     return Mesh(name=name, vertices=verts, faces=faces)
 
 
@@ -367,26 +368,20 @@ def blender_script(mesh: Mesh, material_color: Tuple[float, float, float] = (0.2
     return textwrap.dedent(f"""\
         # Veyra-generated Blender script (run inside Blender: blender --background --python this.py)
         import bpy
-        bpy.ops.mesh.primitive_cube_add(size=2)  # placeholder removed if object exists
-        bpy.ops.object.select_all(action='DESELECT')
-        mesh = bpy.data.meshes.new("{mesh.name}")
+        mesh = bpy.data.meshes.new({mesh.name!r})
         verts = [{verts}]
         faces = [{faces}]
         mesh.from_pydata(verts, [], faces)
         mesh.update()
-        obj = bpy.data.objects.new("{mesh.name}", mesh)
+        obj = bpy.data.objects.new({mesh.name!r}, mesh)
         bpy.context.collection.objects.link(obj)
         mat = bpy.data.materials.new(name="VeyraMaterial")
         mat.use_nodes = True
         bsdf = mat.node_tree.nodes["Principled BSDF"]
         bsdf.inputs["Base Color"].default_value = ({r}, {g}, {b}, 1.0)
         obj.data.materials.append(mat)
-        # Remove the placeholder cube
-        for o in list(bpy.data.objects):
-            if o.name.startswith("Cube") and o is not obj:
-                bpy.data.objects.remove(o, do_unlink=True)
         print("Veyra mesh created:", obj.name, "vertices:", len(verts), "faces:", len(faces))
-        """).replace("bpy.ops.mesh.primitive_cube_add(size=2)  # placeholder removed if object exists\n", "")
+        """)
 
 
 def cadquery_script(primitive: str = "box", size: float = 10.0) -> str:

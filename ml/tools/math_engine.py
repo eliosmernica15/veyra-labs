@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""VEYRA math intelligence — deterministic, verifiable, no ``eval``.
+"""Veyra's bounded, deterministic math tools; no Python eval of input.
 
-Plan §5.3/§7 (ASCEND-5): exact arithmetic goes through a trusted calculator,
-symbolic work through SymPy when available (with a pure-Python fallback for
-the common cases), and every answer is *verified* independently (exact
-``Fraction`` arithmetic cross-checks float paths). The language model never
-gets to silently invent an arithmetic result: ``solve_natural_language``
-extracts the operation, computes it exactly, and reports provenance as
-``tool-assisted``. Native (model-only) results are never mixed into this
-channel — evaluation reports them separately (ASCEND-5 §8).
+Supported arithmetic expressions receive an independent Fraction cross-check.
+Symbolic calculus runs in an isolated SymPy worker when available; floating
+point, matrix and symbolic answers are explicitly marked unverified unless a
+separate check was actually performed. Native model results remain separate.
 """
 from __future__ import annotations
 
@@ -54,24 +50,35 @@ def _eval_node(node: ast.AST, depth: int = 0) -> Any:
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise MathError("only numeric literals are allowed")
+        if abs(node.value) > _MAX_ABS or not math.isfinite(node.value):
+            raise MathError("number out of range")
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
         left, right = _eval_node(node.left, depth + 1), _eval_node(node.right, depth + 1)
-        if isinstance(node.op, ast.Pow) and abs(right) > 1000:
-            raise MathError("exponent too large")
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > 1000:
+                raise MathError("exponent too large")
+            if abs(left) > 1 and right > 0 and math.log10(abs(left)) * right > 100:
+                raise MathError("power result out of range")
         try:
             value = _BINOPS[type(node.op)](left, right)
-        except ZeroDivisionError as exc:
-            raise MathError("division by zero") from exc
-        if isinstance(value, float) and (math.isnan(value) or math.isinf(value) or abs(value) > _MAX_ABS):
-            raise MathError("result out of range")
+        except (ZeroDivisionError, OverflowError, ValueError) as exc:
+            raise MathError(f"invalid arithmetic: {exc}") from exc
+        if not isinstance(value, (int, float)) or abs(value) > _MAX_ABS or not math.isfinite(value):
+            raise MathError("result out of range or non-real")
         return value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNOPS:
         return _UNOPS[type(node.op)](_eval_node(node.operand, depth + 1))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCS:
         if node.keywords or len(node.args) != 1:
             raise MathError(f"{node.func.id} takes exactly one argument")
-        return _FUNCS[node.func.id](_eval_node(node.args[0], depth + 1))
+        try:
+            value = _FUNCS[node.func.id](_eval_node(node.args[0], depth + 1))
+        except (ValueError, OverflowError, ZeroDivisionError) as exc:
+            raise MathError(f"invalid function argument: {exc}") from exc
+        if not isinstance(value, (int, float)) or abs(value) > _MAX_ABS or not math.isfinite(value):
+            raise MathError("function result out of range")
+        return value
     raise MathError(f"unsupported expression element: {type(node).__name__}")
 
 
@@ -89,6 +96,7 @@ def safe_evaluate(expression: str) -> float:
     if sum(1 for _ in ast.walk(tree)) > _MAX_NODES:
         raise MathError("expression too complex")
     return float(_eval_node(tree))
+
 
 
 def _format_number(value: Any) -> str:
@@ -178,41 +186,61 @@ class MathEngine:
             "status": "success", "operation": "calculate",
             "expression": expr, "result": result,
             "result_exact_fraction": str(exact) if exact is not None else None,
-            "answer": _format_number(result),
+            "answer": _format_number(exact if exact is not None else result),
             "verified": verified, "engine": "veyra-math-ast (deterministic)",
-            "provenance": "tool-assisted (exact arithmetic tool)",
+            "verification": ("rational and floating calculations compared with relative tolerance; the numeric field may be rounded"
+                             if exact is not None else "no independent rational cross-check"),
+            "provenance": "tool-assisted (Fraction cross-check)" if exact is not None else
+                          "tool-assisted (floating-point computation; not independently verified)",
         }
 
-    def _verify_exact(self, expr: str, result: float) -> Tuple[bool, Optional[Fraction]]:
-        """Cross-check + - * / // % expressions with exact Fraction arithmetic."""
-        if re.search(r"[a-zA-Z]|\*\*|floor|ceil|round|sqrt|log|exp|sin|cos|tan", expr):
-            return True, None  # float path; no exact rational form
+    def _verify_exact(self, expr: str, result: float) -> Tuple[Optional[bool], Optional[Fraction]]:
+        """Cross-check bounded + - * / // % expressions with rational arithmetic."""
         try:
             tree = ast.parse(expr, mode="eval")
-            exact = self._eval_exact(tree.body)
-        except Exception:
+            exact = self._eval_exact(tree.body, expr)
+        except (ValueError, OverflowError, ZeroDivisionError):
             return False, None
         if exact is None:
-            return True, None
-        ok = abs(float(exact) - result) <= 1e-9 * max(1.0, abs(result))
+            return None, None
+        expected = float(exact)
+        # A nonzero rational that underflows to zero cannot validate a zero
+        # floating-point result. Do not use an absolute tolerance around zero.
+        ok = not (exact != 0 and expected == 0) and math.isclose(expected, result, rel_tol=1e-12, abs_tol=0.0)
         return ok, exact
 
-    def _eval_exact(self, node: ast.AST) -> Optional[Fraction]:
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            return Fraction(node.value).limit_denominator(10 ** 12) if isinstance(node.value, float) else Fraction(node.value)
+    def _eval_exact(self, node: ast.AST, source: str) -> Optional[Fraction]:
+        def bounded(value: Any) -> Optional[Fraction]:
+            value = Fraction(value)
+            return value if max(value.numerator.bit_length(), value.denominator.bit_length()) <= 4096 else None
+        if isinstance(node, ast.Constant) and not isinstance(node.value, bool) and isinstance(node.value, (int, float)):
+            if isinstance(node.value, int):
+                return bounded(node.value)
+            # Preserve the user's decimal literal rather than the rounded AST
+            # float representation. Exponential notation is accepted too.
+            literal = ast.get_source_segment(source, node)
+            return bounded(Fraction(literal.replace("_", ""))) if literal else bounded(Fraction(str(node.value)))
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS and not isinstance(node.op, ast.Pow):
-            a, b = self._eval_exact(node.left), self._eval_exact(node.right)
+            a, b = self._eval_exact(node.left, source), self._eval_exact(node.right, source)
             if a is None or b is None:
                 return None
-            return _BINOPS[type(node.op)](a, b)
+            return bounded(_BINOPS[type(node.op)](a, b))
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNOPS:
-            v = self._eval_exact(node.operand)
-            return _UNOPS[type(node.op)](v) if v is not None else None
+            v = self._eval_exact(node.operand, source)
+            return bounded(_UNOPS[type(node.op)](v)) if v is not None else None
         return None
 
     # -- algebra -----------------------------------------------------------
+    @staticmethod
+    def _validate_algebra_coefficients(*values: float) -> None:
+        # Bounds keep products, square roots and substitution residuals finite.
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or
+               abs(v) > 1e50 or not math.isfinite(v) or 0 < abs(v) < 1e-50 for v in values):
+            raise MathError("algebra coefficients must be finite, between 1e-50 and 1e50 in magnitude, or zero")
+
     def solve_linear(self, a: float, b: float) -> Dict[str, Any]:
         """Solve a*x + b = 0."""
+        self._validate_algebra_coefficients(a, b)
         if a == 0:
             raise MathError("not a linear equation (a = 0)")
         x = -b / a
@@ -220,9 +248,11 @@ class MathEngine:
                 "equation": f"{_format_number(a)}x + {_format_number(b)} = 0",
                 "solution": {"x": x}, "answer": f"x = {_format_number(x)}",
                 "verified": abs(a * x + b) < 1e-9,
-                "provenance": "tool-assisted (exact arithmetic tool)"}
+                "verification": "floating-point substitution residual below 1e-9; not a formal proof",
+                "provenance": "tool-assisted (floating-point algebra with residual check)"}
 
     def solve_quadratic(self, a: float, b: float, c: float) -> Dict[str, Any]:
+        self._validate_algebra_coefficients(a, b, c)
         if a == 0:
             if b == 0:
                 raise MathError("degenerate equation")
@@ -242,59 +272,46 @@ class MathEngine:
                 "equation": f"{_format_number(a)}x^2 + {_format_number(b)}x + {_format_number(c)} = 0",
                 "solution": {"roots": [str(r) for r in roots]},
                 "answer": answer, "verified": verified,
-                "provenance": "tool-assisted (exact arithmetic tool)"}
+                "verification": "floating-point substitution residual below 1e-9; not a formal proof",
+                "provenance": "tool-assisted (floating-point algebra with residual check)"}
+
+    def _symbolic(self, operation: str, expression: str, variable: str = "x",
+                  definite: Optional[Tuple[float, float]] = None) -> Dict[str, Any]:
+        """Run bounded AST-to-SymPy work under the fail-closed sandbox."""
+        import json
+        from pathlib import Path
+        from ml.tools.sandbox import run_isolated_python
+        if not isinstance(expression, str) or not 0 < len(expression) <= 256:
+            raise MathError("symbolic expression length must be 1..256")
+        if not isinstance(variable, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,15}", variable) or "__" in variable:
+            raise MathError("invalid symbolic variable")
+        if definite is not None and (not isinstance(definite, (tuple, list)) or len(definite) != 2 or
+                                     any(isinstance(v, bool) or not isinstance(v, (int, float)) or
+                                         abs(v) > 1e9 or not math.isfinite(v) for v in definite)):
+            raise MathError("symbolic integration bounds must be finite numeric pairs")
+        payload = json.dumps({"operation": operation, "expression": expression, "variable": variable,
+                              "definite": definite}, allow_nan=False)
+        worker = Path(__file__).with_name("cas_worker.py").read_text(encoding="utf-8")
+        run = run_isolated_python(worker, timeout_seconds=8, max_output_chars=20_000, stdin_text=payload)
+        if run["status"] != "completed" or run.get("output_truncated"):
+            raise MathError("symbolic worker unavailable or exceeded its resource limit: " + run["status"])
+        try:
+            result = json.loads(run["stdout"])
+        except (TypeError, ValueError) as exc:
+            raise MathError("symbolic worker returned invalid output") from exc
+        if result.get("status") == "error":
+            raise MathError(str(result.get("error", "symbolic operation failed"))[:500])
+        return result
 
     def simplify(self, expression: str) -> Dict[str, Any]:
-        """Symbolic simplification via SymPy when available, else numeric."""
-        try:
-            import sympy as sp
-            expr = sp.sympify(expression)
-            simplified = sp.simplify(expr)
-            return {"status": "success", "operation": "simplify",
-                    "expression": expression, "result": str(simplified),
-                    "answer": str(simplified), "verified": True,
-                    "engine": f"sympy {sp.__version__}",
-                    "provenance": "tool-assisted (symbolic engine SymPy)"}
-        except ImportError:
-            value = safe_evaluate(expression)
-            return {"status": "success", "operation": "simplify",
-                    "expression": expression, "result": value,
-                    "answer": _format_number(value), "verified": True,
-                    "engine": "veyra-math-ast (sympy unavailable; numeric only)",
-                    "provenance": "tool-assisted (exact arithmetic tool)"}
+        return self._symbolic("simplify", expression)
 
     def derivative(self, expression: str, variable: str = "x") -> Dict[str, Any]:
-        try:
-            import sympy as sp
-            x = sp.Symbol(variable)
-            expr = sp.sympify(expression, locals={variable: x})
-            d = sp.diff(expr, x)
-            return {"status": "success", "operation": "derivative",
-                    "expression": expression, "result": str(d),
-                    "answer": str(d), "verified": True,
-                    "engine": f"sympy {sp.__version__}",
-                    "provenance": "tool-assisted (symbolic engine SymPy)"}
-        except ImportError as exc:
-            raise MathError("symbolic calculus requires sympy") from exc
+        return self._symbolic("derivative", expression, variable)
 
     def integral(self, expression: str, variable: str = "x",
                  definite: Optional[Tuple[float, float]] = None) -> Dict[str, Any]:
-        try:
-            import sympy as sp
-            x = sp.Symbol(variable)
-            expr = sp.sympify(expression, locals={variable: x})
-            if definite is None:
-                res = sp.integrate(expr, x)
-                answer = str(res)
-            else:
-                res = sp.integrate(expr, (x, definite[0], definite[1]))
-                answer = _format_number(float(res)) if res.is_number else str(res)
-            return {"status": "success", "operation": "integral",
-                    "expression": expression, "result": str(res), "answer": answer,
-                    "verified": True, "engine": f"sympy {sp.__version__}",
-                    "provenance": "tool-assisted (symbolic engine SymPy)"}
-        except ImportError as exc:
-            raise MathError("symbolic calculus requires sympy") from exc
+        return self._symbolic("integral", expression, variable, definite)
 
     # -- statistics / probability ------------------------------------------
     def statistics(self, values: Sequence[float]) -> Dict[str, Any]:
@@ -315,45 +332,76 @@ class MathEngine:
             result["stdev_sample"] = statistics.stdev(vals)
         return {"status": "success", "operation": "statistics", "values": vals,
                 "result": result, "answer": f"mean = {result['mean']:.10g}, median = {result['median']:.10g}",
-                "verified": True, "provenance": "tool-assisted (exact arithmetic tool)"}
+                "verified": None, "provenance": "tool-assisted (floating-point statistics; not independently verified)"}
 
     def probability(self, favorable: float, total: float) -> Dict[str, Any]:
-        if total <= 0 or favorable < 0 or favorable > total:
+        if (isinstance(favorable, bool) or isinstance(total, bool) or
+            not isinstance(favorable, (int, float)) or not isinstance(total, (int, float)) or
+            abs(favorable) > 1e100 or abs(total) > 1e100 or
+            not math.isfinite(favorable) or not math.isfinite(total) or
+            total <= 0 or favorable < 0 or favorable > total):
             raise MathError("invalid favorable/total counts")
-        p = Fraction(int(favorable), int(total)) if float(favorable).is_integer() and float(total).is_integer() else favorable / total
+        integral_counts = float(favorable).is_integer() and float(total).is_integer()
+        p = Fraction(int(favorable), int(total)) if integral_counts else favorable / total
+        verified = math.isclose(float(p), float(favorable) / float(total), rel_tol=1e-12, abs_tol=0.0) if integral_counts else None
         return {"status": "success", "operation": "probability",
-                "result": float(p), "result_exact_fraction": str(p),
-                "answer": f"P = {float(p):.10g} ({p})", "verified": True,
-                "provenance": "tool-assisted (exact arithmetic tool)"}
+                "result": float(p), "result_exact_fraction": str(p) if integral_counts else None,
+                "answer": f"P = {float(p):.10g} ({p})", "verified": verified,
+                "provenance": "tool-assisted (Fraction cross-check)" if integral_counts else
+                              "tool-assisted (floating-point computation; not independently verified)"}
 
     def percentage(self, percent: float, of: float) -> Dict[str, Any]:
         result = percent / 100 * of
         return {"status": "success", "operation": "percentage",
                 "expression": f"{percent}% of {of}", "result": result,
-                "answer": _format_number(result), "verified": True,
-                "provenance": "tool-assisted (exact arithmetic tool)"}
+                "answer": _format_number(result), "verified": None,
+                "provenance": "tool-assisted (floating-point percentage; not independently verified)"}
 
     # -- linear algebra ------------------------------------------------------
     def matrix_ops(self, matrix: List[List[float]]) -> Dict[str, Any]:
-        rows = [list(map(float, r)) for r in matrix]
-        if not rows or any(len(r) != len(rows[0]) for r in rows):
-            raise MathError("matrix rows must all have the same length")
-        n = len(rows)
-        out: Dict[str, Any] = {"rows": n, "cols": len(rows[0])}
-        # determinant/rank via fractions-based Gaussian elimination (exact for ints)
-        try:
-            import sympy as sp
-            m = sp.Matrix(rows)
-            out["determinant"] = str(m.det()) if m.rows == m.cols else None
-            out["rank"] = m.rank()
-            out["transpose"] = [[float(v) for v in r] for r in m.T.tolist()]
-        except ImportError:
-            out["note"] = "rank/determinant require sympy"
+        """Bounded rational Gaussian elimination; no host-side SymPy execution.
+
+        Float inputs use their decimal string representation. Rank and
+        determinant are computed exactly for those represented values, but
+        are not independently checked and are not condition-number estimates.
+        """
+        if not isinstance(matrix, (list, tuple)) or not 1 <= len(matrix) <= 16:
+            raise MathError("matrix must have 1..16 rows")
+        if (any(not isinstance(row, (list, tuple)) for row in matrix) or
+                not 1 <= len(matrix[0]) <= 16 or any(len(row) != len(matrix[0]) for row in matrix)):
+            raise MathError("matrix must have 1..16 equal-length columns")
+        for row in matrix:
+            for value in row:
+                if (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                        abs(value) > 1e9 or not math.isfinite(value) or 0 < abs(value) < 1e-12):
+                    raise MathError("matrix entries must be finite numbers between 1e-12 and 1e9 in magnitude, or zero")
+        nrows, ncols = len(matrix), len(matrix[0])
+        rows = [[Fraction(str(v)) for v in row] for row in matrix]
+        rank, det = 0, Fraction(1)
+        for col in range(ncols):
+            pivot = next((i for i in range(rank, nrows) if rows[i][col]), None)
+            if pivot is None:
+                continue
+            if pivot != rank:
+                rows[pivot], rows[rank] = rows[rank], rows[pivot]
+                det = -det
+            value = rows[rank][col]
+            det *= value
+            for row in range(rank + 1, nrows):
+                if rows[row][col]:
+                    factor = rows[row][col] / value
+                    for k in range(col + 1, ncols):
+                        rows[row][k] -= factor * rows[rank][k]
+                    rows[row][col] = Fraction(0)
+            rank += 1
+            if rank == nrows:
+                break
+        determinant = None if nrows != ncols else str(det if rank == nrows else Fraction(0))
+        out = {"rows": nrows, "cols": ncols, "rank": rank, "determinant": determinant,
+               "transpose": [[float(matrix[i][j]) for i in range(nrows)] for j in range(ncols)]}
         return {"status": "success", "operation": "matrix_ops", "result": out,
-                "answer": f"{n}x{len(rows[0])} matrix, rank {out.get('rank')}",
-                "verified": True,
-                "provenance": "tool-assisted (symbolic engine SymPy)" if out.get("rank") is not None
-                else "tool-assisted (exact arithmetic tool)"}
+                "answer": f"{nrows}x{ncols} matrix, rank {rank}", "verified": None,
+                "provenance": "tool-assisted (bounded rational elimination; not independently verified)"}
 
     def solve(self, text: str) -> Dict[str, Any]:
         """Route a free-form math request to the right deterministic tool."""

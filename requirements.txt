@@ -3,9 +3,11 @@ numpy>=2.0.0
 fastapi>=0.110.0
 uvicorn[standard]>=0.30.0
 pydantic>=2.0.0
-tokenizers>=0.20.0
+# DecodeStream is required for genuine incremental token decoding.
+tokenizers>=0.22.0,<1.0.0
 pytest>=8.0.0
 streamlit>=1.35.0
+requests>=2.31.0
 safetensors>=0.4.0
 sympy>=1.13.0
 pillow>=10.0.0
@@ -13,7 +15,7 @@ pathlib
 python-dotenv
 
 # Note: Python 3.11+ required; CPU-only build is acceptable.
-# No React, TypeScript, or Node.js dependencies — pure Python stack.
+# The prebuilt offline 3D viewer bundles JavaScript; Node.js is only needed to rebuild it.
 
 # OPTIONAL foundation stack (install only on a machine with local foundation weights;
 # not required for the native/tool-assisted paths):

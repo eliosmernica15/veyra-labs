@@ -1,18 +1,22 @@
-#!/usr/bin/env python3
-"""Hugging Face foundation backend (lazy, safetensors-only).
+"""Local-only Hugging Face causal-LM backend with explicit provenance.
 
-Implements the real integration path: when the user has downloaded a
-compatible checkpoint locally (or on a machine with HF access), this
-loads it with ``transformers`` using safetensors weights and its own
-tokenizer/chat template, and generates through the same interface as
-the native backend. In environments without the weights (including
-this $0 sandbox, which cannot reach huggingface.co) it raises
-``FoundationUnavailable`` with the exact reason — it never fabricates
-a generation.
+No download is performed. Remote repository identifiers must specify a full
+40-character revision and already be in the local Hugging Face cache. Local
+weight files must be safetensors, are hashed before loading, and are never
+silently replaced with a native/random model. Tokenizer templates are required
+for chat unless the caller explicitly opts in to raw prompting.
+
+No third-party checkpoint was available in the development sandbox, so this
+is an integration path, not a claim that any particular model has been loaded
+or evaluated. Remote custom model/tokenizer code is deliberately disabled.
 """
 from __future__ import annotations
 
-import os
+import contextlib
+import gc
+import hashlib
+import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,71 +25,127 @@ class FoundationUnavailable(RuntimeError):
     pass
 
 
+_GENERATION_LOCK = threading.Lock()
+
+
+def _hash(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 class HuggingFaceBackend:
     def __init__(self, model_id_or_path: str, *, revision: str = "main",
-                 quantization: Optional[str] = None, device_map: str = "auto"):
+                 quantization: Optional[str] = None, device_map: str = "auto",
+                 source_model_id: Optional[str] = None, allow_raw_prompt: bool = False,
+                 expected_hashes: Optional[Dict[str, str]] = None):
+        if quantization not in (None, "4bit", "8bit"):
+            raise ValueError("quantization must be None, 4bit, or 8bit")
         self.model_id_or_path = model_id_or_path
+        self.source_model_id = source_model_id or (None if Path(model_id_or_path).is_dir() else model_id_or_path)
         self.revision = revision
         self.quantization = quantization
         self.device_map = device_map
+        self.allow_raw_prompt = allow_raw_prompt
+        self.expected_hashes = dict(expected_hashes or {})
+        self.artifact_hashes: Dict[str, str] = {}
         self._model = None
         self._tokenizer = None
         self.loaded = False
 
-    def _is_local(self) -> bool:
-        return Path(self.model_id_or_path).exists()
+    def _resolve_local_snapshot(self) -> Path:
+        path = Path(self.model_id_or_path)
+        if path.is_dir():
+            return path.resolve()
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", self.revision):
+            raise FoundationUnavailable("cached hub IDs require a full 40-character commit revision; no downloads are performed")
+        try:
+            from huggingface_hub import snapshot_download
+            resolved = snapshot_download(repo_id=self.model_id_or_path, revision=self.revision, local_files_only=True)
+        except Exception as exc:
+            raise FoundationUnavailable(f"pinned snapshot is not in the local cache; no download was attempted: {exc}") from exc
+        return Path(resolved).resolve()
+
+    def _manifest(self, path: Path) -> Dict[str, str]:
+        weights = sorted(path.glob("*.safetensors"))
+        if not weights:
+            raise FoundationUnavailable("local snapshot has no safetensors weights; pickle weights are not accepted")
+        # Hash all regular files, not just one shard/config: model-specific
+        # tokenizers can depend on additional files. HF's cache uses file
+        # symlinks into immutable blobs, which are hashed by content here.
+        files = sorted(p for p in path.rglob("*") if p.is_file())
+        if len(files) > 10_000 or any(".git" in p.relative_to(path).parts for p in files):
+            raise FoundationUnavailable("snapshot has too many files or contains a Git repository")
+        out = {p.relative_to(path).as_posix(): _hash(p) for p in files}
+        for name, expected in self.expected_hashes.items():
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or out.get(name, "").lower() != expected.lower():
+                raise FoundationUnavailable(f"artifact checksum mismatch or missing file: {name}")
+        return out
+
+    def inspect_artifacts(self) -> Dict[str, str]:
+        """Hash local artifacts and perform a conservative memory preflight."""
+        path = self._resolve_local_snapshot()
+        weights = sorted(path.glob("*.safetensors"))
+        total = sum(p.stat().st_size for p in weights)
+        from ml.hardware.inspector import _mem_available_bytes
+        available = _mem_available_bytes()
+        if available is None:
+            raise FoundationUnavailable("currently available system RAM is unknown; refusing load")
+        if total > available * .7:
+            raise FoundationUnavailable("local weights exceed 70% of currently available system RAM; refusing load")
+        return self._manifest(path)
 
     def load(self) -> None:
         if self.loaded:
             return
+        path = self._resolve_local_snapshot()
+        manifest = self.inspect_artifacts()
         try:
             import torch
             from transformers import AutoModelForCausalLM, AutoTokenizer
         except ImportError as exc:
-            raise FoundationUnavailable(
-                "transformers is not installed; install the optional foundation "
-                "stack (pip install transformers) on the target machine") from exc
-        if not self._is_local():
-            # Remote hub ids require network + (for gated models) a token.
-            if not os.getenv("HF_TOKEN") and not os.getenv("HUGGING_FACE_HUB_TOKEN"):
-                available = self._check_cache()
-                if not available:
-                    raise FoundationUnavailable(
-                        f"model {self.model_id_or_path!r} is not present locally and no "
-                        "HF_TOKEN/HF access is available in this environment; download it "
-                        "on the target machine first (see docs/FOUNDATION_MODEL_COMPARISON.md)")
-        kwargs: Dict[str, Any] = {"trust_remote_code": False, "revision": self.revision}
-        if self.quantization in ("4bit", "8bit"):
+            raise FoundationUnavailable("transformers/torch are not installed; no model was loaded") from exc
+        kwargs: Dict[str, Any] = {"trust_remote_code": False, "local_files_only": True}
+        model_kwargs: Dict[str, Any] = {**kwargs, "use_safetensors": True, "device_map": self.device_map}
+        if self.quantization:
             try:
                 from transformers import BitsAndBytesConfig
-                kwargs["quantization_config"] = BitsAndBytesConfig(
-                    load_in_4bit=self.quantization == "4bit",
-                    load_in_8bit=self.quantization == "8bit")
-            except ImportError as exc:
-                raise FoundationUnavailable("bitsandbytes is required for quantized loading") from exc
+                model_kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=self.quantization == "4bit", load_in_8bit=self.quantization == "8bit")
+            except Exception as exc:
+                raise FoundationUnavailable("bitsandbytes quantization is unavailable") from exc
         try:
-            self._tokenizer = AutoTokenizer.from_pretrained(self.model_id_or_path, **{
-                k: v for k, v in kwargs.items() if k != "quantization_config"})
-            self._model = AutoModelForCausalLM.from_pretrained(
-                self.model_id_or_path, device_map=self.device_map, **kwargs)
+            tokenizer = AutoTokenizer.from_pretrained(str(path), **kwargs)
+            if not getattr(tokenizer, "chat_template", None) and not self.allow_raw_prompt:
+                raise FoundationUnavailable("model tokenizer has no chat template; explicit raw-prompt opt-in required")
+            model = AutoModelForCausalLM.from_pretrained(str(path), **model_kwargs)
+            model.eval()
+        except FoundationUnavailable:
+            raise
         except Exception as exc:
-            raise FoundationUnavailable(f"failed to load {self.model_id_or_path}: {exc}") from exc
+            raise FoundationUnavailable(f"local safetensors load failed without remote code: {exc}") from exc
+        self._tokenizer, self._model = tokenizer, model
+        self.artifact_hashes = manifest
         self.loaded = True
-
-    def _check_cache(self) -> bool:
-        cache = Path(os.getenv("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
-        if not cache.exists():
-            return False
-        slug = "models--" + self.model_id_or_path.replace("/", "--")
-        return (cache / slug).exists()
 
     def unload(self) -> None:
         self._model = None
         self._tokenizer = None
         self.loaded = False
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except ImportError:
+            pass
 
     def generate(self, prompt: str, *, max_new_tokens: int = 128, temperature: float = 0.7,
                  seed: Optional[int] = None, system: Optional[str] = None) -> Dict[str, Any]:
+        if not 1 <= max_new_tokens <= 4096 or not 0 <= temperature <= 2:
+            raise ValueError("invalid generation parameters")
         self.load()
         assert self._model is not None and self._tokenizer is not None
         import torch
@@ -93,23 +153,36 @@ class HuggingFaceBackend:
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        if getattr(self._tokenizer, "chat_template", None):
-            text = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        else:
-            text = prompt  # base models without a template: raw prompt, honestly
-        inputs = self._tokenizer(text, return_tensors="pt")
+        template = bool(getattr(self._tokenizer, "chat_template", None))
+        text = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) if template else prompt
+        inputs = self._tokenizer(text, return_tensors="pt", add_special_tokens=not template)
+        token_count = int(inputs["input_ids"].shape[-1])
+        config = getattr(self._model, "config", None)
+        candidates = [getattr(config, "max_position_embeddings", None),
+                      getattr(self._tokenizer, "model_max_length", None)]
+        limits = [limit for limit in candidates if isinstance(limit, int) and not isinstance(limit, bool)
+                  and 0 < limit < 1_000_000_000]
+        context_limit = min(limits) if limits else None
+        if context_limit is not None and token_count + max_new_tokens > context_limit:
+            raise ValueError("prompt plus requested generation exceeds the model's known context limit")
         inputs = {k: v.to(self._model.device) for k, v in inputs.items()}
-        gen = torch.Generator(device=self._model.device)
-        if seed is not None:
-            gen.manual_seed(int(seed))
-        with torch.no_grad():
-            out = self._model.generate(
-                **inputs, max_new_tokens=max_new_tokens,
-                do_sample=temperature > 0,
-                temperature=temperature if temperature > 0 else None,
-                generator=gen, pad_token_id=self._tokenizer.eos_token_id)
+        kwargs: Dict[str, Any] = {"max_new_tokens": max_new_tokens, "do_sample": temperature > 0,
+                                  "pad_token_id": self._tokenizer.eos_token_id}
+        if temperature > 0:
+            kwargs["temperature"] = temperature
+        # torch global RNG is protected for deterministic concurrent calls.
+        with _GENERATION_LOCK, torch.no_grad():
+            devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
+            scope = torch.random.fork_rng(devices=devices) if seed is not None else contextlib.nullcontext()
+            with scope:
+                if seed is not None:
+                    torch.manual_seed(int(seed))
+                out = self._model.generate(**inputs, **kwargs)
         new_tokens = out[0][inputs["input_ids"].shape[1]:]
         return {"output": self._tokenizer.decode(new_tokens, skip_special_tokens=True),
-                "model_id": self.model_id_or_path, "revision": self.revision,
-                "provenance": f"third-party foundation ({self.model_id_or_path}@{self.revision})",
+                "model_id": self.source_model_id or "unknown local model", "local_path": self.model_id_or_path,
+                "revision": self.revision if re.fullmatch(r"[0-9a-fA-F]{40}", self.revision) else "unpinned-local",
+                "artifact_sha256": dict(self.artifact_hashes), "chat_template_used": template,
+                "provenance": "third_party_foundation",
+                "context_tokens": token_count, "context_limit": context_limit,
                 "settings": {"max_new_tokens": max_new_tokens, "temperature": temperature, "seed": seed}}

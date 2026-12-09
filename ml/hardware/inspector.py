@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 
-def _mem_total_bytes() -> Optional[int]:
+def _host_mem_total_bytes() -> Optional[int]:
     meminfo = Path("/proc/meminfo")
     if meminfo.exists():
         for line in meminfo.read_text().splitlines():
@@ -34,6 +34,56 @@ def _mem_total_bytes() -> Optional[int]:
         pass
     return None
 
+
+
+def _host_mem_available_bytes() -> Optional[int]:
+    meminfo = Path("/proc/meminfo")
+    if meminfo.exists():
+        for line in meminfo.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    return None
+
+
+def _cgroup_memory() -> tuple[Optional[int], Optional[int]]:
+    """Container memory ceiling/current usage (cgroup v2 or v1), if finite."""
+    pairs = ((Path("/sys/fs/cgroup/memory.max"), Path("/sys/fs/cgroup/memory.current")),
+             (Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+              Path("/sys/fs/cgroup/memory/memory.usage_in_bytes")))
+    for limit_path, current_path in pairs:
+        try:
+            value = limit_path.read_text().strip()
+            if value == "max":
+                continue
+            limit = int(value)
+            # Some v1 kernels use a huge page-aligned sentinel for unlimited.
+            if not 0 < limit < 2**60:
+                continue
+            try:
+                current = max(0, int(current_path.read_text().strip()))
+            except (OSError, ValueError):
+                current = None
+            return limit, current
+        except (OSError, ValueError):
+            continue
+    return None, None
+
+
+def _mem_total_bytes() -> Optional[int]:
+    host = _host_mem_total_bytes()
+    limit, _ = _cgroup_memory()
+    return min(host, limit) if host is not None and limit is not None else host if limit is None else limit
+
+
+def _mem_available_bytes() -> Optional[int]:
+    host = _host_mem_available_bytes()
+    limit, used = _cgroup_memory()
+    if limit is not None and used is None:
+        return None  # cgroup headroom cannot be determined safely
+    remaining = max(0, limit - used) if limit is not None and used is not None else None
+    if host is not None and remaining is not None:
+        return min(host, remaining)
+    return host if remaining is None else remaining
 
 def _gpu_info() -> Dict[str, Any]:
     info: Dict[str, Any] = {"available": False, "name": None, "vram_bytes": None, "tool": None}
@@ -66,6 +116,7 @@ def detect_hardware(root: Path = Path(".")) -> Dict[str, Any]:
         "cpu_logical_threads": os.cpu_count(),
         "cpu_physical_cores": _physical_cores(),
         "ram_bytes": _mem_total_bytes(),
+        "ram_available_bytes": _mem_available_bytes(),
         "disk_free_bytes": shutil.disk_usage(str(root)).free,
         "gpu": _gpu_info(),
         "cost_constraint": "$0 — no paid inference/training infrastructure",
@@ -81,14 +132,18 @@ def detect_hardware(root: Path = Path(".")) -> Dict[str, Any]:
 
 
 def _physical_cores() -> Optional[int]:
+    """Count distinct package/core pairs for CPUs available to this process."""
     try:
-        import subprocess
-        out = subprocess.run(["nproc"], capture_output=True, text=True, timeout=5)
-        if out.returncode == 0:
-            return int(out.stdout.strip())
-    except Exception:
-        pass
-    return os.cpu_count()
+        affinity = os.sched_getaffinity(0)
+        pairs = set()
+        for cpu in affinity:
+            topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+            package = int((topology / "physical_package_id").read_text())
+            core = int((topology / "core_id").read_text())
+            pairs.add((package, core))
+        return len(pairs) if pairs else None
+    except (AttributeError, OSError, ValueError):
+        return None
 
 
 def _summary(r: Dict[str, Any]) -> str:
@@ -99,32 +154,54 @@ def _summary(r: Dict[str, Any]) -> str:
 
 
 def feasibility_for_model(param_count: int, *, bytes_per_param: float = 2.0,
-                          context_length: int = 4096, hardware: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Estimate weights memory (fp16=2B/param) + KV cache and judge CPU feasibility.
-    bf16/fp16 inference needs roughly weights + KV + activations headroom."""
-    hw = hardware or detect_hardware()
-    ram = hw.get("ram_bytes") or 0
-    weights_bytes = param_count * bytes_per_param
-    # KV cache: 2 (K+V) * layers(~param-based estimate) is model-specific; use a
-    # conservative per-1B-params heuristic documented as an estimate only.
-    kv_estimate = param_count * 0.5 * bytes_per_param * 0  # placeholder replaced below
-    # Rough KV: ~ 32 layers per 7B, head_dim 128, kv_heads ~8 -> per token ~ 2*32*8*128*2B*(ctx/4096)
-    layers_est = max(6, int(param_count / 2.2e8))
-    kv_bytes_per_token = 2 * layers_est * 8 * 128 * 2
-    kv_bytes = kv_bytes_per_token * context_length
-    needed = weights_bytes + kv_bytes
-    headroom = ram * 0.7 if ram else 0
-    gpu_vram = (hw["gpu"].get("vram_bytes") or 0) if hw.get("gpu") else 0
-    verdict = "unknown"
-    if ram:
-        if needed <= min(headroom, gpu_vram) if gpu_vram else needed <= headroom:
-            verdict = "feasible"
-        elif needed <= ram * 1.5:
-            verdict = "tight — quantized (INT4/INT8) or CPU-offload required"
-        else:
-            verdict = "infeasible on this machine — do not download"
-    return {"param_count": param_count, "weights_bytes_est": int(weights_bytes),
-            "kv_cache_bytes_est_ctx": int(kv_bytes), "total_bytes_est": int(needed),
-            "ram_bytes": ram, "gpu_vram_bytes": gpu_vram, "verdict": verdict,
-            "note": "estimate only (fp16 weights); verify against the exact config before downloading",
+                          context_length: int = 4096, hardware: Optional[Dict[str, Any]] = None,
+                          num_layers: Optional[int] = None, kv_heads: Optional[int] = None,
+                          head_dim: Optional[int] = None, requires_gpu: bool = False,
+                          min_vram_bytes: Optional[int] = None) -> Dict[str, Any]:
+    """Conservative *estimate*, never permission to download.
+
+    param_count must count all stored weights, including inactive experts and
+    embeddings. KV cost is unknown unless the exact architecture is supplied;
+    do not infer number of layers from MoE size. Disk, runtime, activations,
+    allocator overhead, licenses, artifact type, and model-specific support
+    must be checked independently before download or loading.
+    """
+    if isinstance(param_count, bool) or not isinstance(param_count, int) or param_count <= 0:
+        raise ValueError("param_count must be the positive total stored parameter count")
+    if not 0 < bytes_per_param <= 16 or not 0 <= context_length <= 10_000_000:
+        raise ValueError("invalid precision or context length")
+    dims = (num_layers, kv_heads, head_dim)
+    if any(x is not None for x in dims) and not all(isinstance(x, int) and x > 0 for x in dims):
+        raise ValueError("provide positive num_layers, kv_heads and head_dim together")
+    hw = hardware if hardware is not None else detect_hardware()
+    ram = int(hw.get("ram_bytes") or 0)
+    free_disk = int(hw.get("disk_free_bytes") or 0)
+    gpu = hw.get("gpu") or {}
+    vram = int(gpu.get("vram_bytes") or 0)
+    # Weight quantization and KV precision are separate: default KV remains fp16.
+    weights_bytes = int(param_count * bytes_per_param)
+    kv_bytes = (2 * num_layers * kv_heads * head_dim * 2 * context_length
+                if all(x is not None for x in dims) else None)
+    total_known = weights_bytes + (kv_bytes or 0)
+    available = vram if requires_gpu else ram
+    if requires_gpu and (not gpu.get("available") or (min_vram_bytes and vram < min_vram_bytes)):
+        verdict = "infeasible on this machine — required GPU/VRAM unavailable"
+    elif free_disk and weights_bytes > free_disk * .9:
+        verdict = "infeasible on this machine — estimated weights exceed free disk"
+    elif not available:
+        verdict = "unknown — hardware memory not detected"
+    elif total_known <= available * .7:
+        verdict = "feasible (weight estimate only; runtime not verified)"
+    elif total_known <= available:
+        verdict = "tight — quantized or offloaded runtime may be required"
+    else:
+        verdict = "infeasible on this machine — do not download"
+    return {"param_count": param_count, "weights_bytes_est": weights_bytes,
+            "kv_cache_bytes_est_ctx": kv_bytes, "total_bytes_est": total_known,
+            "ram_bytes": ram, "gpu_vram_bytes": vram, "disk_free_bytes": free_disk,
+            "requires_gpu": requires_gpu, "min_vram_bytes": min_vram_bytes,
+            "context_length_est": context_length, "verdict": verdict,
+            "note": "Total stored parameters, not active experts, drive this weight estimate. "
+                    "KV is unknown unless architecture dimensions were supplied; activations, "
+                    "runtime, offload, quantization metadata and rights are not validated.",
             "cuda_available": bool(hw.get("torch", {}).get("cuda_available"))}

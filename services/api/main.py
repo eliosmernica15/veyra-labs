@@ -190,11 +190,16 @@ class ChatRequest(BaseModel):
     max_new_tokens: int = Field(default=64, ge=0, le=1024)
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     seed: Optional[int] = 42
-    owner_id: str = "default"
+    owner_id: str = Field(default="default", min_length=1, max_length=200)
 
 
 class MathRequest(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
+
+
+class ScienceComputeRequest(BaseModel):
+    operation: str = Field(pattern="^(trig|triangle_area|circle|distance_2d|pythagorean|number_theory|gcd_lcm|combinatorics|solve_inequality_linear|ode_rk4|minimize_scalar|convert_units|formal_check)$")
+    params: Dict[str, Any] = Field(default_factory=dict)
 
 
 class CodeRunRequest(BaseModel):
@@ -205,21 +210,32 @@ class CodeRunRequest(BaseModel):
 
 class MemoryWriteRequest(BaseModel):
     scope: str = Field(pattern="^(conversation|project|knowledge|task|user)$")
-    owner_id: str = "default"
+    owner_id: str = Field(default="default", min_length=1, max_length=200)
     key: str = Field(min_length=1, max_length=200)
     content: str = Field(min_length=1, max_length=10000)
     source: str = "api-user"
+    consent: bool = False
+    ttl_seconds: Optional[float] = Field(default=None, gt=0, le=31536000)
 
 
 class MemoryQueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     scope: Optional[str] = None
-    owner_id: str = "default"
+    owner_id: str = Field(default="default", min_length=1, max_length=200)
 
 
 class SpatialRequest(BaseModel):
     primitive: str = Field(default="cube", pattern="^(cube|sphere|cylinder|torus)$")
-    size: float = Field(default=1.0, gt=0, le=1000)
+    size: float = Field(default=1.0, ge=0.001, le=1000)
+
+
+class SpatialExportRequest(SpatialRequest):
+    format: str = Field(default="glb", pattern="^(obj|stl|ply|gltf|glb|3mf)$")
+
+
+class CADRequest(BaseModel):
+    kind: str = Field(pattern="^(box|cylinder|rounded_plate)$")
+    params: Dict[str, Any]
 
 
 class ImageInspectRequest(BaseModel):
@@ -328,45 +344,77 @@ def evaluate():
 
 
 # ---------------------------------------------------------------- ASCEND-5 routes
-@app.post("/api/chat")
+@app.post("/api/chat", dependencies=[Depends(require_key_if_configured)])
 def chat(req: ChatRequest):
-    """Unified Veyra chat: deterministic tools where exactness exists,
-    native model otherwise — always with provenance. Arithmetic never
-    reaches the sampler (the §7 consistency fix)."""
-    from ml.model_router.router import ModelRouter, classify_intent
-    from ml.tools.math_engine import MathEngine, MathError, is_math_query
-    plan = ModelRouter().plan(req.prompt)
-    if plan.intent == "mathematics" or is_math_query(req.prompt):
-        try:
-            result = MathEngine().solve(req.prompt)
-        except MathError as exc:
-            return {"answer": "", "route": plan.to_dict(), "channel": "tool-assisted",
-                    "provenance": "tool-assisted (math tool could not solve this)",
-                    "result": {"status": "error", "error": str(exc)},
-                    "note": "deterministic tool failed explicitly; not falling back to a sampled guess"}
-        if result.get("status") == "success":
-            return {"answer": result.get("answer", ""), "route": plan.to_dict(),
-                    "result": result, "channel": "tool-assisted",
-                    "provenance": result.get("provenance", plan.provenance)}
-    native = _native_generate(req.prompt, max_new_tokens=req.max_new_tokens,
-                              temperature=req.temperature, top_k=50, top_p=1.0, seed=req.seed)
-    return {"answer": native["output"], "route": plan.to_dict(),
-            "channel": "native", "provenance": native["provenance"],
-            "checkpoint": native["checkpoint"], "step": native["step"],
-            "note": "native model output — arithmetic/tool questions are routed deterministically; "
-                    "general capability is bounded by this checkpoint's training (see registry)"}
+    """Unified router; response provenance identifies the path actually run."""
+    from ml.model_router.router import ModelRouter
+    native = lambda prompt: _native_generate(prompt, max_new_tokens=req.max_new_tokens,
+                                             temperature=req.temperature, top_k=50, top_p=1.0, seed=req.seed)
+    router = ModelRouter(native_backend=native)
+    planned = router.plan(req.prompt)
+    store = _memory_store() if planned.intent == "memory" else None
+    try:
+        routed = router.answer(req.prompt, retrieval_engine=_get_retrieval() if planned.intent == "research" else None,
+                               memory_store=store, memory_owner=req.owner_id)
+    finally:
+        if store is not None:
+            store.close()
+    executed = routed["route"].get("executed_primary")
+    if executed == "veyra-native":
+        channel = "native"
+    elif executed and executed.startswith("foundation:"):
+        channel = "foundation"
+    elif executed == "veyra-retrieval":
+        channel = "retrieved-evidence"
+    elif executed == "veyra-memory":
+        channel = "memory"
+    elif executed:
+        channel = "tool-assisted"
+    else:
+        channel = "none"
+    result = routed.get("result", {})
+    response = {**routed, "channel": channel, "provenance": routed["route"]["provenance"]}
+    if channel == "native":
+        response.update(checkpoint=result.get("checkpoint"), step=result.get("step"),
+                        note="native model-generated output; not independently verified")
+    return response
 
 
 @app.post("/api/math/solve")
 def math_solve(req: MathRequest):
-    from ml.tools.math_engine import MathEngine
-    return MathEngine().solve(req.text)
+    from ml.tools.math_engine import MathEngine, MathError
+    try:
+        return MathEngine().solve(req.text)
+    except MathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/science/solve")
+def science_solve(req: MathRequest):
+    from ml.tools.science_engine import ScienceEngine
+    try:
+        return ScienceEngine().solve(req.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/science/compute")
+def science_compute(req: ScienceComputeRequest):
+    from ml.tools.science_engine import ScienceEngine
+    engine = ScienceEngine()
+    allowed = {name: getattr(engine, name) for name in (
+        "trig", "triangle_area", "circle", "distance_2d", "pythagorean", "number_theory", "gcd_lcm",
+        "combinatorics", "solve_inequality_linear", "ode_rk4", "minimize_scalar", "convert_units", "formal_check")}
+    try:
+        return allowed[req.operation](**req.params)
+    except (TypeError, ValueError, KeyError, OverflowError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/code/run", dependencies=[Depends(require_key_if_configured)])
 def code_run(req: CodeRunRequest):
-    """Sandboxed execution: isolated subprocess, scrubbed env, timeout.
-    Gated by the API key when one is configured."""
+    """Fail-closed Linux namespace execution; gated by configured API key.
+    Unsupported systems return unavailable; no unrestricted subprocess fallback."""
     from ml.tools.code_engine import CodeEngine
     return CodeEngine().evaluate_code(req.code, test_code=req.test_code, timeout_seconds=req.timeout_seconds)
 
@@ -379,31 +427,56 @@ def _memory_store():
 @app.post("/api/memory")
 def memory_write(req: MemoryWriteRequest, _: None = Depends(require_key_if_configured)):
     from dataclasses import asdict
-    try:
-        record = _memory_store().remember(req.scope, req.owner_id, req.key, req.content, source=req.source)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-    return {"record": asdict(record), "provenance": f"memory:{req.scope}/{req.owner_id}"}
-
-
-@app.post("/api/memory/search")
-def memory_search(req: MemoryQueryRequest):
-    return {"hits": _memory_store().search(req.query, scope=req.scope, owner_id=req.owner_id),
-            "provenance": "persistent-memory (scoped)"}
-
-
-@app.get("/api/memory")
-def memory_list(scope: Optional[str] = None, owner_id: Optional[str] = None):
-    from dataclasses import asdict
+    if req.scope == "user" and not req.consent:
+        raise HTTPException(status_code=400, detail="Explicit consent is required for persistent user memory")
+    metadata: Dict[str, Any] = {"consent": bool(req.consent), "consent_source": req.source}
+    if req.ttl_seconds is not None:
+        metadata["expires_at"] = time.time() + req.ttl_seconds
     store = _memory_store()
-    return {"records": [asdict(r) for r in store.list_records(scope=scope, owner_id=owner_id)],
-            "stats": store.stats()}
+    try:
+        record = store.remember(req.scope, req.owner_id, req.key, req.content, source=req.source, metadata=metadata)
+        return {"record": asdict(record), "provenance": f"memory:{req.scope}/{req.owner_id}"}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.post("/api/memory/search", dependencies=[Depends(require_key_if_configured)])
+def memory_search(req: MemoryQueryRequest):
+    store = _memory_store()
+    try:
+        return {"hits": store.search(req.query, scope=req.scope, owner_id=req.owner_id),
+                "provenance": "persistent-memory (scoped)"}
+    finally:
+        store.close()
+
+
+@app.get("/api/memory", dependencies=[Depends(require_key_if_configured)])
+def memory_list(scope: Optional[str] = None, owner_id: str = "default"):
+    from dataclasses import asdict
+    if not owner_id or len(owner_id) > 200:
+        raise HTTPException(status_code=422, detail="owner_id must be 1..200 characters")
+    store = _memory_store()
+    try:
+        records = store.list_records(scope=scope, owner_id=owner_id)
+        counts: Dict[str, int] = {}
+        for record in records:
+            counts[record.scope] = counts.get(record.scope, 0) + 1
+        return {"records": [asdict(r) for r in records],
+                "stats": {"total_active": len(records), "by_scope": counts}}
+    finally:
+        store.close()
 
 
 @app.delete("/api/memory")
 def memory_delete(scope: str, owner_id: str, key: str, _: None = Depends(require_key_if_configured)):
-    deleted = _memory_store().delete(scope, owner_id, key)
-    return {"deleted": deleted, "scope": scope, "owner_id": owner_id, "key": key}
+    store = _memory_store()
+    try:
+        deleted = store.delete(scope, owner_id, key)
+        return {"deleted": deleted, "scope": scope, "owner_id": owner_id, "key": key}
+    finally:
+        store.close()
 
 
 _retrieval_engine = None
@@ -427,7 +500,7 @@ def retrieval_ingest(payload: Dict[str, Any]):
     return {"ingested_chunks": len(docs), "doc_ids": [d.doc_id for d in docs]}
 
 
-@app.post("/api/retrieval/search")
+@app.post("/api/retrieval/search", dependencies=[Depends(require_key_if_configured)])
 def retrieval_search(payload: Dict[str, Any]):
     query = str(payload.get("query", ""))
     if not query:
@@ -482,23 +555,70 @@ def benchmark_consistency(payload: Dict[str, Any] = {}):
     return evaluate_math_native(gen, seed=int(payload.get("seed", 999)), repeats=repeats)
 
 
+def _make_spatial_mesh(primitive: str, size: float):
+    from ml.spatial3d.engine import cube_mesh, sphere_mesh, cylinder_mesh, torus_mesh
+    return {"cube": lambda: cube_mesh(size), "sphere": lambda: sphere_mesh(radius=size),
+            "cylinder": lambda: cylinder_mesh(radius=size * .5, height=size),
+            "torus": lambda: torus_mesh(major_radius=size, minor_radius=size * .3)}[primitive]()
+
+
 @app.post("/api/spatial/mesh")
 def spatial_mesh(req: SpatialRequest):
-    from ml.spatial3d.engine import (cube_mesh, sphere_mesh, cylinder_mesh, torus_mesh,
-                                     mesh_report, export_obj, export_stl)
-    maker = {"cube": cube_mesh, "sphere": sphere_mesh, "cylinder": cylinder_mesh, "torus": torus_mesh}[req.primitive]
-    mesh = maker(req.size) if req.primitive == "cube" else maker()
-    return {"report": mesh_report(mesh), "obj": export_obj(mesh), "stl": export_stl(mesh)}
+    from ml.spatial3d.engine import mesh_report, export_obj, export_stl
+    from ml.spatial3d.geometry_ops import validate_mesh, overhang_analysis
+    mesh = _make_spatial_mesh(req.primitive, req.size)
+    return {"report": mesh_report(mesh), "validation": validate_mesh(mesh),
+            "overhang": overhang_analysis(mesh), "obj": export_obj(mesh), "stl": export_stl(mesh),
+            "geometry": {"vertices": [v.to_list() for v in mesh.vertices],
+                         "triangles": mesh.triangulated_faces()},
+            "note": "Basic mesh checks are not a printability or manufacturing certification."}
+
+
+@app.post("/api/spatial/export")
+def spatial_export(req: SpatialExportRequest):
+    import hashlib
+    from ml.spatial3d.engine import export_obj, export_stl, parse_obj
+    from ml.spatial3d.exporters import export_ply, parse_ply, export_gltf_json, export_glb, parse_glb, export_3mf, parse_3mf
+    from ml.spatial3d.geometry_ops import validate_mesh
+    mesh = _make_spatial_mesh(req.primitive, req.size)
+    exports = {"obj": lambda: export_obj(mesh).encode(), "stl": lambda: export_stl(mesh).encode(),
+               "ply": lambda: export_ply(mesh).encode(), "gltf": lambda: export_gltf_json(mesh).encode(),
+               "glb": lambda: export_glb(mesh), "3mf": lambda: export_3mf(mesh)}
+    data = exports[req.format]()
+    parsed = None
+    if req.format == "obj": parsed = parse_obj(data.decode())
+    if req.format == "ply": parsed = parse_ply(data.decode())
+    if req.format == "glb": parsed = parse_glb(data, weld=True)
+    if req.format == "3mf": parsed = parse_3mf(data)
+    return {"format": req.format, "content_base64": base64.b64encode(data).decode("ascii"),
+            "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "source_validation": validate_mesh(mesh),
+            "roundtrip_validation": validate_mesh(parsed) if parsed is not None else None,
+            "roundtrip_note": ("Reimport welded coincident vertices; intentional seams may merge; basic checks only" if req.format == "glb"
+                               else "Basic geometry reimport only" if parsed is not None else "No importer implemented for this format"),
+            "units": "millimeter" if req.format == "3mf" else "unspecified"}
+
+
+@app.post("/api/cad/build", dependencies=[Depends(require_key_if_configured)])
+def cad_build(req: CADRequest):
+    from ml.cad.parametric import build_cad
+    try:
+        return build_cad(req.kind, req.params)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/spatial/scripts")
-def spatial_scripts(payload: Dict[str, Any] = {}):
-    from ml.spatial3d.engine import cube_mesh, blender_script, cadquery_script
-    primitive = str(payload.get("primitive", "cube"))
-    mesh = cube_mesh(float(payload.get("size", 1.0)))
-    scripts: Dict[str, Any] = {"blender_python": blender_script(mesh)}
+def spatial_scripts(req: SpatialRequest):
+    """Return scripts for the requested primitive and dimensions; do not execute."""
+    from ml.spatial3d.engine import blender_script, cadquery_script
+    mesh = _make_spatial_mesh(req.primitive, req.size)
+    scripts: Dict[str, Any] = {"primitive": req.primitive, "size": req.size,
+                               "blender_python": blender_script(mesh)}
     try:
-        scripts["cadquery_python"] = cadquery_script({"cube": "box"}.get(primitive, primitive))
+        # CAD sphere's argument is a diameter; the API sphere uses a radius.
+        cad_size = req.size * 2 if req.primitive == "sphere" else req.size
+        scripts["cadquery_python"] = cadquery_script({"cube": "box"}.get(req.primitive, req.primitive), cad_size)
     except ValueError as exc:
         scripts["cadquery_python"] = {"error": str(exc)}
     return scripts
@@ -527,20 +647,75 @@ def audio_inspect(req: AudioInspectRequest):
 @app.post("/api/orchestrator/plan")
 def orchestrator_plan(payload: Dict[str, Any]):
     from agent.orchestrator.orchestrator import decompose_goal
-    goal = str(payload.get("goal", ""))
-    if not goal:
-        raise HTTPException(status_code=422, detail="goal is required")
+    goal = payload.get("goal", "")
+    if not isinstance(goal, str) or not 0 < len(goal) <= 4000:
+        raise HTTPException(status_code=422, detail="goal must be 1..4000 characters")
     return decompose_goal(goal).to_dict()
+
+
+def _plan_checkpoint_store():
+    from agent.orchestrator.checkpoint import PlanCheckpointStore
+    return PlanCheckpointStore(Path(os.getenv("VEYRA_PLAN_CHECKPOINT_DIR", ".agent_memory/orchestrator")))
+
+
+def _plan_memory_owner(payload: Dict[str, Any]) -> str:
+    owner = payload.get("owner_id", "default")
+    if not isinstance(owner, str) or not 0 < len(owner) <= 200:
+        raise HTTPException(status_code=422, detail="owner_id must be 1..200 characters")
+    return owner
 
 
 @app.post("/api/orchestrator/run")
 def orchestrator_run(payload: Dict[str, Any], _: None = Depends(require_key_if_configured)):
+    from agent.orchestrator.orchestrator import Orchestrator, decompose_goal
+    goal = payload.get("goal", "")
+    if not isinstance(goal, str) or not 0 < len(goal) <= 4000:
+        raise HTTPException(status_code=422, detail="goal must be 1..4000 characters")
+    owner = _plan_memory_owner(payload)
+    plan = decompose_goal(goal)
+    checkpoint_store = _plan_checkpoint_store() if payload.get("checkpoint") is True else None
+    memory_store = None
+    initial = []
+    try:
+        if checkpoint_store is not None:
+            initial.append(checkpoint_store.save(plan))  # fail before execution if secrets are detected
+        if any(task.kind == "memory" for task in plan.subtasks):
+            memory_store = _memory_store()
+        result = Orchestrator(retrieval_engine=_get_retrieval(), memory_store=memory_store,
+                              memory_owner=owner).execute(plan, checkpoint_store=checkpoint_store)
+        result["checkpoints"] = initial + result["checkpoints"]
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if memory_store is not None:
+            memory_store.close()
+
+
+@app.post("/api/orchestrator/resume", dependencies=[Depends(require_key_if_configured)])
+def orchestrator_resume(payload: Dict[str, Any]):
     from agent.orchestrator.orchestrator import Orchestrator
-    goal = str(payload.get("goal", ""))
-    if not goal:
-        raise HTTPException(status_code=422, detail="goal is required")
-    orch = Orchestrator(retrieval_engine=_get_retrieval())
-    return orch.run_goal(goal)
+    if payload.get("confirm_resume") is not True:
+        raise HTTPException(status_code=400, detail="explicit confirm_resume is required")
+    owner = _plan_memory_owner(payload)
+    checkpoint = payload.get("checkpoint_id")
+    if not isinstance(checkpoint, str):
+        raise HTTPException(status_code=422, detail="checkpoint_id is required")
+    memory_store = None
+    try:
+        checkpoint_store = _plan_checkpoint_store()
+        plan = checkpoint_store.load(checkpoint)
+        if any(task.kind == "memory" for task in plan.subtasks):
+            memory_store = _memory_store()
+        return Orchestrator(retrieval_engine=_get_retrieval(), memory_store=memory_store,
+                            memory_owner=owner).execute(plan, resume=True, checkpoint_store=checkpoint_store)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="checkpoint not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if memory_store is not None:
+            memory_store.close()
 
 
 @app.get("/api/mcp/tools")
