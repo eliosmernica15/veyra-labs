@@ -7,8 +7,17 @@ tokenizers>=0.20.0
 pytest>=8.0.0
 streamlit>=1.35.0
 safetensors>=0.4.0
+sympy>=1.13.0
+pillow>=10.0.0
 pathlib
 python-dotenv
 
 # Note: Python 3.11+ required; CPU-only build is acceptable.
 # No React, TypeScript, or Node.js dependencies — pure Python stack.
+
+# OPTIONAL foundation stack (install only on a machine with local foundation weights;
+# not required for the native/tool-assisted paths):
+# transformers>=4.40
+# peft>=0.11
+# trl>=0.9
+# bitsandbytes>=0.43  (CUDA machines only)

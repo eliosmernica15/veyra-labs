@@ -1,0 +1,752 @@
+{
+  "models": [
+    {
+      "active_parameters": null,
+      "architecture": "Dense decoder",
+      "architecture_version": "",
+      "capabilities": [
+        "instruction_following",
+        "coding (basic)",
+        "reasoning (basic)"
+      ],
+      "context_length": 32768,
+      "created_at": 1796779376.230183,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA/QLoRA via PEFT",
+      "hardware_requirements": "~3.4 GB fp16 / ~1 GB INT4 \u2014 the realistic $0-CPU download target",
+      "inference_runtime": "transformers / llama.cpp GGUF",
+      "known_limitations": [
+        "capability ceiling well below frontier models"
+      ],
+      "license": "Apache-2.0 (verify on model card)",
+      "license_url": "https://huggingface.co/Qwen/Qwen3-1.7B",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "Qwen/Qwen3-1.7B",
+      "name": "Qwen3 1.7B (small CPU candidate)",
+      "origin": "third-party",
+      "parameter_count": 1700000000,
+      "publisher": "Qwen/Alibaba",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2345147,
+      "url": "https://huggingface.co/Qwen/Qwen3-1.7B",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "Dense decoder (verify on card)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "coding",
+        "tool_calling",
+        "instruction_following"
+      ],
+      "context_length": 262144,
+      "created_at": 1796779376.2301772,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA/QLoRA via PEFT",
+      "hardware_requirements": "~8 GB fp16 / ~2.5-3 GB INT4 \u2014 feasible on an 8-16 GB laptop, tight on 4 GB",
+      "inference_runtime": "transformers / llama.cpp GGUF",
+      "known_limitations": [
+        "sandbox (3.8 GB RAM, no HF network) cannot download/run it; user-machine candidate"
+      ],
+      "license": "Apache-2.0 (verify on model card)",
+      "license_url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "Qwen/Qwen3-4B-Instruct-2507",
+      "name": "Qwen3 4B Instruct (CPU-feasible class)",
+      "origin": "third-party",
+      "parameter_count": 4000000000,
+      "publisher": "Qwen/Alibaba",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2335925,
+      "url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 3000000000,
+      "architecture": "MoE coding specialist",
+      "architecture_version": "",
+      "capabilities": [
+        "coding",
+        "debugging",
+        "repository_modification",
+        "agentic"
+      ],
+      "context_length": 262144,
+      "created_at": 1796779376.2301989,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "evaluate first",
+      "hardware_requirements": "full checkpoint storage >> activated-param memory; large-RAM/GPU class",
+      "inference_runtime": "vLLM/transformers",
+      "known_limitations": [
+        "coding teacher candidate; not locally runnable"
+      ],
+      "license": "verify on model card",
+      "license_url": "https://huggingface.co/Qwen/Qwen3-Coder-Next",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "Qwen/Qwen3-Coder-Next",
+      "name": "Qwen3-Coder-Next (as named in plan)",
+      "origin": "third-party",
+      "parameter_count": 80000000000,
+      "publisher": "Qwen",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2366524,
+      "url": "https://huggingface.co/Qwen/Qwen3-Coder-Next",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "text-to-image diffusion",
+      "architecture_version": "",
+      "capabilities": [
+        "text_to_image"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.2303207,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA via diffusers/peft",
+      "hardware_requirements": "GPU with >=12-16 GB VRAM class",
+      "inference_runtime": "diffusers (GPU)",
+      "known_limitations": [
+        "reference candidate only; GPU required"
+      ],
+      "license": "Apache-2.0 for schnell (verify; dev has non-commercial terms)",
+      "license_url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "model_id": "black-forest-labs/FLUX.1-schnell",
+      "name": "FLUX.1-schnell (reference)",
+      "origin": "third-party",
+      "parameter_count": 12000000000,
+      "publisher": "Black Forest Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2403443,
+      "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "MoE (verify exact config on card)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "coding",
+        "agentic"
+      ],
+      "context_length": 1048576,
+      "created_at": 1796779376.2301621,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "teacher only",
+      "hardware_requirements": "datacenter/multi-GPU class",
+      "inference_runtime": "vLLM/SGLang if architecture supported",
+      "known_limitations": [
+        "extremely large; potential teacher/distributed candidate only",
+        "verify the exact repository/config exists before any use"
+      ],
+      "license": "verify on model card",
+      "license_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "name": "DeepSeek V4.1 Flash (as named in plan)",
+      "origin": "third-party",
+      "parameter_count": 284000000000,
+      "publisher": "DeepSeek",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2318196,
+      "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 4000000000,
+      "architecture": "MoE multimodal (verify variant)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "multimodal",
+        "function_calling"
+      ],
+      "context_length": 262144,
+      "created_at": 1796779376.23017,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA via PEFT",
+      "hardware_requirements": ">=32 GB RAM quantized class",
+      "inference_runtime": "transformers / llama.cpp",
+      "known_limitations": [
+        "Gemma license terms restrict redistribution \u2014 legal review required"
+      ],
+      "license": "Gemma Terms (verify; not Apache-2.0)",
+      "license_url": "https://huggingface.co/google/gemma-4-26B-A4B",
+      "local_path": "",
+      "modalities": [
+        "text",
+        "image",
+        "audio (variant-dependent)"
+      ],
+      "model_id": "google/gemma-4-26B-A4B",
+      "name": "Gemma 4 26B-A4B (as named in plan)",
+      "origin": "third-party",
+      "parameter_count": 26000000000,
+      "publisher": "Google",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2326875,
+      "url": "https://huggingface.co/google/gemma-4-26B-A4B",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "image-to-3D diffusion transformer",
+      "architecture_version": "",
+      "capabilities": [
+        "image_to_3d",
+        "mesh_generation",
+        "pbr_materials"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.2302067,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "n/a",
+      "hardware_requirements": "substantial GPU memory (see card); not CPU-runnable",
+      "inference_runtime": "diffusers/custom pipeline (GPU)",
+      "known_limitations": [
+        "GPU-required; Veyra ships deterministic procedural 3D meanwhile"
+      ],
+      "license": "verify on model card",
+      "license_url": "https://huggingface.co/microsoft/TRELLIS.2-4B",
+      "local_path": "",
+      "modalities": [
+        "image",
+        "3d"
+      ],
+      "model_id": "microsoft/TRELLIS.2-4B",
+      "name": "TRELLIS.2-4B",
+      "origin": "third-party",
+      "parameter_count": 4000000000,
+      "publisher": "Microsoft",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2378247,
+      "url": "https://huggingface.co/microsoft/TRELLIS.2-4B",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "Dense decoder",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "coding",
+        "math"
+      ],
+      "context_length": 128000,
+      "created_at": 1796779376.2301886,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA via PEFT",
+      "hardware_requirements": "~8 GB fp16 / ~2.5 GB quantized",
+      "inference_runtime": "transformers / ONNX",
+      "known_limitations": [
+        "verify current card/license before download"
+      ],
+      "license": "MIT (verify on model card)",
+      "license_url": "https://huggingface.co/microsoft/phi-4-mini-instruct",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "microsoft/phi-4-mini-instruct",
+      "name": "Phi-4-mini instruct class",
+      "origin": "third-party",
+      "parameter_count": 3800000000,
+      "publisher": "Microsoft",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2355256,
+      "url": "https://huggingface.co/microsoft/phi-4-mini-instruct",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 5100000000,
+      "architecture": "MoE (Harmony format)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "tool_calling",
+        "agentic"
+      ],
+      "context_length": 131072,
+      "created_at": 1796779376.2301533,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "distillation teacher",
+      "hardware_requirements": ">=80 GB RAM/GPU memory class hardware",
+      "inference_runtime": "vLLM / transformers",
+      "known_limitations": [
+        "not runnable on local $0 hardware"
+      ],
+      "license": "Apache-2.0 (verify on model card)",
+      "license_url": "https://huggingface.co/openai/gpt-oss-120b",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "openai/gpt-oss-120b",
+      "name": "GPT-OSS 120B",
+      "origin": "third-party",
+      "parameter_count": 120000000000,
+      "publisher": "OpenAI",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.231063,
+      "url": "https://huggingface.co/openai/gpt-oss-120b",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": 3600000000,
+      "architecture": "MoE (Harmony format)",
+      "architecture_version": "",
+      "capabilities": [
+        "reasoning",
+        "tool_calling",
+        "structured_output",
+        "agentic"
+      ],
+      "context_length": 131072,
+      "created_at": 1796779376.2301407,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "LoRA/QLoRA via PEFT (verify)",
+      "hardware_requirements": ">=16 GB RAM fp16 / >=10 GB quantized; MXFP4 weights ~12 GB",
+      "inference_runtime": "transformers / vLLM / llama.cpp (Harmony template required)",
+      "known_limitations": [
+        "Harmony chat format must be implemented exactly",
+        "too large for the 3.8 GB sandbox; teacher/candidate on user hardware"
+      ],
+      "license": "Apache-2.0 (verify on model card)",
+      "license_url": "https://huggingface.co/openai/gpt-oss-20b",
+      "local_path": "",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "openai/gpt-oss-20b",
+      "name": "GPT-OSS 20B",
+      "origin": "third-party",
+      "parameter_count": 21000000000,
+      "publisher": "OpenAI",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.2303257,
+      "url": "https://huggingface.co/openai/gpt-oss-20b",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "encoder-decoder ASR",
+      "architecture_version": "",
+      "capabilities": [
+        "speech_to_text",
+        "translation",
+        "multilingual_asr"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.230315,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 0,
+      "fine_tuning_support": "fine-tunable",
+      "hardware_requirements": "~3 GB fp16 weights; CPU feasible slowly, GPU preferred",
+      "inference_runtime": "faster-whisper / transformers pipeline",
+      "known_limitations": [
+        "large-v3 is heavy for 4 GB RAM; use distil/base variants locally"
+      ],
+      "license": "MIT (verify on card)",
+      "license_url": "https://huggingface.co/openai/whisper-large-v3",
+      "local_path": "",
+      "modalities": [
+        "audio",
+        "text"
+      ],
+      "model_id": "openai/whisper-large-v3",
+      "name": "Whisper large-v3",
+      "origin": "third-party",
+      "parameter_count": 1550000000,
+      "publisher": "OpenAI",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "",
+      "status": "under_review",
+      "tokenizer": "",
+      "tokenizer_sha256": "",
+      "updated_at": 1796779376.239144,
+      "url": "https://huggingface.co/openai/whisper-large-v3",
+      "weight_format": ""
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.186599,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826181,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "semantic smoke baseline; NOT a capable assistant",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_final.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-000",
+      "name": "Veyra native (checkpoint_final.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "69f4a114c1a12d879ec52761a8fa02e809dd9fb7be8a8a67f7cf1c358d60afec",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.186699,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer v2 (RoPE/RMSNorm/SwiGLU/GQA/KV-cache)",
+      "architecture_version": "veyra-v2",
+      "capabilities": [
+        "language_modeling (smoke-scale)",
+        "kv_cached_generation",
+        "deterministic_seeded_generation"
+      ],
+      "context_length": 128,
+      "created_at": 1796779409.082806,
+      "dependencies": [],
+      "evaluation_results": {
+        "note": "30-step smoke run on 19 local samples; loss 5.06 -> 4.09 train. NOT a capability claim.",
+        "samples": 21,
+        "val_avg_loss": 4.3605,
+        "val_perplexity": 78.3
+      },
+      "file_size_bytes": 8859458,
+      "fine_tuning_support": "LoRA (ml/training/lora.py), DPO/GRPO utilities",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU",
+      "known_limitations": [
+        "smoke-scale training only (30 steps); coherent generation NOT demonstrated",
+        "vocab-155 tokenizer reused for pipeline verification"
+      ],
+      "license": "repository license (local training text only)",
+      "license_url": "",
+      "local_path": "checkpoints/veyra010_v2_smoke/checkpoint_final.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-010-v2-smoke",
+      "name": "Veyra-010 (VeyraPrimeV2 smoke run)",
+      "origin": "veyra-native",
+      "parameter_count": 733952,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "be95ffdbaa3f03fc2bf88c438e33048326b5a6682159fc3d1e7c768a7be7faf2",
+      "status": "loaded",
+      "tokenizer": "ByteLevel BPE vocab 155 (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779409.0828154,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt + safetensors"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.194635,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826481,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "legacy intermediate/smoke checkpoint (vocab 155 series)",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_step_10.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-legacy-checkpoint_step_10",
+      "name": "Veyra native (checkpoint_step_10.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "17aa5fd123ad86f873b988c7a039ab8e3d1fcf044c90506dc55b5b546c95a451",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.1947162,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.2026432,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826481,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "legacy intermediate/smoke checkpoint (vocab 155 series)",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_step_20.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-legacy-checkpoint_step_20",
+      "name": "Veyra native (checkpoint_step_20.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "ec6ee920ddb8f76af9ce35b8f0ff6ce0ba238eaaaf10937fd432fc3f9de16249",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.2027295,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.2106311,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826481,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "legacy intermediate/smoke checkpoint (vocab 155 series)",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_step_30.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-legacy-checkpoint_step_30",
+      "name": "Veyra native (checkpoint_step_30.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "ec7b5b92b77a50bece5c1a990ae716008f2aeb5f57fdf2259e77543de0ed060b",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.2107086,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.218936,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826481,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "legacy intermediate/smoke checkpoint (vocab 155 series)",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_step_40.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-legacy-checkpoint_step_40",
+      "name": "Veyra native (checkpoint_step_40.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "5521016393c04e71e12f8a51eefde95c6429c6d5abd041ffc9104a2904abdc92",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.2190573,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    },
+    {
+      "active_parameters": null,
+      "architecture": "decoder-only Transformer (legacy)",
+      "architecture_version": "veyra-legacy-v1",
+      "capabilities": [
+        "language_modeling (smoke-scale)"
+      ],
+      "context_length": 0,
+      "created_at": 1796779376.229333,
+      "dependencies": [],
+      "evaluation_results": {},
+      "file_size_bytes": 6826481,
+      "fine_tuning_support": "instruction tuning pipeline (ml/instruction_tuning)",
+      "hardware_requirements": "",
+      "inference_runtime": "PyTorch CPU/CUDA",
+      "known_limitations": [
+        "legacy intermediate/smoke checkpoint (vocab 155 series)",
+        "does not demonstrate reliable coherent generation (see docs)"
+      ],
+      "license": "project repository license (see repo)",
+      "license_url": "",
+      "local_path": "checkpoints/checkpoint_step_50.pt",
+      "modalities": [
+        "text"
+      ],
+      "model_id": "veyra-legacy-checkpoint_step_50",
+      "name": "Veyra native (checkpoint_step_50.pt)",
+      "origin": "veyra-native",
+      "parameter_count": 0,
+      "publisher": "Veyra Labs",
+      "quantization": "none",
+      "revision": "unpinned",
+      "sha256": "4eb6124636a1db43323565ea065efb505e84aeec765dec2a11dcae1801bef16e",
+      "status": "downloaded",
+      "tokenizer": "ByteLevel BPE (datasets/processed/tokenizer.json)",
+      "tokenizer_sha256": "c6a6bef165cf2d68eb76787acfc564ddef7a1b44011d32718089baa5112800b8",
+      "updated_at": 1796779376.2294211,
+      "url": "https://github.com/eliosmernica15/veyra-labs",
+      "weight_format": ".pt (torch)"
+    }
+  ],
+  "schema_version": 1,
+  "updated_at": 1796779409.0828714
+}

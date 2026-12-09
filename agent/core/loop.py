@@ -34,6 +34,9 @@ class AgentLoop:
         self.context = context
         self.audit = audit_logger or AuditLogger()
         self.enforcer = PermissionEnforcer(level=permission_level or task.permission_level)
+        # Single source of truth: `permissions` is an alias, never a second object
+        # that can drift from the enforcer (ASCEND-5 security reconciliation).
+        self.permissions = self.enforcer
         self.approval_system = ApprovalSystem()
         self.resource_limits = ResourceLimits(
             max_iterations=task.max_iterations,
@@ -130,6 +133,15 @@ class AgentLoop:
         return {"status": "authorized", "action": self.task.authorized_action}
 
     def execute_action(self, mock_only: bool = True) -> Dict[str, Any]:
+        if AGENT_AUTONOMOUS_EXECUTION:
+            # Absolute invariant (ASCEND-5 §12): never execute, not even mock-labelled
+            # work pretending to be real. Block loudly instead of raising mid-flow.
+            self.task.status = AgentStatus.STOPPED
+            self.task.error_message = 'AGENT_AUTONOMOUS_EXECUTION is enabled; invariant violated — execution blocked'
+            self.task.add_audit('execute_blocked_autonomous_invariant', {})
+            return {'status': 'blocked', 'executed': False,
+                    'message': 'AGENT_AUTONOMOUS_EXECUTION must remain False; execution blocked',
+                    'mock_execution_note': 'blocked by security invariant'}
         action = self.task.authorized_action or self.task.proposed_action
         if action is None:
             return {"status": "error", "message": "No authorized action to execute"}
@@ -159,8 +171,7 @@ class AgentLoop:
 
         # Real restricted execution (Phase 5)
         # CRITICAL: AGENT_AUTONOMOUS_EXECUTION must remain False - no autonomous real execution allowed
-        if AGENT_AUTONOMOUS_EXECUTION:
-            raise RuntimeError("AGENT_AUTONOMOUS_EXECUTION is enabled but must remain False for security. Real execution requires explicit user authorization per action.")
+        # (autonomous-execution invariant already enforced at method entry)
 
         if not mock_only and not self.task.mock_only and REAL_FILE_TOOLS_AVAILABLE and self.real_file_tools is not None:
             # Check resource limits before execution

@@ -46,6 +46,8 @@ dist/
 # Checkpoint files remain local with verified SHA-256; source and docs backed up.
 checkpoints/*.pt
 checkpoints/**/*.pt
+checkpoints/**/*.safetensors
+.agent_memory/*.db
 
 # Training runs / temporary outputs (unless intentionally preserved as reports)
 logs/*.log

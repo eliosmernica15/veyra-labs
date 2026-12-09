@@ -1,0 +1,59 @@
+{
+  "manifest_version": 1,
+  "generated_for": "ASCEND-5 (both uploaded plans)",
+  "cost_constraint": "$0 — no paid APIs, subscriptions, or rented compute used",
+  "network_note": "This sandbox can reach github.com, pypi.org and registry.npmjs.org only. Hugging Face was not reachable from here, so no foundation weights were downloaded; candidates are registered with feasibility computed against detected hardware.",
+  "foundation_models": [
+    {"id": "openai/gpt-oss-20b", "url": "https://huggingface.co/openai/gpt-oss-20b", "github": "https://github.com/openai/gpt-oss"},
+    {"id": "openai/gpt-oss-120b", "url": "https://huggingface.co/openai/gpt-oss-120b"},
+    {"id": "deepseek-ai/DeepSeek-V4.1-Flash", "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash", "note": "verify exact repo/config on card before any use"},
+    {"id": "google/gemma-4-26B-A4B", "url": "https://huggingface.co/google/gemma-4-26B-A4B", "docs": "https://ai.google.dev/gemma/docs"},
+    {"id": "Qwen/Qwen3-Coder-Next", "url": "https://huggingface.co/Qwen/Qwen3-Coder-Next"},
+    {"id": "microsoft/TRELLIS.2-4B", "url": "https://huggingface.co/microsoft/TRELLIS.2-4B"},
+    {"id": "openai/whisper-large-v3", "url": "https://huggingface.co/openai/whisper-large-v3", "github": "https://github.com/openai/whisper"},
+    {"id": "black-forest-labs/FLUX.1-schnell", "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"},
+    {"id": "Qwen/Qwen3-1.7B / Qwen3-4B class (CPU-feasible additions)", "url": "https://huggingface.co/Qwen"}
+  ],
+  "datasets": [
+    {"id": "nvidia/OpenCodeInstruct", "url": "https://huggingface.co/datasets/nvidia/OpenCodeInstruct", "license_as_published": "CC BY 4.0 (verify upstream rights)"},
+    {"id": "SWE-bench/SWE-smith", "url": "https://huggingface.co/datasets/SWE-bench/SWE-smith", "license_as_published": "MIT (verify upstream code licenses per-sample)"},
+    {"id": "bigcode/the-stack-v2", "url": "https://huggingface.co/datasets/bigcode/the-stack-v2", "license_as_published": "subject to project agreements; not assumed unrestricted"},
+    {"id": "nvidia/OpenMathInstruct-2", "url": "https://huggingface.co/datasets/nvidia/OpenMathInstruct-2", "license_as_published": "CC BY 4.0 (audit upstream sources)"},
+    {"id": "project-numina/NuminaMath-CoT", "url": "https://huggingface.co/datasets/project-numina/NuminaMath-CoT", "license_as_published": "Apache-2.0 (verify mixed upstream rights)"},
+    {"id": "Team-ACE/ToolACE", "url": "https://huggingface.co/datasets/Team-ACE/ToolACE", "license_as_published": "Apache-2.0"},
+    {"id": "argilla/apigen-function-calling", "url": "https://huggingface.co/datasets/argilla/apigen-function-calling", "license_as_published": "verify current version/terms"},
+    {"id": "AgentGym/AgentGym-RL-Data-ID", "url": "https://huggingface.co/datasets/AgentGym/AgentGym-RL-Data-ID", "license_as_published": "CC BY-NC 4.0 — excluded from commercial-intended pipelines"},
+    {"id": "HuggingFaceFW/fineweb-edu", "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu"}
+  ],
+  "frameworks": [
+    "https://huggingface.co/docs/transformers/index",
+    "https://huggingface.co/docs/peft/index",
+    "https://huggingface.co/docs/trl/index",
+    "https://huggingface.co/docs/datasets/index",
+    "https://huggingface.co/docs/accelerate/index",
+    "https://docs.vllm.ai/en/latest/",
+    "https://docs.sglang.ai/",
+    "https://github.com/ggml-org/llama.cpp"
+  ],
+  "agent_standards": [
+    "https://modelcontextprotocol.io/specification/latest",
+    "https://docs.langchain.com/oss/python/langgraph/overview",
+    "https://playwright.dev/python/",
+    "https://github.com/ServiceNow/BrowserGym",
+    "https://github.com/xlang-ai/OSWorld",
+    "https://github.com/web-arena-x/webarena"
+  ],
+  "benchmarks": [
+    "https://github.com/SWE-bench/SWE-bench",
+    "https://github.com/LiveCodeBench/LiveCodeBench",
+    "https://github.com/laude-institute/terminal-bench",
+    "https://github.com/ShishirPatil/gorilla/tree/main/berkeley-function-call-leaderboard",
+    "https://github.com/MMMU-Benchmark/MMMU"
+  ],
+  "three_d": [
+    "https://www.blender.org/", "https://docs.blender.org/api/current/",
+    "https://threejs.org/docs/", "https://cadquery.readthedocs.io/en/latest/",
+    "https://build123d.readthedocs.io/en/latest/", "https://www.open3d.org/docs/release/"
+  ],
+  "status": "researched/planned — none of the above were downloaded in this sandbox (network + hardware constraints); each requires the license/feasibility gates in ml/foundation and ml/data/quality.py before acquisition"
+}

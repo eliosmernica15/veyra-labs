@@ -64,3 +64,25 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA if
 - All computation local CPU; $0.
 - `AGENT_AUTONOMOUS_EXECUTION = False` preserved (verified `agent/core/config.py:24`).
 - No secrets committed; `.env` excluded; `.gitignore` protects caches / virtualenv / large binaries.
+
+## ASCEND-5 update (2026-12-09, both master plans)
+- **Modern native arch** `VeyraPrimeV2` (RoPE/RMSNorm/SwiGLU/GQA/KV-cache, deterministic seeded
+  decoding) alongside the preserved legacy model; versioned + safetensors checkpoints.
+- **Deterministic intelligence tools**: exact math engine (the `2×2` consistency fix — tool channel
+  measured 20/20 exact vs native smoke model 0/20), sandboxed code execution/debugger, procedural
+  3D/spatial math with mesh verification, hybrid retrieval, scoped persistent memory.
+- **Platform**: model registry with lifecycle/hashes, foundation catalog + feasibility, model
+  router + orchestrator + MCP, distillation (rights/verifier-gated), LoRA/DPO/GRPO, benchmarks
+  with native/tool-assisted channels kept separate, 18-section Studio, expanded API (`/api/chat`,
+  `/api/math/solve`, `/api/code/run`, `/api/memory`, `/api/retrieval/*`, `/api/registry`,
+  `/api/foundations`, `/api/hardware`, `/api/benchmarks/*`, `/api/spatial/*`, `/api/multimodal/*`,
+  `/api/orchestrator/*`, `/api/mcp/*`).
+- **Honesty boundaries (unchanged)**: native weights still do not demonstrate coherent generation;
+  no foundation weights are downloaded in the $0 sandbox (HF unreachable, 4.1 GB RAM) — candidates
+  are registered with feasibility, and every answer carries provenance
+  (native / third-party / tool-assisted / retrieved-evidence).
+- **Security**: `AGENT_AUTONOMOUS_EXECUTION=False` enforced in the loop; weights-only checkpoint
+  loading; localhost-default API; Studio approvals are explicit human clicks only.
+- Evidence: `docs/ASCEND5_FINAL_REPORT.md`, `docs/ASCEND5_PHASE0_AUDIT.md`,
+  `docs/GENERATION_RELIABILITY_AND_MATH.md`, `python scripts/ascend5_verify.py`.
+- Full suite: **207 passed** (baseline was 155 passed / 2 failed).

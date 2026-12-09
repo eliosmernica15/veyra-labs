@@ -8,6 +8,9 @@ on:
     paths:
       - .github/workflows/hosted-cpu-verify.yml
       - ml/**
+      - agent/**
+      - services/**
+      - apps/studio/**
       - scripts/hosted_cpu_verify.py
       - tests/unit/**
       - datasets/source_research_manifest.json
@@ -36,7 +39,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers numpy fastapi httpx
+          python -m pip install pytest tokenizers numpy fastapi httpx sympy pillow safetensors streamlit requests uvicorn
 
       - name: Download the pinned private artifacts
         env:
@@ -60,7 +63,7 @@ jobs:
 
       - name: Run Stage B/C regression tests
         run: |
-          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py -q
+          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py tests/unit/test_ascend5_math.py tests/unit/test_ascend5_spatial.py tests/unit/test_ascend5_memory_retrieval.py tests/unit/test_ascend5_router_registry.py tests/unit/test_ascend5_code_mcp_distill.py tests/unit/test_ascend5_benchmarks.py tests/unit/test_ascend5_model_v2.py tests/unit/test_ascend5_security.py -q
 
       - name: Verify baseline validation and fixed prompts
         if: github.event_name == 'workflow_dispatch'
