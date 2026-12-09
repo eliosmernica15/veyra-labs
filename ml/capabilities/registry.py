@@ -40,6 +40,30 @@ CAPABILITY_CATALOG: tuple[CapabilitySpec, ...] = (
     CapabilitySpec("frontier_eval", "Frontier eval harness", "ready", "ml.capabilities.frontier_eval", "Multi-suite scoring"),
     CapabilitySpec("parallel_tools", "Parallel tool calls", "ready", "ml.capabilities.parallel_tools", "Fan-out planner"),
     CapabilitySpec("context_manager", "Extended context packing", "ready", "ml.capabilities.context_manager", "Priority truncation"),
+    # Ultra / Opus-Fable-class extensions
+    CapabilitySpec("tree_of_thoughts", "Tree-of-Thoughts search", "ready", "ml.capabilities.tree_of_thoughts", "Beam branch/prune"),
+    CapabilitySpec("graph_of_thoughts", "Graph-of-Thoughts", "ready", "ml.capabilities.graph_of_thoughts", "Aggregate+refine graph"),
+    CapabilitySpec("chain_of_verification", "Chain-of-Verification", "ready", "ml.capabilities.chain_of_verification", "Draft→verify→revise"),
+    CapabilitySpec("reflexion", "Reflexion loop", "ready", "ml.capabilities.reflexion", "Act-critique-retry"),
+    CapabilitySpec("lats", "Language Agent Tree Search", "ready", "ml.capabilities.lats", "MCTS-style planning"),
+    CapabilitySpec("least_to_most", "Least-to-Most prompting", "ready", "ml.capabilities.least_to_most", "Ordered subproblems"),
+    CapabilitySpec("model_router", "Model cascade router", "ready", "ml.capabilities.model_router", "Draft→standard→deep"),
+    CapabilitySpec("calibration", "Uncertainty calibration", "ready", "ml.capabilities.calibration", "Agreement+ECE+abstain"),
+    CapabilitySpec("ensemble", "Strategy ensemble voting", "ready", "ml.capabilities.ensemble", "Multi-strategy vote"),
+    CapabilitySpec("deliberative_alignment", "Deliberative alignment", "ready", "ml.capabilities.deliberative_alignment", "Policy-before-answer"),
+    CapabilitySpec("citations", "Grounded citations", "ready", "ml.capabilities.citations", "Span-level support"),
+    CapabilitySpec("adapters", "LoRA adapter registry", "protocol", "ml.capabilities.adapters", "Specialize/merge plan"),
+    CapabilitySpec("compaction", "Context compaction", "ready", "ml.capabilities.compaction", "Long-session summary"),
+    CapabilitySpec("tool_schema", "Tool schema validation", "ready", "ml.capabilities.tool_schema", "Strict JSON args"),
+    CapabilitySpec("provenance", "Provenance audit log", "ready", "ml.capabilities.provenance", "Hash-chained events"),
+    CapabilitySpec("entropy_control", "Adaptive entropy sampling", "ready", "ml.capabilities.entropy_control", "Temp/top-p planner"),
+    CapabilitySpec("streaming_tools", "Streaming mid-flight tools", "ready", "ml.capabilities.streaming_tools", "SSE tool events"),
+    CapabilitySpec("world_model", "World-model simulator", "ready", "ml.capabilities.world_model", "Plan before act"),
+    CapabilitySpec("meta_prompting", "Meta-prompting", "ready", "ml.capabilities.meta_prompting", "Self-designed system prompts"),
+    CapabilitySpec("watermark", "Generation watermarking", "protocol", "ml.capabilities.watermark", "Soft greenlist score"),
+    CapabilitySpec("continual", "Continual learning curriculum", "ready", "ml.capabilities.continual", "Replay+EWC protocol"),
+    CapabilitySpec("batch_infer", "Batched inference", "ready", "ml.capabilities.batch_infer", "Priority packing"),
+    CapabilitySpec("kv_quant", "KV-cache quantization", "protocol", "ml.capabilities.kv_quant", "Long-context memory plan"),
 )
 
 
@@ -68,4 +92,5 @@ class CapabilityRegistry:
                 "model quality still requires trained coherent weights + data/compute."
             ),
             "autonomous_execution": False,
+            "tier": "opus-fable-class-surface",
         }

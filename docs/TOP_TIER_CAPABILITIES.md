@@ -1,23 +1,59 @@
 # Top-Tier Capability Surface
 
-Veyra now exposes a **frontier-style capability catalog** inspired by assistants such as Claude Opus / Fable.
+Veyra exposes a **frontier-style capability catalog** inspired by assistants such as Claude Opus / Fable.
 
 ## Critical honesty
 
 This is **not** a claim that local weights match Opus 5.5 / Fable 5.2 quality.
 Those models require massive proprietary data + compute. This repository implements the
 **capability contracts** (skills, memory, tools, computer-use protocol, multimodal adapters,
-reasoning orchestration, safety, eval harness) so a trained Veyra checkpoint can grow into them.
+reasoning orchestration, safety, eval harness, and ultra search algorithms) so a trained
+Veyra checkpoint can grow into them.
+
+`AGENT_AUTONOMOUS_EXECUTION` remains **False**. Tool/computer/code actions are proposals only.
 
 ## Catalog
 
-See `CapabilityRegistry` in `ml/capabilities/registry.py` (25+ capabilities).
+See `CapabilityRegistry` in `ml/capabilities/registry.py` (**45+** capabilities).
+
+### Core surface
+Skills, long-term memory, constitutional checks, multi-agent debate, speculative decoding,
+RAG, structured outputs, artifacts, thinking budget, prompt cache, safety, process rewards,
+distillation, frontier eval, parallel tools, context packing.
+
+### Ultra / Opus–Fable-class extensions
+| Module | Idea |
+|--------|------|
+| `tree_of_thoughts` | Beam branch / score / prune search |
+| `graph_of_thoughts` | Parallel approaches → aggregate → refine |
+| `chain_of_verification` | Draft → verify questions → revise |
+| `reflexion` | Act → verbal critique → retry |
+| `lats` | MCTS-style language agent tree search |
+| `least_to_most` | Ordered subproblem solving |
+| `model_router` | Draft → standard → deep cascade |
+| `calibration` | Agreement, entropy, ECE, abstain |
+| `ensemble` | Multi-strategy vote |
+| `deliberative_alignment` | Policy reasoning before answering |
+| `citations` | Span-grounded claim support |
+| `adapters` | LoRA registry / merge protocol |
+| `compaction` | Long-session history compression |
+| `tool_schema` | Strict function-call validation |
+| `provenance` | Hash-chained audit log |
+| `entropy_control` | Adaptive temperature / top-p |
+| `streaming_tools` | Mid-flight SSE tool events |
+| `world_model` | Simulate actions before executing |
+| `meta_prompting` | Self-designed system prompts |
+| `watermark` | Soft greenlist scoring |
+| `continual` | Replay buffer + curriculum + EWC |
+| `batch_infer` | Priority batch packing |
+| `kv_quant` | KV-cache quantization planner |
 
 ## Key entrypoints
 
 | Surface | Path / API |
 |---------|------------|
 | Orchestrator | `ml/capabilities/orchestrator.py` → `POST /api/v2/assistant` |
+| Ultra reasoning | `POST /api/v2/ultra` (`tot`, `cove`, `reflexion`, `got`, `ltm`, `ensemble`, `lats`, `router`) |
 | Catalog | `GET /api/v2/capabilities` |
 | Smoke eval | `POST /api/v2/eval/smoke` |
 | Skills | `datasets/skills/*.md` |
@@ -27,5 +63,7 @@ See `CapabilityRegistry` in `ml/capabilities/registry.py` (25+ capabilities).
 
 - Prompt/output safety classifier
 - Constitutional heuristic gate
+- Deliberative alignment pass
 - Code interpreter static banlist
-- Computer/browser/tool actions are **proposals only** (`AGENT_AUTONOMOUS_EXECUTION=False`)
+- Provenance hash chain for audits
+- Computer/browser/tool actions are **proposals only**

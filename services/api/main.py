@@ -259,6 +259,14 @@ class TopTierRequest(BaseModel):
     message: str
     system: str = ""
     skills_dir: Optional[str] = "datasets/skills"
+    strategy: Optional[str] = None  # tot|cove|reflexion|got|ltm|ensemble|router|deliberative
+
+
+class UltraReasonRequest(BaseModel):
+    question: str
+    mode: str = "auto"  # auto|tot|cove|reflexion|got|ltm|ensemble|lats|router
+    max_depth: int = 2
+    branches: int = 2
 
 
 @app.get("/api/health")
@@ -542,11 +550,21 @@ def advanced_capabilities():
             "verifier_ranking": True,
             "multi_agent_debate": True,
             "thinking_budget": True,
+            "tree_of_thoughts": True,
+            "graph_of_thoughts": True,
+            "chain_of_verification": True,
+            "reflexion": True,
+            "lats": True,
+            "least_to_most": True,
+            "strategy_ensemble": True,
+            "model_router": True,
+            "deliberative_alignment": True,
+            "calibration": True,
         },
         "top_tier": registry.summary(),
         "catalog": registry.list(),
         "autonomous_tool_execution": False,
-        "architectures": ["legacy", "veyra005", "veyra006"],
+        "architectures": ["legacy", "veyra005", "veyra006", "veyra007"],
         "honesty": (
             "This is a frontier-style capability surface. "
             "It is not a claim of Claude Opus / Fable weight parity."
@@ -647,6 +665,7 @@ def top_tier_assistant(req: TopTierRequest):
             generate_fn=lambda prompt: engine._generate_text(prompt, max_new_tokens=64, temperature=0.8),
             memory=memory,
             skills=skills,
+            strategy_override=req.strategy,
         )
         result = orch.respond(req.message, system=req.system)
         try:
@@ -670,6 +689,121 @@ def top_tier_assistant(req: TopTierRequest):
         }
     except Exception as exc:
         logger.error(f"Top-tier assistant error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/v2/ultra")
+def ultra_reason(req: UltraReasonRequest):
+    """Opus/Fable-class ultra reasoning modes (ToT, CoVe, Reflexion, GoT, LATS, ...)."""
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    try:
+        from ml.capabilities.chain_of_verification import ChainOfVerification
+        from ml.capabilities.ensemble import StrategyEnsemble
+        from ml.capabilities.graph_of_thoughts import GraphOfThoughts
+        from ml.capabilities.lats import LATSPlanner
+        from ml.capabilities.least_to_most import LeastToMost
+        from ml.capabilities.model_router import ModelRouter
+        from ml.capabilities.reflexion import ReflexionLoop
+        from ml.capabilities.tree_of_thoughts import TreeOfThoughts
+        from ml.reasoning.engine import AdvancedReasoningEngine
+
+        engine = AdvancedReasoningEngine(files[0])
+        gen = lambda prompt: engine._generate_text(prompt, max_new_tokens=48, temperature=0.8)
+        mode = (req.mode or "auto").lower()
+        if mode == "auto":
+            mode = "cove" if len(req.question.split()) < 20 else "tot"
+
+        if mode in {"tot", "tree_of_thoughts"}:
+            result = TreeOfThoughts(
+                gen, beam_width=max(1, req.branches), branches=max(1, req.branches), max_depth=max(1, req.max_depth)
+            ).search(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "tree_of_thoughts",
+                "final_answer": result.best_path[-1] if result.best_path else "",
+                "best_score": result.best_score,
+                "meta": result.meta,
+            }
+        if mode in {"cove", "verify"}:
+            result = ChainOfVerification(gen, max_questions=3).run(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "chain_of_verification",
+                "final_answer": result.revised,
+                "confidence": result.confidence,
+                "verifications": [
+                    {"question": v.question, "answer": v.answer, "consistent": v.consistent}
+                    for v in result.verifications
+                ],
+                "meta": result.meta,
+            }
+        if mode == "reflexion":
+            result = ReflexionLoop(gen, max_trials=3).run(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "reflexion",
+                "final_answer": result.best,
+                "best_score": result.best_score,
+                "trials": len(result.trials),
+                "meta": result.meta,
+            }
+        if mode in {"got", "graph_of_thoughts"}:
+            result = GraphOfThoughts(gen, branches=max(2, req.branches)).run(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "graph_of_thoughts",
+                "final_answer": result.final,
+                "nodes": len(result.nodes),
+                "meta": result.meta,
+            }
+        if mode in {"ltm", "least_to_most"}:
+            result = LeastToMost(gen).run(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "least_to_most",
+                "final_answer": result.final,
+                "subproblems": result.subproblems,
+                "meta": result.meta,
+            }
+        if mode == "ensemble":
+            result = StrategyEnsemble(gen).run(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "ensemble",
+                "final_answer": result.answer,
+                "strategy": result.strategy,
+                "vote_margin": result.vote_margin,
+                "meta": result.meta,
+            }
+        if mode == "lats":
+            result = LATSPlanner(
+                gen, simulations=8, branching=max(1, req.branches), max_depth=max(1, req.max_depth)
+            ).search(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "lats",
+                "final_answer": result.best_trajectory[-1] if result.best_trajectory else "",
+                "best_value": result.best_value,
+                "nodes_expanded": result.nodes_expanded,
+                "meta": result.meta,
+            }
+        if mode == "router":
+            result = ModelRouter(draft_fn=gen).route(req.question)
+            return {
+                "checkpoint": str(files[0]),
+                "mode": "router",
+                "final_answer": result.answer,
+                "tier": result.decision.tier,
+                "confidence": result.decision.confidence,
+                "attempts": result.attempts,
+            }
+        raise HTTPException(status_code=400, detail=f"Unknown ultra mode: {req.mode}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Ultra reason error: {exc}")
         raise HTTPException(status_code=500, detail=str(exc))
 
 

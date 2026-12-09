@@ -19,7 +19,10 @@ import hashlib
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import psutil
+try:
+    import psutil  # optional: used only for RSS profiling
+except ImportError:  # pragma: no cover
+    psutil = None  # type: ignore
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -146,8 +149,8 @@ class InferenceProfiler:
     ) -> Dict[str, Any]:
         model.eval()
         device = torch.device("cpu")
-        proc = psutil.Process()
-        rss_before_mb = proc.memory_info().rss / (1024 * 1024)
+        proc = psutil.Process() if psutil is not None else None
+        rss_before_mb = (proc.memory_info().rss / (1024 * 1024)) if proc is not None else 0.0
 
         t_start = time.perf_counter()
         cached_len = 0
@@ -195,7 +198,7 @@ class InferenceProfiler:
 
         decode_ms = (time.perf_counter() - t_decode_start) * 1000.0
         total_ms = (time.perf_counter() - t_start) * 1000.0
-        rss_after_mb = proc.memory_info().rss / (1024 * 1024)
+        rss_after_mb = (proc.memory_info().rss / (1024 * 1024)) if proc is not None else rss_before_mb
         decode_steps = max(1, len(generated) - 1)
 
         return {

@@ -14,7 +14,11 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 
-from safetensors.torch import load_file as safetensors_load_file, save_file as safetensors_save_file
+try:
+    from safetensors.torch import load_file as safetensors_load_file, save_file as safetensors_save_file
+except ImportError:  # pragma: no cover
+    safetensors_load_file = None  # type: ignore
+    safetensors_save_file = None  # type: ignore
 import torch
 
 from ml.models.transformer import Config as LegacyConfig, VeyraPrime
@@ -71,6 +75,8 @@ def save_safetensors_checkpoint(
         meta_path = checkpoint_dir_or_path / "metadata.json"
         train_state_path = checkpoint_dir_or_path / "train_state.pt"
 
+    if safetensors_save_file is None:
+        raise ImportError("safetensors is required to save .safetensors checkpoints; pip install safetensors")
     if not overwrite:
         for p in (weights_path, meta_path):
             if p.exists():
@@ -213,6 +219,8 @@ def _load_from_safetensors(
         if actual_sha != expected_sha:
             raise ValueError(f"Safetensors integrity SHA-256 mismatch for {weights_path}")
 
+    if safetensors_load_file is None:
+        raise ImportError("safetensors is required to load .safetensors checkpoints; pip install safetensors")
     tensors = safetensors_load_file(str(weights_path), device="cpu")
     config_dict = dict(state_meta.get("config", {}))
     arch = detect_architecture(config_dict, list(tensors.keys()))

@@ -11,15 +11,19 @@ import logging
 from pathlib import Path
 import pickle
 import random
-from typing import Any
+from typing import Any, Optional
 
 import torch
 from tokenizers import Tokenizer
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 
+from ml.models.loader import detect_architecture, save_safetensors_checkpoint
 from ml.models.transformer import VeyraPrime, Config
+from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
 from ml.path_utils import portable_path_string, resolve_portable_path
+from ml.training.experiment_tracker import ExperimentTracker
+from ml.training.schedulers import WarmupCosineScheduler
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("veyra.training")
@@ -157,6 +161,10 @@ def train(
     early_stop_patience: int | None = None,
     gradient_checkpointing: bool = False,
     model_config: Config | None = None,
+    architecture_config: Optional[Veyra005Config | Config] = None,
+    save_safetensors: bool = False,
+    experiment_tracker: Optional[ExperimentTracker] = None,
+    precision: str = "fp32",
 ):
     if checkpoint_path is not None:
         if model_path is not None or resume_from is not None:
@@ -241,15 +249,15 @@ def train(
     best_val_loss = float("inf")
     best_step = 0
     patience_left = early_stop_patience
+    use_warmup_cosine = False
     if resume_from is not None:
         logger.info(f"Resuming from checkpoint: {resume_from}")
         state = torch.load(str(resume_from), weights_only=False, map_location="cpu")
-        config = _config_from_checkpoint(state, vocab_size, config_hint)
+        config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
         _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
-        model = VeyraPrime(config)
-        model.load_state_dict(state["model_state_dict"], strict=True)
         optimizer_state = state.get("optimizer_state_dict", None)
         scheduler_state = state.get("scheduler_state_dict")
+        use_warmup_cosine = isinstance(scheduler_state, dict) and "total_steps" in scheduler_state
         completed_steps = state.get("step", 0)
         tokens_seen = state.get("meaningful_tokens_seen", 0)
         total_optimizer_steps = state.get("optimizer_steps", 0)
@@ -261,10 +269,24 @@ def train(
     elif model_path is not None:
         logger.info(f"Loading model from {model_path}")
         state = torch.load(str(model_path), weights_only=False, map_location="cpu")
-        config = _config_from_checkpoint(state, vocab_size, config_hint)
+        config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
         _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
-        model = VeyraPrime(config)
-        model.load_state_dict(state["model_state_dict"], strict=True)
+        optimizer_state = None
+        completed_steps = 0
+    elif architecture_config is not None:
+        logger.info("Initializing model from architecture_config.")
+        config = architecture_config
+        if isinstance(config, Veyra005Config):
+            from ml.training.hardware import HardwareInspector
+            feasibility = HardwareInspector.check_training_feasibility(
+                config, batch_size=batch_size, precision=precision, requested_device=str(DEVICE)
+            )
+            if not feasibility["feasible"]:
+                raise RuntimeError(f"Hardware feasibility check rejected training config: {feasibility['reason']}")
+            model = Veyra005ForCausalLM(config)
+            use_warmup_cosine = True
+        else:
+            model = VeyraPrime(config)
         optimizer_state = None
         completed_steps = 0
     else:
@@ -328,7 +350,8 @@ def train(
 
     # Use portable device (CUDA preferred, CPU fallback); config stores preferred device
     device = DEVICE  # torch.device("cuda") or torch.device("cpu")
-    config.device = device  # sync config with actual device
+    if hasattr(config, "device"):
+        config.device = str(device) if isinstance(getattr(config, "device", None), str) or isinstance(config, Veyra005Config) else device
     model.to(device)
     model.train()
     if gradient_checkpointing:
@@ -342,23 +365,35 @@ def train(
     if optimizer_state is not None:
         optimizer.load_state_dict(optimizer_state)
     total_schedule_steps = completed_steps + steps
-    scheduler = LambdaLR(
-        optimizer,
-        lr_lambda=lambda step: _cosine_warmup_lambda(
-            step,
+    if use_warmup_cosine:
+        scheduler = WarmupCosineScheduler(
+            optimizer,
+            max_lr=lr,
+            total_steps=max(1, total_schedule_steps),
             warmup_steps=warmup_steps,
-            total_steps=total_schedule_steps,
             min_lr_ratio=min_lr_ratio,
-        ),
-    )
-    if scheduler_state is not None:
-        scheduler.load_state_dict(scheduler_state)
+        )
+        if scheduler_state is not None:
+            scheduler.load_state_dict(scheduler_state)
+    else:
+        scheduler = LambdaLR(
+            optimizer,
+            lr_lambda=lambda step: _cosine_warmup_lambda(
+                step,
+                warmup_steps=warmup_steps,
+                total_steps=total_schedule_steps,
+                min_lr_ratio=min_lr_ratio,
+            ),
+        )
+        if scheduler_state is not None:
+            scheduler.load_state_dict(scheduler_state)
     scaler = torch.amp.GradScaler("cuda") if (mixed_precision and torch.cuda.is_available()) else None
     use_amp = mixed_precision and torch.cuda.is_available()
+    arch_label = getattr(config, "architecture_version", None) or getattr(config, "architecture", architecture)
     logger.info(
         "Mixed precision %s. architecture=%s warmup_steps=%s total_steps=%s",
         "enabled" if use_amp else "disabled",
-        config.architecture,
+        arch_label,
         warmup_steps,
         total_schedule_steps,
     )
@@ -486,6 +521,58 @@ def train(
             start_time, accumulation_steps, seed, resume_from or model_path,
             scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
         ))
+    if save_safetensors and losses:
+        final_state = _checkpoint_state(
+            model, optimizer, config, int(final_step), total_optimizer_steps, tokens_seen,
+            tokenizer_path, vocab_size, losses, val_losses, training_data, validation_data,
+            train_file_sha256, validation_file_sha256, losses[-1], use_amp, device,
+            start_time, accumulation_steps, seed, resume_from or model_path,
+            scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
+        )
+        meta_clean = {
+            k: v for k, v in final_state.items()
+            if k not in ("model_state_dict", "optimizer_state_dict", "scheduler_state_dict")
+        }
+        if isinstance(meta_clean.get("config"), dict) and "architecture_version" not in meta_clean["config"]:
+            meta_clean["architecture_version"] = getattr(config, "architecture_version", "veyra-004")
+        else:
+            meta_clean["architecture_version"] = (
+                final_state["config"].get("architecture_version")
+                if isinstance(final_state["config"], dict)
+                else getattr(config, "architecture_version", "veyra-004")
+            )
+        save_safetensors_checkpoint(
+            output_dir / "safetensors_final",
+            model,
+            metadata=meta_clean,
+            optimizer_state=final_state["optimizer_state_dict"],
+            scheduler_state=final_state["scheduler_state_dict"],
+            overwrite=False,
+        )
+
+    if experiment_tracker is not None and losses:
+        best_val = min((float(item["loss"]) for item in val_losses), default=None)
+        cfg_dict = config.to_dict() if hasattr(config, "to_dict") else {"architecture": getattr(config, "architecture", "legacy")}
+        experiment_tracker.log_experiment(
+            dataset_version=str(training_data.get("dataset_version", "unknown")),
+            tokenizer_version=portable_path_string(tokenizer_path) if tokenizer_path else "unknown",
+            config=cfg_dict,
+            hardware={"device": str(device), "cuda_available": torch.cuda.is_available()},
+            final_loss=losses[-1] if losses else None,
+            best_checkpoint_path=final_path.as_posix(),
+            best_val_loss=best_val,
+            steps=int(final_step),
+            tokens_seen=tokens_seen,
+            optimizer_steps=total_optimizer_steps,
+            wall_time_s=time.time() - start_time,
+            architecture_version=str(cfg_dict.get("architecture_version", getattr(config, "architecture_version", "veyra-004"))),
+            tokenizer_digest=training_data.get("tokenizer_sha256"),
+            dataset_digest=train_file_sha256,
+            optimizer_name="AdamW",
+            learning_rate=lr,
+            seed=seed,
+        )
+
     logger.info(
         f"Training complete. Final checkpoint: {final_path} (losses: {len(losses)}, "
         f"supervised tokens: {tokens_seen}, optimizer_steps: {total_optimizer_steps}, "
@@ -514,6 +601,38 @@ def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_leng
     if config.context_length != context_length:
         raise ValueError("Checkpoint and dataset context lengths do not match")
     return config
+
+
+def _build_model_from_checkpoint_state(
+    state: dict[str, Any],
+    vocab_size: int,
+    context_length: int,
+):
+    config_data = state.get("config")
+    if not isinstance(config_data, dict):
+        raise ValueError("Checkpoint has no model configuration")
+    sd = state["model_state_dict"]
+    explicit_arch = str(config_data.get("architecture_version", "")).lower()
+    if explicit_arch.startswith(("veyra-005", "veyra-006")):
+        arch = explicit_arch
+    elif explicit_arch:
+        arch = "veyra-004"
+    else:
+        arch = detect_architecture(config_data, list(sd.keys()))
+    if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
+        cfg5 = Veyra005Config.from_dict(config_data)
+        if cfg5.vocab_size != vocab_size:
+            raise ValueError("Checkpoint and dataset vocabularies do not match")
+        if cfg5.context_length != context_length:
+            raise ValueError("Checkpoint and dataset context lengths do not match")
+        m5 = Veyra005ForCausalLM(cfg5)
+        m5.load_state_dict(sd, strict=False)
+        m5.tie_weights()
+        return cfg5, m5
+    config = _config_from_checkpoint(state, vocab_size, context_length)
+    model = VeyraPrime(config)
+    model.load_state_dict(sd, strict=True)
+    return config, model
 
 
 def _validate_checkpoint_tokenizer(
@@ -568,10 +687,11 @@ def _checkpoint_state(
     seed: int,
     parent_checkpoint: Path | None,
     *,
-    scheduler: LambdaLR | None = None,
+    scheduler: Any = None,
     best_val_loss: float = float("inf"),
     best_step: int = 0,
 ) -> dict[str, Any]:
+    cfg_payload = config.to_dict() if hasattr(config, "to_dict") else {"architecture": "legacy"}
     return {
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
@@ -580,7 +700,7 @@ def _checkpoint_state(
         "optimizer_steps": optimizer_steps,
         "tokens_seen": meaningful_tokens_seen,
         "meaningful_tokens_seen": meaningful_tokens_seen,
-        "config": config.to_dict(),
+        "config": cfg_payload,
         "tokenizer_path": portable_path_string(tokenizer_path),
         "tokenizer_sha256": training_data.get("tokenizer_sha256"),
         "vocab_size": vocab_size,

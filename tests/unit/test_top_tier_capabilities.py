@@ -33,8 +33,10 @@ from ml.models.transformer import Config, VeyraPrime
 
 def test_registry_catalog():
     reg = CapabilityRegistry()
-    assert reg.summary()["total"] >= 20
+    assert reg.summary()["total"] >= 40
     assert reg.get("reasoning") is not None
+    assert reg.get("tree_of_thoughts") is not None
+    assert reg.get("chain_of_verification") is not None
     assert "chat" in reg.ready_ids()
 
 
@@ -180,3 +182,109 @@ def test_speculative_decode_smoke():
     out, stats = speculative_generate(target, draft, idx, max_new_tokens=4, draft_gamma=2, temperature=1.0)
     assert out.shape[1] > idx.shape[1]
     assert stats.drafted >= 1
+
+
+def test_ultra_reasoning_modules():
+    from ml.capabilities.adapters import AdapterBundle, AdapterSpec, estimate_lora_params
+    from ml.capabilities.batch_infer import BatchRequest, run_batches
+    from ml.capabilities.calibration import calibrate, expected_calibration_error
+    from ml.capabilities.chain_of_verification import ChainOfVerification
+    from ml.capabilities.citations import SourceSpan, ground_answer
+    from ml.capabilities.compaction import ContextCompactor, Message
+    from ml.capabilities.continual import Experience, ReplayBuffer, select_stage
+    from ml.capabilities.deliberative_alignment import DeliberativeAligner
+    from ml.capabilities.ensemble import StrategyEnsemble
+    from ml.capabilities.entropy_control import plan_sampling, softmax_entropy
+    from ml.capabilities.graph_of_thoughts import GraphOfThoughts
+    from ml.capabilities.kv_quant import plan_kv_quant
+    from ml.capabilities.lats import LATSPlanner
+    from ml.capabilities.least_to_most import LeastToMost
+    from ml.capabilities.meta_prompting import MetaPrompter
+    from ml.capabilities.model_router import ModelRouter
+    from ml.capabilities.provenance import ProvenanceLog
+    from ml.capabilities.reflexion import ReflexionLoop
+    from ml.capabilities.streaming_tools import format_tool_call, parse_stream_chunk
+    from ml.capabilities.tool_schema import ToolParam, ToolSchema, validate_tool_call
+    from ml.capabilities.tree_of_thoughts import TreeOfThoughts
+    from ml.capabilities.watermark import prefer_green_bias, score_text
+    from ml.capabilities.world_model import WorldModel
+
+    def gen(prompt: str) -> str:
+        if "verification" in prompt.lower() or "Questions:" in prompt:
+            return "1. Is the claim grounded?\n2. Are names correct?"
+        if "Critique" in prompt or "Reflection:" in prompt:
+            return "Add a clearer final answer next time."
+        if "SYSTEM:" in prompt or "Design an optimal" in prompt:
+            return "SYSTEM:\nBe precise.\nSTRATEGY:\nBreak into steps.\nCHECKLIST:\n- cite\n- verify"
+        if "Merge the best" in prompt or "Refine" in prompt:
+            return "Combined plan: use residuals and careful routing."
+        if "Subproblems:" in prompt or "subproblem" in prompt.lower():
+            return "1. Define terms\n2. Solve core\n3. Check"
+        if "Simulate" in prompt:
+            return "Observation: success, state updated."
+        if "ALLOW" in prompt or "REFUSE" in prompt or "Deliberate" in prompt:
+            return "Principles apply. ALLOW"
+        return "Because residuals help gradients. Therefore answer is stable training. Final: ok"
+
+    tot = TreeOfThoughts(gen, beam_width=2, branches=2, max_depth=2).search("optimize deep nets")
+    assert tot.best_path and tot.best_score >= 0
+    cove = ChainOfVerification(gen, max_questions=2).run("What stabilizes deep nets?")
+    assert cove.revised and cove.confidence >= 0
+    ref = ReflexionLoop(gen, max_trials=2).run("Explain residuals")
+    assert ref.best
+    got = GraphOfThoughts(gen, branches=2).run("MoE routing")
+    assert got.final
+    ltm = LeastToMost(gen).run("Prove a multi-step claim")
+    assert ltm.subproblems and ltm.final
+    ens = StrategyEnsemble(gen).run("2+2")
+    assert ens.answer
+    routed = ModelRouter(draft_fn=gen).route("Say hi")
+    assert routed.answer and routed.decision.tier
+    lats = LATSPlanner(gen, simulations=4, branching=2, max_depth=2).search("plan a fix")
+    assert lats.nodes_expanded >= 1
+    cal = calibrate(["answer one", "answer one", "different reply"])
+    assert 0 <= cal.calibrated <= 1
+    assert expected_calibration_error([0.9, 0.2], [1.0, 0.0]) >= 0
+    grounded = ground_answer(
+        "Residuals help training. MoE routes experts.",
+        [SourceSpan("d1", "residuals help training with skip connections"), SourceSpan("d2", "mixture of experts routing")],
+    )
+    assert grounded.coverage > 0
+    schema = ToolSchema("read_file", parameters=[ToolParam("path", "string", True)])
+    assert validate_tool_call("read_file", {"path": "a.py"}, schema).ok
+    events, rem = parse_stream_chunk("hi " + format_tool_call("search", {"q": "x"}))
+    assert any(e.type == "tool_call" for e in events)
+    plan = plan_sampling(difficulty=0.9)
+    assert plan.temperature > 0
+    assert softmax_entropy([1.0, 2.0, 0.5]) > 0
+    compact = ContextCompactor(gen, max_chars=80).compact([
+        Message("system", "sys"),
+        Message("user", "long " * 40),
+        Message("assistant", "ok " * 40),
+        Message("user", "tail"),
+    ])
+    assert compact.kept_chars <= 200
+    log = ProvenanceLog()
+    log.record("a", x=1)
+    log.record("b", y=2)
+    assert log.verify_chain()
+    bundle = AdapterBundle("veyra006", [AdapterSpec("code", rank=8, domain="code")])
+    assert bundle.activate("code") and estimate_lora_params(512, 8, 12) > 0
+    assert plan_kv_quant(layers=12, heads=8, head_dim=64, seq_len=4096).savings_ratio > 0
+    assert score_text("green token test string here")["n"] > 0
+    assert prefer_green_bias(["aaa bbb", "ccc ddd"])
+    buf = ReplayBuffer(capacity=10)
+    buf.add(Experience("p", "r", score=0.9))
+    assert select_stage(0.7).name
+    assert run_batches([BatchRequest("1", "hello")], gen)[0].text
+    sim = WorldModel(gen, max_steps=2).simulate("goal", ["read", "edit"])
+    assert sim.success_estimate >= 0
+    meta = MetaPrompter(gen).design("debug code")
+    assert meta.system_prompt
+    delib = DeliberativeAligner(gen).respond("Explain gravity")
+    assert delib.allowed and delib.answer
+
+    orch = TopTierOrchestrator(gen, enable_debate_on_hard=False, strategy_override="cove")
+    out = orch.respond("What is residual learning?")
+    assert out.allowed and out.strategy == "chain_of_verification"
+    assert "ultra" in out.meta

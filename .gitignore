@@ -20,6 +20,7 @@ venv3/
 env/
 env3/
 .venv/
+.vendor/
 
 # IDE / editor
 .idea/
