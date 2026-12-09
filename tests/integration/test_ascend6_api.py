@@ -105,3 +105,26 @@ def test_memory_routes_are_owner_and_user_scoped_and_resume_requeries(client):
 def test_extreme_algebra_is_rejected_instead_of_crashing(client):
     response = client.post("/api/math/solve", json={"text": "Solve " + "9" * 350 + "x + 1 = 0"})
     assert response.status_code == 400
+
+
+def test_retrieval_ingest_citations_and_validation(client, monkeypatch):
+    from ml.retrieval.engine import RetrievalEngine
+    monkeypatch.setattr(api, "_retrieval_engine", RetrievalEngine())
+    source_text = ("  Astronomy source describes starlight and telescopes. " * 35) + "final unique quasar observation"
+    response = client.post("/api/retrieval/ingest", json={"text": source_text, "source": "notes-1", "title": "Notes"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["ingested_chunks"] > 1 and len(set(data["doc_ids"])) == data["ingested_chunks"]
+    search = client.post("/api/retrieval/search", json={"query": "unique quasar observation"})
+    assert search.status_code == 200
+    hit = search.json()["hits"][0]
+    citation = hit["citation"]
+    assert citation["source_sha256"] == hashlib.sha256(source_text.encode()).hexdigest()
+    assert source_text[citation["start"]:citation["end"]].startswith(hit["text"])
+    assert hit["source"] == "notes-1" and hit["provenance"].startswith("retrieved-evidence")
+    for text in [123, " ", "x" * 200001]:
+        assert client.post("/api/retrieval/ingest", json={"text": text}).status_code == 422
+    for query in [None, " ", "x" * 4001]:
+        assert client.post("/api/retrieval/search", json={"query": query}).status_code == 422
+    for limit in [0, 51, True, "5", -1]:
+        assert client.post("/api/retrieval/search", json={"query": "quasar", "limit": limit}).status_code == 422

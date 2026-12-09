@@ -11,6 +11,7 @@ the $0 CPU box and never pretends to be semantic embeddings.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections import Counter, defaultdict
@@ -38,23 +39,34 @@ class Document:
             self.sha256 = hashlib.sha256(self.text.encode("utf-8")).hexdigest()
 
 
-def chunk_text(text: str, *, chunk_size: int = 1200, overlap: int = 150) -> List[str]:
-    if len(text) <= chunk_size:
-        return [text] if text.strip() else []
-    chunks, start = [], 0
+def _chunk_spans(text: str, *, chunk_size: int, overlap: int) -> List[tuple[int, int]]:
+    """Return trimmed, end-exclusive character offsets into the original text."""
+    if (not isinstance(chunk_size, int) or isinstance(chunk_size, bool) or chunk_size <= 0 or
+            not isinstance(overlap, int) or isinstance(overlap, bool) or not 0 <= overlap < chunk_size):
+        raise ValueError("chunk_size must be positive and overlap must be nonnegative and smaller than chunk_size")
+    spans = []
+    start = 0
     while start < len(text):
         end = min(start + chunk_size, len(text))
-        # break at a sentence/space boundary when possible
-        boundary = max(text.rfind(". ", start, end), text.rfind("\n", start, end))
-        if boundary > start + chunk_size // 2:
-            end = boundary + 1
-        chunk = text[start:end].strip()
-        if chunk:
-            chunks.append(chunk)
+        if end < len(text):
+            boundary = max(text.rfind(". ", start, end), text.rfind("\n", start, end))
+            if boundary > start + chunk_size // 2:
+                end = boundary + 1
+        left, right = start, end
+        while left < right and text[left].isspace():
+            left += 1
+        while right > left and text[right - 1].isspace():
+            right -= 1
+        if left < right:
+            spans.append((left, right))
         if end >= len(text):
             break
         start = max(start + 1, end - overlap)
-    return chunks
+    return spans
+
+
+def chunk_text(text: str, *, chunk_size: int = 1200, overlap: int = 150) -> List[str]:
+    return [text[start:end] for start, end in _chunk_spans(text, chunk_size=chunk_size, overlap=overlap)]
 
 
 class RetrievalEngine:
@@ -68,21 +80,48 @@ class RetrievalEngine:
     # -- ingestion ---------------------------------------------------------
     def add_document(self, text: str, *, source: str = "", title: str = "",
                      doc_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None) -> Document:
-        doc_id = doc_id or hashlib.sha256((source + text[:2048]).encode()).hexdigest()[:16]
+        doc_id = doc_id or hashlib.sha256(json.dumps([source, text], ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
         doc = Document(doc_id=doc_id, text=text, source=source, title=title, metadata=metadata or {})
-        if doc_id in self.documents:  # dedupe by id: keep first, report via metadata flag
-            return self.documents[doc_id]
+        if doc_id in self.documents:
+            existing = self.documents[doc_id]
+            if existing.text != text or existing.source != source:
+                raise ValueError("document ID already identifies different evidence")
+            return existing
         tokens = tokenize(text)
+        # Compute the embedding before mutating the index: a failed backend must
+        # not leave an apparently indexed but unsearchable partial document.
+        embedding = self.embed_fn(text[:4000]) if self.embed_fn is not None else None
         self.documents[doc_id] = doc
         self._tokens[doc_id] = tokens
         for term in set(tokens):
             self._df[term] += 1
-        if self.embed_fn is not None:
-            self._embeddings[doc_id] = self.embed_fn(text[:4000])
+        if embedding is not None:
+            self._embeddings[doc_id] = embedding
         return doc
 
-    def add_chunks(self, text: str, **kwargs: Any) -> List[Document]:
-        return [self.add_document(chunk, **kwargs) for chunk in chunk_text(text)]
+    def add_chunks(self, text: str, *, source: str = "", title: str = "",
+                   doc_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
+                   chunk_size: int = 1200, overlap: int = 150) -> List[Document]:
+        """Ingest distinct chunks with stable IDs and source-relative citations.
+
+        Caller-supplied ``doc_id`` identifies the parent, not every chunk. The
+        parent hash binds IDs to all source text, so re-ingestion is idempotent
+        without confusing different revisions. Offsets count Python Unicode
+        characters, not bytes; end is exclusive.
+        """
+        source_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        spans = _chunk_spans(text, chunk_size=chunk_size, overlap=overlap)
+        docs = []
+        for start, end in spans:
+            identity = [doc_id, source, source_hash, start, end]
+            chunk_id = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+            chunk_metadata = dict(metadata or {})
+            chunk_metadata["citation"] = {"parent_id": doc_id, "source_sha256": source_hash,
+                                          "start": start, "end": end,
+                                          "offset_unit": "unicode_codepoints"}
+            docs.append(self.add_document(text[start:end], source=source, title=title,
+                                          doc_id=chunk_id, metadata=chunk_metadata))
+        return docs
 
     # -- scoring -----------------------------------------------------------
     def _bm25(self, query_tokens: List[str], doc_id: str, k1: float = 1.5, b: float = 0.75) -> float:
@@ -147,6 +186,8 @@ class RetrievalEngine:
             results.append({
                 "doc_id": did, "title": doc.title, "source": doc.source,
                 "text": doc.text[:800], "sha256": doc.sha256,
+                "citation": dict(doc.metadata["citation"]) if "citation" in doc.metadata else None,
+                "text_truncated": len(doc.text) > 800,
                 "bm25": round(bm25s[did], 4), "tfidf_cosine": round(tfidfs[did], 4),
                 "embedding_cosine": round(emb_score, 4) if emb_score is not None else None,
                 "fusion_score": round(rrf, 6),

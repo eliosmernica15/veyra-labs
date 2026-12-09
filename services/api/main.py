@@ -493,8 +493,8 @@ def _get_retrieval():
 @app.post("/api/retrieval/ingest", dependencies=[Depends(require_key_if_configured)])
 def retrieval_ingest(payload: Dict[str, Any]):
     text = payload.get("text", "")
-    if not text:
-        raise HTTPException(status_code=422, detail="text is required")
+    if not isinstance(text, str) or not text.strip() or len(text) > 200_000:
+        raise HTTPException(status_code=422, detail="text must be a nonempty string of at most 200000 characters")
     docs = _get_retrieval().add_chunks(text, source=str(payload.get("source", "api")),
                                        title=str(payload.get("title", "")))
     return {"ingested_chunks": len(docs), "doc_ids": [d.doc_id for d in docs]}
@@ -502,10 +502,13 @@ def retrieval_ingest(payload: Dict[str, Any]):
 
 @app.post("/api/retrieval/search", dependencies=[Depends(require_key_if_configured)])
 def retrieval_search(payload: Dict[str, Any]):
-    query = str(payload.get("query", ""))
-    if not query:
-        raise HTTPException(status_code=422, detail="query is required")
-    hits = _get_retrieval().search(query, limit=int(payload.get("limit", 5)))
+    query = payload.get("query", "")
+    limit = payload.get("limit", 5)
+    if not isinstance(query, str) or not query.strip() or len(query) > 4000:
+        raise HTTPException(status_code=422, detail="query must be a nonempty string of at most 4000 characters")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        raise HTTPException(status_code=422, detail="limit must be an integer between 1 and 50")
+    hits = _get_retrieval().search(query, limit=limit)
     from ml.retrieval.engine import detect_contradictions
     return {"hits": hits, "contradictions": detect_contradictions(hits),
             "provenance": "retrieved-evidence (attributed; not model-generated)"}

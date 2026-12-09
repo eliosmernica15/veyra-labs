@@ -26,7 +26,7 @@ PR #7 was still open and conflicting at the last check. It was not merged. PR
 #8 carries the ASCEND-5 work and is the intended update target; no PR is merged
 by this phase. The claimed ASCEND-4 commit `a9fe6d1` remains absent in the
 available history. Existing checkpoints, datasets and prior experiment reports
-were preserved; large checkpoints remain ignored by Git.
+were preserved. New checkpoint artifacts are covered by ignore rules, but six legacy root checkpoints were already tracked in the base commit and remain tracked; ignore rules do not untrack them.
 
 A dated source-by-source research record with exact URLs and explicit unpinned
 revisions is in [`ASCEND6_RESEARCH_MANIFEST.json`](ASCEND6_RESEARCH_MANIFEST.json).
@@ -197,9 +197,14 @@ The PR #8 hosted CPU run at commit `0409467` failed during the Stage B/C
 regression step with exit code 2. The subsequent run at `dbb8e3a` failed in
 ASCEND-6 regressions. The detailed log host was unreachable from this sandbox,
 so the causes were not established from those runs. The workflow now reports
-sanitized failing test names as annotations without exposing test output, and
-may skip isolation-dependent tests when kernel namespaces or isolated SymPy
-are unavailable. GitHub reports the repository is public; its published billing
+sanitized failing test names as annotations without exposing test output.
+The later [hosted run 48224934940](https://github.com/eliosmernica15/veyra-labs/actions/runs/48224934940)
+at commit `c658d97225449cd69935e70a4b20e9ae03d7d23b` passed with namespace
+isolation required: ASCEND-6 had 108 passed and one skipped, and Stage B/C had
+69 passed and one skipped. These results apply to that commit and runner, not
+to every environment. Locally, isolation-dependent tests can skip if kernel
+namespaces or isolated SymPy are unavailable. GitHub reports the repository is
+public; its published billing
 policy states standard GitHub-hosted runners are free for public repositories:
 https://docs.github.com/en/billing/concepts/product-billing/github-actions.
 No larger runner or paid service was selected.
@@ -214,3 +219,25 @@ independent manufacturing checks. Establish authenticated per-tenant access,
 stronger execution isolation, request-stream size limits and external security
 review before any shared deployment. No paid infrastructure should be used
 without explicit authorization.
+
+## Retrieval follow-up: attributed source spans
+
+The lexical retrieval path now assigns separate, reproducible IDs to chunks,
+including when a parent ID is supplied. Search results expose the original
+source SHA-256 and end-exclusive Unicode-codepoint offsets, so a caller holding
+that exact source can independently recover the cited chunk. The result's
+`sha256` still hashes the complete chunk; `text_truncated` indicates whether
+only its first 800 characters are returned. Identical re-ingestion is deduplicated,
+while a changed source produces distinct revision-bound chunk IDs. API ingestion
+and query lengths and result counts are bounded per request. A failed embedding
+callback does not add the affected document to the index.
+
+This remains an in-memory, shared lexical index: it is not a semantic-model
+benchmark, authenticated multi-tenant storage, persistent citation archive,
+or protection from prompt injection. A source hash and offsets permit checking
+against the original, but do not prove a source is truthful, independently
+available, or trusted. The per-request limits are not a total corpus quota.
+Local verification of this follow-up (Python 3.11, CPU, tokenizers 0.23.3):
+329 tests passed and two skipped (the optional V2 smoke checkpoint was absent,
+and isolated SymPy was unavailable). The previously reported hosted run applies
+to its pinned earlier commit; it is not evidence that this follow-up passed CI.
