@@ -1,0 +1,18 @@
+# Veyra-006 advanced capability gate (platform features, not Opus parity)
+gate_id: advanced_capabilities_v1
+
+requires:
+  architecture_in: [veyra005, veyra006]
+  streaming_generate: true
+  tool_call_parse: true
+  rag_local_index: true
+  dpo_loss_finite: true
+
+thresholds:
+  # Still must pass chat coherence before claiming assistant readiness
+  inherit_coherence_gate: coherence_chat_v1
+  min_preference_accuracy_after_dpo: 0.55
+
+notes:
+  - Tool calls are parsed only; autonomous execution stays disabled
+  - MoE models need larger licensed corpora than dense 005 smoke runs

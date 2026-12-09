@@ -3,15 +3,18 @@
 Supports:
 - architecture=legacy  — Veyra-000…004 (LayerNorm, GELU, learnable pos, MHA)
 - architecture=veyra005 — RoPE, RMSNorm, SwiGLU, optional GQA, KV cache
+- architecture=veyra006 — 005 + RoPE scale, optional MoE SwiGLU, streaming generate
 """
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Iterator
 
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
+
+MODERN_ARCHITECTURES = frozenset({"veyra005", "veyra006"})
 
 
 class Config:
@@ -30,9 +33,13 @@ class Config:
         architecture: str = "legacy",
         num_kv_heads: int | None = None,
         rope_base: float = 10000.0,
+        rope_scale: float = 1.0,
         tie_embeddings: bool = True,
+        use_moe: bool = False,
+        moe_num_experts: int = 4,
+        moe_top_k: int = 2,
     ):
-        if architecture not in ("legacy", "veyra005"):
+        if architecture not in ("legacy", "veyra005", "veyra006"):
             raise ValueError(f"Unsupported architecture: {architecture!r}")
         self.vocab_size = vocab_size
         self.context_length = context_length
@@ -49,7 +56,22 @@ class Config:
         if self.num_heads % self.num_kv_heads != 0:
             raise ValueError("num_heads must be divisible by num_kv_heads")
         self.rope_base = rope_base
+        if rope_scale <= 0:
+            raise ValueError("rope_scale must be positive")
+        self.rope_scale = rope_scale
         self.tie_embeddings = tie_embeddings
+        self.use_moe = bool(use_moe and architecture == "veyra006")
+        self.moe_num_experts = moe_num_experts
+        self.moe_top_k = moe_top_k
+        if self.use_moe:
+            if moe_num_experts < 2:
+                raise ValueError("moe_num_experts must be >= 2 when MoE is enabled")
+            if not 1 <= moe_top_k <= moe_num_experts:
+                raise ValueError("moe_top_k must be in [1, moe_num_experts]")
+
+    @property
+    def is_modern(self) -> bool:
+        return self.architecture in MODERN_ARCHITECTURES
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,7 +85,11 @@ class Config:
             "architecture": self.architecture,
             "num_kv_heads": self.num_kv_heads,
             "rope_base": self.rope_base,
+            "rope_scale": self.rope_scale,
             "tie_embeddings": self.tie_embeddings,
+            "use_moe": self.use_moe,
+            "moe_num_experts": self.moe_num_experts,
+            "moe_top_k": self.moe_top_k,
         }
 
     @classmethod
@@ -71,7 +97,8 @@ class Config:
         known = {
             "vocab_size", "context_length", "embed_dim", "num_layers", "num_heads",
             "hidden_dim", "dropout", "device", "architecture", "num_kv_heads",
-            "rope_base", "tie_embeddings",
+            "rope_base", "rope_scale", "tie_embeddings", "use_moe",
+            "moe_num_experts", "moe_top_k",
         }
         kwargs = {key: data[key] for key in known if key in data}
         # Old checkpoints omit architecture → legacy path for Veyra-000…004
@@ -79,7 +106,7 @@ class Config:
         return cls(**kwargs)
 
     def param_estimate(self) -> int:
-        if self.architecture == "veyra005":
+        if self.is_modern:
             emb = self.vocab_size * self.embed_dim
             kv_dim = self.num_kv_heads * self.head_dim
             attn = (
@@ -89,7 +116,11 @@ class Config:
                 + self.embed_dim * self.embed_dim  # o
             )
             # SwiGLU: gate + up + down
-            ffn = 2 * self.embed_dim * self.hidden_dim + self.hidden_dim * self.embed_dim
+            ffn_one = 2 * self.embed_dim * self.hidden_dim + self.hidden_dim * self.embed_dim
+            if self.use_moe:
+                ffn = self.moe_num_experts * ffn_one + self.embed_dim * self.moe_num_experts
+            else:
+                ffn = ffn_one
             norms = 2 * self.embed_dim  # RMSNorm weight only
             layer = attn + ffn + norms
             head = 0 if self.tie_embeddings else self.embed_dim * self.vocab_size
@@ -120,17 +151,27 @@ class RMSNorm(nn.Module):
 class RotaryPositionalEmbedding(nn.Module):
     """RoPE applied to query/key tensors shaped (B, H, T, D)."""
 
-    def __init__(self, head_dim: int, max_len: int = 2048, base: float = 10000.0):
+    def __init__(
+        self,
+        head_dim: int,
+        max_len: int = 2048,
+        base: float = 10000.0,
+        scale: float = 1.0,
+    ):
         super().__init__()
         if head_dim % 2 != 0:
             raise ValueError("RoPE head_dim must be even")
+        if scale <= 0:
+            raise ValueError("RoPE scale must be positive")
         inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.scale = float(scale)
         self.max_len = max_len
         self._build_cache(max_len)
 
     def _build_cache(self, seq_len: int) -> None:
         t = torch.arange(seq_len, dtype=self.inv_freq.dtype, device=self.inv_freq.device)
+        t = t / self.scale  # linear position interpolation / extrapolation aid
         freqs = torch.outer(t, self.inv_freq)  # (T, D/2)
         emb = torch.cat((freqs, freqs), dim=-1)  # (T, D)
         self.register_buffer("cos_cached", emb.cos()[None, None, :, :], persistent=False)
@@ -209,7 +250,10 @@ class GroupedQueryAttention(nn.Module):
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
         self.rope = RotaryPositionalEmbedding(
-            self.head_dim, max_len=config.context_length, base=config.rope_base
+            self.head_dim,
+            max_len=config.context_length,
+            base=config.rope_base,
+            scale=getattr(config, "rope_scale", 1.0),
         )
 
     def _repeat_kv(self, x: torch.Tensor) -> torch.Tensor:
@@ -294,15 +338,66 @@ class SwiGLU(nn.Module):
         return self.dropout(self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x)))
 
 
+class MoESwiGLU(nn.Module):
+    """Top-k Mixture-of-Experts over SwiGLU experts (Veyra-006)."""
+
+    def __init__(
+        self,
+        embed_dim: int,
+        hidden_dim: int,
+        num_experts: int,
+        top_k: int,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.num_experts = num_experts
+        self.top_k = top_k
+        self.router = nn.Linear(embed_dim, num_experts, bias=False)
+        self.experts = nn.ModuleList(
+            [SwiGLU(embed_dim, hidden_dim, dropout) for _ in range(num_experts)]
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: (B, T, C)
+        router_logits = self.router(x)
+        routing_weights, selected = torch.topk(router_logits, self.top_k, dim=-1)
+        routing_weights = F.softmax(routing_weights, dim=-1)
+        output = torch.zeros_like(x)
+        flat_x = x.reshape(-1, x.shape[-1])
+        flat_out = output.reshape(-1, x.shape[-1])
+        flat_selected = selected.reshape(-1, self.top_k)
+        flat_weights = routing_weights.reshape(-1, self.top_k)
+        for expert_idx, expert in enumerate(self.experts):
+            mask = flat_selected == expert_idx
+            if not mask.any():
+                continue
+            token_indices, which_k = torch.where(mask)
+            expert_in = flat_x.index_select(0, token_indices)
+            expert_out = expert(expert_in)
+            weights = flat_weights[token_indices, which_k].unsqueeze(-1)
+            flat_out.index_add_(0, token_indices, expert_out * weights)
+        return flat_out.view_as(x)
+
+
 class TransformerBlock(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
         self.architecture = config.architecture
-        if config.architecture == "veyra005":
+        self.is_modern = config.is_modern
+        if config.is_modern:
             self.ln1 = RMSNorm(config.embed_dim)
             self.attn = GroupedQueryAttention(config)
             self.ln2 = RMSNorm(config.embed_dim)
-            self.ffn = SwiGLU(config.embed_dim, config.hidden_dim, config.dropout)
+            if config.use_moe:
+                self.ffn = MoESwiGLU(
+                    config.embed_dim,
+                    config.hidden_dim,
+                    config.moe_num_experts,
+                    config.moe_top_k,
+                    config.dropout,
+                )
+            else:
+                self.ffn = SwiGLU(config.embed_dim, config.hidden_dim, config.dropout)
         else:
             self.ln1 = nn.LayerNorm(config.embed_dim)
             self.attn = CausalSelfAttention(config)
@@ -316,7 +411,7 @@ class TransformerBlock(nn.Module):
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-        if self.architecture == "veyra005":
+        if self.is_modern:
             attn_out, present = self.attn(self.ln1(x), past_kv=past_kv, use_cache=use_cache)
             x = x + attn_out
             x = x + self.ffn(self.ln2(x))
@@ -340,7 +435,7 @@ class VeyraPrime(nn.Module):
         else:
             self.pos_embed = None
         self.blocks = nn.ModuleList([TransformerBlock(config) for _ in range(config.num_layers)])
-        if config.architecture == "veyra005":
+        if config.is_modern:
             self.ln_final = RMSNorm(config.embed_dim)
         else:
             self.ln_final = nn.LayerNorm(config.embed_dim)
@@ -405,6 +500,58 @@ class VeyraPrime(nn.Module):
         use_cache: bool = True,
     ) -> torch.Tensor:
         """Autoregressive generation from trained weights. Real inference."""
+        for _, idx in self._generate_tokens(
+            idx,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            seed=seed,
+            eos_token_id=eos_token_id,
+            pad_token_id=pad_token_id,
+            use_cache=use_cache,
+        ):
+            pass
+        return idx
+
+    def generate_stream(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int = 20,
+        temperature: float = 1.0,
+        top_k: int | None = 50,
+        top_p: float = 1.0,
+        seed: int | None = None,
+        eos_token_id: int | None = None,
+        pad_token_id: int | None = None,
+        use_cache: bool = True,
+    ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+        """Yield (next_token, full_sequence) after each decoding step."""
+        yield from self._generate_tokens(
+            idx,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            seed=seed,
+            eos_token_id=eos_token_id,
+            pad_token_id=pad_token_id,
+            use_cache=use_cache,
+        )
+
+    def _generate_tokens(
+        self,
+        idx: torch.Tensor,
+        *,
+        max_new_tokens: int,
+        temperature: float,
+        top_k: int | None,
+        top_p: float,
+        seed: int | None,
+        eos_token_id: int | None,
+        pad_token_id: int | None,
+        use_cache: bool,
+    ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
         if temperature <= 0:
             raise ValueError("temperature must be greater than zero")
         if eos_token_id is not None and not 0 <= eos_token_id < self.config.vocab_size:
@@ -414,8 +561,8 @@ class VeyraPrime(nn.Module):
         if seed is not None:
             torch.manual_seed(seed)
 
-        # KV cache only for veyra005; legacy still crops and re-forwards
-        enable_cache = use_cache and self.config.architecture == "veyra005"
+        # KV cache for modern architectures; legacy still crops and re-forwards
+        enable_cache = use_cache and self.config.is_modern
         finished = torch.zeros(idx.shape[0], dtype=torch.bool, device=idx.device)
         past_key_values = None
 
@@ -464,11 +611,10 @@ class VeyraPrime(nn.Module):
                 finished |= next_token.squeeze(1).eq(eos_token_id)
             idx = torch.cat([idx, next_token], dim=1)
             if enable_cache and idx.shape[1] > self.config.context_length:
-                # Drop cache and fall back to windowed recompute if overflow
                 past_key_values = None
+            yield next_token, idx
             if eos_token_id is not None and torch.all(finished):
                 break
-        return idx
 
     def compute_loss(self, batch: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
         x, y = batch

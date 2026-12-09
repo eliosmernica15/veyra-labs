@@ -1,0 +1,31 @@
+# Veyra-006 advanced training / post-training schedule
+run_id: veyra006_advanced
+architecture: veyra006
+model_config: ml/configs/veyra006.yaml
+
+pretrain:
+  steps: 8000
+  batch_size: 2
+  accumulation_steps: 8
+  lr: 2.0e-4
+  warmup_steps: 400
+  weight_decay: 0.1
+  mixed_precision: true
+  context_length: 4096
+  output_dir: checkpoints/veyra006_pretrain
+
+chat_sft:
+  after: coherence_gate_pass
+  output_dir: checkpoints/veyra006_chat_sft
+  max_eos_probability: 0.5
+
+dpo:
+  after: chat_gate_pass
+  beta: 0.1
+  lr: 5.0e-6
+  steps: 200
+  output_dir: checkpoints/veyra006_dpo
+
+notes:
+  - Dense fallback: set use_moe=false if VRAM limited
+  - MoE needs more tokens than dense 005 to avoid expert collapse

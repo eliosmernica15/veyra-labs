@@ -274,18 +274,25 @@ def train(
             if config.vocab_size != vocab_size or config.context_length != config_hint:
                 raise ValueError("model_config must match dataset vocab_size and context_length")
         else:
+            modern = architecture in ("veyra005", "veyra006")
             config = Config(
                 vocab_size=vocab_size,
                 context_length=config_hint,
                 architecture=architecture,
-                embed_dim=embed_dim if embed_dim is not None else (1024 if architecture == "veyra005" else 128),
-                num_layers=num_layers if num_layers is not None else (12 if architecture == "veyra005" else 4),
-                num_heads=num_heads if num_heads is not None else (16 if architecture == "veyra005" else 4),
-                num_kv_heads=num_kv_heads if num_kv_heads is not None else (
-                    4 if architecture == "veyra005" else (num_heads or 4)
+                embed_dim=embed_dim if embed_dim is not None else (1024 if modern else 128),
+                num_layers=num_layers if num_layers is not None else (
+                    16 if architecture == "veyra006" else (12 if architecture == "veyra005" else 4)
                 ),
-                hidden_dim=hidden_dim if hidden_dim is not None else (2816 if architecture == "veyra005" else 256),
+                num_heads=num_heads if num_heads is not None else (16 if modern else 4),
+                num_kv_heads=num_kv_heads if num_kv_heads is not None else (
+                    4 if modern else (num_heads or 4)
+                ),
+                hidden_dim=hidden_dim if hidden_dim is not None else (2816 if modern else 256),
                 dropout=dropout,
+                rope_scale=2.0 if architecture == "veyra006" else 1.0,
+                use_moe=(architecture == "veyra006"),
+                moe_num_experts=4,
+                moe_top_k=2,
             )
         model = VeyraPrime(config)
         optimizer_state = None
@@ -617,7 +624,7 @@ if __name__ == "__main__":
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--accumulation-steps", type=int, default=1)
     parser.add_argument("--mixed-precision", action="store_true", default=False)
-    parser.add_argument("--architecture", type=str, default="legacy", choices=["legacy", "veyra005"])
+    parser.add_argument("--architecture", type=str, default="legacy", choices=["legacy", "veyra005", "veyra006"])
     parser.add_argument("--validation-interval", type=int, default=50)
     parser.add_argument("--checkpoint-interval", type=int, default=100)
     args = parser.parse_args()

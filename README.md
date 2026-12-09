@@ -13,6 +13,17 @@ Build and evaluate a small decoder-only Transformer (VeyraPrime) locally with $0
 - Chat SFT seed: [`datasets/raw/chat_sft_seed.jsonl`](datasets/raw/chat_sft_seed.jsonl) → `scripts/prepare_chat_sft.py`; IT with EOS monitors in [`ml/instruction_tuning/instruction_train_loop.py`](ml/instruction_tuning/instruction_train_loop.py).
 - Do **not** claim Opus-class quality; promote only when `promotable_to_chat=true`.
 
+## Veyra-006 Advanced
+- MoE + RoPE scale + deeper ctx (`architecture=veyra006`) — [`ml/configs/veyra006.yaml`](ml/configs/veyra006.yaml), [`docs/VEYRA006_ADVANCED.md`](docs/VEYRA006_ADVANCED.md).
+- Streaming chat, tool-call parsing, local RAG, DPO: `ml/inference/advanced_chat.py`, `ml/training/dpo.py`, `ml/retrieval/rag.py`.
+- API: `GET /api/v2/capabilities`, `POST /api/v2/chat`, `POST /api/v2/chat/stream`.
+- Tools are **parsed only**; autonomous execution stays disabled.
+
+## Advanced reasoning logic
+- CoT + self-consistency, critique/revise, beam search, entropy-adaptive sampling, ReAct planner, task graphs, verifier ranking.
+- Docs: [`docs/ADVANCED_REASONING.md`](docs/ADVANCED_REASONING.md) — engine in [`ml/reasoning/engine.py`](ml/reasoning/engine.py).
+- API: `POST /api/v2/reason`, `POST /api/v2/decompose`.
+
 ## Project Structure
 - `ml/` — model (`transformer.py`), training loop (`train_loop.py`), tokenizer (`train_tokenizer.py`), data prep (`prepare_expanded.py`)
 - `agent/` — agent framework (`core/`, tests, security/prerequisites)

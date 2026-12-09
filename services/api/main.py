@@ -13,7 +13,7 @@ from typing import Optional, Dict, Any
 from fastapi import FastAPI, HTTPException, Request, Depends, Header, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ml.models.transformer import Config, VeyraPrime
@@ -23,7 +23,10 @@ from ml.tokenizer.train_tokenizer import load_tokenizer
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
 
-app = FastAPI(title="Veyra Labs API", version="0.2.0")
+app = FastAPI(title="Veyra Labs API", version="0.6.0")
+
+# Optional local RAG index for advanced chat (lazy)
+_rag_index = None
 
 # Security configuration
 API_HOST = os.getenv("VEYRA_API_HOST", "127.0.0.1")  # Default to localhost
@@ -223,6 +226,35 @@ class GenerateRequest(BaseModel):
     seed: Optional[int] = None
 
 
+class AdvancedChatRequest(BaseModel):
+    prompt: str
+    max_new_tokens: int = 64
+    temperature: float = 0.8
+    top_k: int = 50
+    top_p: float = 0.95
+    seed: Optional[int] = None
+    enable_tools: bool = True
+    enable_rag: bool = True
+    rag_top_k: int = 3
+    rag_root: Optional[str] = "docs"
+
+
+class ReasonRequest(BaseModel):
+    question: str
+    strategy: str = "auto"  # auto | cot | beam | react
+    samples: int = 3
+    max_new_tokens: int = 64
+    temperature: float = 0.9
+    seed: int = 0
+    revise: bool = True
+    beam_width: int = 4
+    max_react_steps: int = 4
+
+
+class DecomposeRequest(BaseModel):
+    goal: str
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "veyra-api"}
@@ -386,6 +418,196 @@ def evaluate():
     except Exception as exc:
         logger.error(f"Evaluate error: {exc}")
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+def _get_rag_index(root: str | None):
+    global _rag_index
+    if not root:
+        return None
+    root_path = Path(root)
+    if not root_path.exists():
+        return None
+    # Rebuild when root changes
+    if _rag_index is None or getattr(_rag_index, "_root", None) != str(root_path.resolve()):
+        from ml.retrieval.rag import LocalTextIndex
+        index = LocalTextIndex()
+        index.add_directory(root_path, glob="**/*.md")
+        index._root = str(root_path.resolve())  # type: ignore[attr-defined]
+        _rag_index = index
+    return _rag_index
+
+
+@app.post("/api/v2/chat")
+def advanced_chat(req: AdvancedChatRequest):
+    """Non-streaming advanced chat with optional RAG + tool-call extraction."""
+    import json
+    from ml.inference.advanced_chat import stream_chat_tokens
+
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    rag = _get_rag_index(req.rag_root) if req.enable_rag else None
+    final_event = None
+    tool_calls = []
+    try:
+        for event in stream_chat_tokens(
+            files[0],
+            req.prompt,
+            max_new_tokens=req.max_new_tokens,
+            temperature=req.temperature,
+            top_k=req.top_k,
+            top_p=req.top_p,
+            seed=req.seed,
+            rag_index=rag,
+            rag_top_k=req.rag_top_k,
+            enable_tools=req.enable_tools,
+        ):
+            if event["type"] == "tool_calls":
+                tool_calls = event["calls"]
+            if event["type"] == "final":
+                final_event = event
+    except Exception as exc:
+        logger.error(f"Advanced chat error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+    if final_event is None:
+        raise HTTPException(status_code=500, detail="Generation produced no final event")
+    return {
+        "checkpoint": str(files[0]),
+        "output": final_event["output"],
+        "raw_output": final_event["raw_output"],
+        "tool_calls": tool_calls,
+        "retrieved": final_event.get("retrieved", []),
+        "architecture": final_event.get("architecture"),
+        "step": final_event.get("step"),
+        "note": "Tool calls are parsed only; autonomous execution remains disabled",
+    }
+
+
+@app.post("/api/v2/chat/stream")
+def advanced_chat_stream(req: AdvancedChatRequest):
+    """NDJSON streaming advanced chat (token / tool_calls / final events)."""
+    import json
+    from ml.inference.advanced_chat import stream_chat_tokens
+
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    rag = _get_rag_index(req.rag_root) if req.enable_rag else None
+
+    def event_stream():
+        try:
+            for event in stream_chat_tokens(
+                files[0],
+                req.prompt,
+                max_new_tokens=req.max_new_tokens,
+                temperature=req.temperature,
+                top_k=req.top_k,
+                top_p=req.top_p,
+                seed=req.seed,
+                rag_index=rag,
+                rag_top_k=req.rag_top_k,
+                enable_tools=req.enable_tools,
+            ):
+                yield json.dumps(event, default=str) + "\n"
+        except Exception as exc:
+            yield json.dumps({"type": "error", "detail": str(exc)}) + "\n"
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+
+
+@app.get("/api/v2/capabilities")
+def advanced_capabilities():
+    return {
+        "version": "veyra006-advanced-logic",
+        "streaming": True,
+        "rag": True,
+        "tool_call_parsing": True,
+        "dpo_training": True,
+        "moe": True,
+        "reasoning": {
+            "cot_self_consistency": True,
+            "critique_revise": True,
+            "beam_search": True,
+            "entropy_adaptive_sampling": True,
+            "react_planner": True,
+            "task_graph": True,
+            "verifier_ranking": True,
+        },
+        "autonomous_tool_execution": False,
+        "architectures": ["legacy", "veyra005", "veyra006"],
+    }
+
+
+@app.post("/api/v2/reason")
+def advanced_reason(req: ReasonRequest):
+    """Multi-strategy reasoning: CoT consistency / beam / ReAct."""
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    try:
+        from ml.reasoning.engine import AdvancedReasoningEngine
+        engine = AdvancedReasoningEngine(files[0])
+        kwargs = {
+            "max_new_tokens": req.max_new_tokens,
+        }
+        if req.strategy in {"auto", "cot", "cot_self_consistency", "consistency"}:
+            kwargs.update({
+                "samples": req.samples,
+                "temperature": req.temperature,
+                "seed": req.seed,
+                "revise": req.revise,
+            })
+        elif req.strategy in {"beam", "beam_search"}:
+            kwargs.update({"beam_width": req.beam_width})
+        elif req.strategy == "react":
+            kwargs.update({
+                "max_steps": req.max_react_steps,
+                "seed": req.seed,
+            })
+        # For auto, engine picks; pass overlapping kwargs carefully
+        if req.strategy == "auto":
+            result = engine.reason(req.question, strategy="auto", samples=req.samples,
+                                  max_new_tokens=req.max_new_tokens, temperature=req.temperature,
+                                  seed=req.seed, revise=req.revise)
+        else:
+            result = engine.reason(req.question, strategy=req.strategy, **kwargs)
+        payload = {
+            "checkpoint": str(files[0]),
+            "question": result.question,
+            "final_answer": result.final_answer,
+            "confidence": result.confidence,
+            "mode": result.mode,
+            "candidates": result.candidates,
+            "critique": result.critique,
+            "verifier_scores": result.verifier_scores,
+            "meta": result.meta,
+        }
+        if result.react is not None:
+            payload["react"] = {
+                "completed": result.react.completed,
+                "final_answer": result.react.final_answer,
+                "steps": [
+                    {
+                        "thought": step.thought,
+                        "action": step.action_text,
+                        "tools": [{"name": c.name, "arguments": c.arguments} for c in step.tool_calls],
+                        "observation": step.observation,
+                        "answer": step.answer,
+                    }
+                    for step in result.react.steps
+                ],
+            }
+        return payload
+    except Exception as exc:
+        logger.error(f"Reason error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/v2/decompose")
+def decompose_goal(req: DecomposeRequest):
+    from ml.reasoning.task_graph import decompose_goal as _decompose
+    graph = _decompose(req.goal)
+    return graph.summary()
 
 
 if __name__ == "__main__":
