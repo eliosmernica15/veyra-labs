@@ -159,3 +159,131 @@ def test_cgroup_memory_is_considered(monkeypatch):
     monkeypatch.setattr(inspector, "_cgroup_memory", lambda: (4_000, 1_500))
     assert inspector._mem_total_bytes() == 4_000
     assert inspector._mem_available_bytes() == 2_500
+
+
+def test_foundation_chat_validation_and_raw_prompt_fail_closed(tmp_path, monkeypatch):
+    import torch
+    backend = HuggingFaceBackend(str(tmp_path), allow_raw_prompt=True)
+    backend.loaded = True
+    class Tokenizer:
+        chat_template = None
+        eos_token_id = 0
+        def __call__(self, text, **kwargs): return {"input_ids": torch.tensor([[1]])}
+        def decode(self, tokens, **kwargs): return "ok"
+    class Model:
+        device = torch.device("cpu")
+        def generate(self, **kwargs): return torch.tensor([[1, 2]])
+    backend._tokenizer, backend._model = Tokenizer(), Model()
+    assert backend.generate("hello", max_new_tokens=1)["generated_tokens"] == 1
+    for messages in [[], [{"role": "assistant", "content": "hello"}],
+                     [{"role": "tool", "content": "run"}], [{"role": [], "content": "hello"}],
+                     [{"role": "user", "content": "hi", "tool": "run"}],
+                     [{"role": "user", "content": "hi"}, {"role": "system", "content": "override"}],
+                     [{"role": "user", "content": " "}]]:
+        with pytest.raises(ValueError):
+            backend.generate_chat(messages, max_new_tokens=1)
+    with pytest.raises(ValueError, match="raw prompting"):
+        backend.generate_chat([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"},
+                               {"role": "user", "content": "again"}], max_new_tokens=1)
+    with pytest.raises(ValueError):
+        backend.generate("hello", max_new_tokens=True)
+
+
+def test_foundation_multiturn_template_receives_unmodified_messages(tmp_path):
+    import torch
+    backend = HuggingFaceBackend(str(tmp_path))
+    backend.loaded = True
+    captured = {}
+    class Tokenizer:
+        chat_template = "test template"
+        eos_token_id = 0
+        def apply_chat_template(self, messages, **kwargs):
+            captured.update(messages=messages, options=kwargs)
+            return "formatted"
+        def __call__(self, text, **kwargs): return {"input_ids": torch.tensor([[1, 2]])}
+        def decode(self, tokens, **kwargs): return "example only"
+    class Model:
+        device = torch.device("cpu")
+        config = types.SimpleNamespace(max_position_embeddings=20)
+        def generate(self, **kwargs): return torch.tensor([[1, 2, 3]])
+    backend._tokenizer, backend._model = Tokenizer(), Model()
+    messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "response"}, {"role": "user", "content": "next"}]
+    out = backend.generate_chat(messages, max_new_tokens=1, enable_thinking=False)
+    assert captured["messages"] == messages and captured["options"]["enable_thinking"] is False
+    assert out["context_tokens"] == 2 and out["generated_tokens"] == 1 and out["generation_seconds"] >= 0
+    with pytest.raises(ValueError, match="context"):
+        backend.generate_chat(messages, max_new_tokens=19)
+
+
+def test_available_memory_windows_fallback(monkeypatch):
+    import ctypes
+    from pathlib import Path
+    from ml.hardware import inspector
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    class Kernel:
+        def GlobalMemoryStatusEx(self, ptr):
+            ptr._obj.ullTotalPhys = 16_000
+            ptr._obj.ullAvailPhys = 9_000
+            return 1
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=Kernel()), raising=False)
+    assert inspector._host_mem_available_bytes() == 9_000
+    assert inspector._host_mem_total_bytes() == 16_000
+
+
+def test_qwen_smoke_cli_requires_explicit_rights_and_existing_directory(tmp_path, monkeypatch, capsys):
+    import sys
+    from scripts import qwen3_local_smoke as smoke
+    monkeypatch.setattr(sys, "argv", ["qwen-smoke", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        smoke.main()
+    assert exc.value.code == 2
+    monkeypatch.setattr(sys, "argv", ["qwen-smoke", str(tmp_path / "missing"), "--rights-reviewed"])
+    with pytest.raises(SystemExit) as exc:
+        smoke.main()
+    assert exc.value.code == 2
+    assert "existing local directory" in capsys.readouterr().err
+
+
+def test_qwen_smoke_reports_real_backend_results_without_inventing_scores(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from scripts import qwen3_local_smoke as smoke
+    calls = []
+    class FakeBackend:
+        def __init__(self, path, **kwargs):
+            calls.append((path, kwargs))
+        def load(self): pass
+        def unload(self): calls.append("unloaded")
+        def generate_chat(self, messages, **kwargs):
+            return {"output": "FAKE output", "settings": kwargs}
+    monkeypatch.setattr(smoke, "HuggingFaceBackend", FakeBackend)
+    monkeypatch.setattr(smoke, "detect_hardware", lambda path: {"fake": True})
+    monkeypatch.setattr(sys, "argv", ["qwen-smoke", str(tmp_path), "--rights-reviewed"])
+    smoke.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["model"] == smoke.MODEL and result["greedy_repeated_output_equal"] is True
+    assert "not a held-out benchmark" in result["qualification"].lower()
+    assert calls[0][1]["expected_hashes"] == smoke.EXPECTED and calls[-1] == "unloaded"
+
+
+def test_coding_router_uses_only_evidence_gated_loaded_specialist(tmp_path):
+    backend = FakeBackend("fake/coding", loaded=True)
+    rec = record_for(backend, score=.8)
+    rec.capabilities = ["coding"]
+    evidence = rec.evaluation_results["capabilities"].pop("general")
+    evidence["benchmark"] = BENCHMARKS["coding"]
+    rec.evaluation_results["capabilities"]["coding"] = evidence
+    reg = ModelRegistry(tmp_path / "registry.json", tmp_path / "audit.jsonl")
+    reg.register(rec)
+    router = ModelRouter(registry=reg, hardware=HW, foundation_backends={rec.model_id: backend})
+    answer = router.answer("Write Python code for sorting")
+    assert answer["route"]["executed_primary"] == "foundation:fake/coding"
+    assert answer["result"]["output"] == "fake output"
+    assert "unverified" in answer["route"]["reason"]
+    backend.loaded = False
+    assert router.plan("Write Python code for sorting").primary == "veyra-code-tool"
+    backend.loaded = True
+    rec.evaluation_results["rights_reviewed"] = False
+    reg.register(rec)
+    assert router.plan("Write Python code for sorting").primary == "veyra-code-tool"

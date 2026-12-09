@@ -17,6 +17,7 @@ import gc
 import hashlib
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -108,7 +109,8 @@ class HuggingFaceBackend:
         except ImportError as exc:
             raise FoundationUnavailable("transformers/torch are not installed; no model was loaded") from exc
         kwargs: Dict[str, Any] = {"trust_remote_code": False, "local_files_only": True}
-        model_kwargs: Dict[str, Any] = {**kwargs, "use_safetensors": True, "device_map": self.device_map}
+        model_kwargs: Dict[str, Any] = {**kwargs, "use_safetensors": True, "device_map": self.device_map,
+                                        "torch_dtype": "auto"}
         if self.quantization:
             try:
                 from transformers import BitsAndBytesConfig
@@ -144,17 +146,44 @@ class HuggingFaceBackend:
 
     def generate(self, prompt: str, *, max_new_tokens: int = 128, temperature: float = 0.7,
                  seed: Optional[int] = None, system: Optional[str] = None) -> Dict[str, Any]:
-        if not 1 <= max_new_tokens <= 4096 or not 0 <= temperature <= 2:
+        messages = ([{"role": "system", "content": system}] if system is not None else [])
+        messages.append({"role": "user", "content": prompt})
+        return self.generate_chat(messages, max_new_tokens=max_new_tokens, temperature=temperature, seed=seed)
+
+    def generate_chat(self, messages: List[Dict[str, str]], *, max_new_tokens: int = 128,
+                      temperature: float = 0.7, seed: Optional[int] = None,
+                      enable_thinking: Optional[bool] = None) -> Dict[str, Any]:
+        """Generate from a bounded, explicitly supplied conversation; never execute tools.
+
+        `enable_thinking` is forwarded only when explicitly supplied. Its
+        semantics are model-template-specific and must be validated per model.
+        """
+        if (isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or
+                not 1 <= max_new_tokens <= 4096 or isinstance(temperature, bool) or
+                not isinstance(temperature, (int, float)) or not 0 <= temperature <= 2):
             raise ValueError("invalid generation parameters")
+        if enable_thinking is not None and not isinstance(enable_thinking, bool):
+            raise ValueError("enable_thinking must be a boolean or None")
+        if (not isinstance(messages, list) or not 1 <= len(messages) <= 100 or
+                any(not isinstance(m, dict) or set(m) != {"role", "content"} or
+                    not isinstance(m["role"], str) or m["role"] not in {"system", "user", "assistant"} or
+                    not isinstance(m["content"], str) or not m["content"].strip() for m in messages) or
+                sum(len(m["content"]) for m in messages) > 200_000 or
+                any(m["role"] == "system" for m in messages[1:]) or messages[-1]["role"] != "user"):
+            raise ValueError("messages must be bounded text-only system/user/assistant messages ending with a user")
         self.load()
         assert self._model is not None and self._tokenizer is not None
         import torch
-        messages: List[Dict[str, str]] = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
         template = bool(getattr(self._tokenizer, "chat_template", None))
-        text = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) if template else prompt
+        if template:
+            template_args: Dict[str, Any] = {"tokenize": False, "add_generation_prompt": True}
+            if enable_thinking is not None:
+                template_args["enable_thinking"] = enable_thinking
+            text = self._tokenizer.apply_chat_template(messages, **template_args)
+        else:
+            if len(messages) != 1 or enable_thinking is not None:
+                raise ValueError("raw prompting supports only one user message without template options")
+            text = messages[0]["content"]
         inputs = self._tokenizer(text, return_tensors="pt", add_special_tokens=not template)
         token_count = int(inputs["input_ids"].shape[-1])
         config = getattr(self._model, "config", None)
@@ -171,6 +200,7 @@ class HuggingFaceBackend:
         if temperature > 0:
             kwargs["temperature"] = temperature
         # torch global RNG is protected for deterministic concurrent calls.
+        started = time.perf_counter()
         with _GENERATION_LOCK, torch.no_grad():
             devices = list(range(torch.cuda.device_count())) if torch.cuda.is_available() else []
             scope = torch.random.fork_rng(devices=devices) if seed is not None else contextlib.nullcontext()
@@ -178,6 +208,7 @@ class HuggingFaceBackend:
                 if seed is not None:
                     torch.manual_seed(int(seed))
                 out = self._model.generate(**inputs, **kwargs)
+        elapsed = time.perf_counter() - started
         new_tokens = out[0][inputs["input_ids"].shape[1]:]
         return {"output": self._tokenizer.decode(new_tokens, skip_special_tokens=True),
                 "model_id": self.source_model_id or "unknown local model", "local_path": self.model_id_or_path,
@@ -185,4 +216,6 @@ class HuggingFaceBackend:
                 "artifact_sha256": dict(self.artifact_hashes), "chat_template_used": template,
                 "provenance": "third_party_foundation",
                 "context_tokens": token_count, "context_limit": context_limit,
-                "settings": {"max_new_tokens": max_new_tokens, "temperature": temperature, "seed": seed}}
+                "generated_tokens": int(new_tokens.shape[-1]), "generation_seconds": elapsed,
+                "settings": {"max_new_tokens": max_new_tokens, "temperature": temperature,
+                             "seed": seed, "enable_thinking": enable_thinking}}

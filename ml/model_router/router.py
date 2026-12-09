@@ -100,11 +100,18 @@ class ModelRouter:
                 reason="geometry request handled by exact spatial math; visual 3D generation requires a GPU specialist (registered, not loaded)",
                 fallbacks=["blender/cadquery script generation"])
         if intent == "coding":
+            fid = self._local_foundation("coding", required_context_tokens=context_tokens)
+            if fid:
+                return RoutePlan(intent="coding", primary=f"foundation:{fid}",
+                                 provenance=f"third-party foundation ({fid})",
+                                 reason="loaded coding backend met rights, hardware, pinned-artifact and held-out evaluation gates; generated code is unverified",
+                                 fallbacks=["veyra-native"],
+                                 diagnostics={"foundation_exclusions": self._foundation_diagnostics})
             return RoutePlan(
                 intent="coding", primary="veyra-code-tool",
                 provenance="tool-assisted (controlled code execution/analysis)",
-                reason="code requests are analysed and executed in the sandbox; generation itself is reported with its true source",
-                fallbacks=["foundation-coding-backend(if local)", "veyra-native"])
+                reason="no approved coding model is loaded; structured code execution requires a separate request",
+                fallbacks=["veyra-native"], diagnostics={"foundation_exclusions": self._foundation_diagnostics})
         if intent == "vision":
             return RoutePlan(
                 intent="vision", primary="veyra-vision-inspector",
