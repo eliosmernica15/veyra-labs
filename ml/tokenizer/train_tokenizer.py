@@ -9,12 +9,17 @@ from pathlib import Path
 from tokenizers import Tokenizer, models, trainers, pre_tokenizers, processors, decoders
 
 
-def train_tokenizer(raw_path: Path, vocab_size: int = 4096) -> Tokenizer:
+def train_tokenizer(raw_path: Path, vocab_size: int = 4096, *, allow_synthetic: bool = False) -> Tokenizer:
+    """Train a ByteLevel BPE tokenizer. The synthetic smoke-test fallback is
+    now opt-in only (``allow_synthetic=True``): production tokenizers must
+    never silently train on invented text (ASCEND-5 honesty fix)."""
     # Read raw text
     text = raw_path.read_text(encoding="utf-8", errors="ignore") if raw_path.is_file() else ""
-    # If empty, create a minimal synthetic dataset for smoke tests
+    if len(text) < 200 and not allow_synthetic:
+        raise ValueError(
+            f"raw corpus at {raw_path} is only {len(text)} chars; refusing the synthetic "
+            "fallback. Pass allow_synthetic=True only for smoke tests with a tiny vocab.")
     if len(text) < 200:
-        # Synthetic public-domain style text for smoke testing
         text = (
             "The quick brown fox jumps over the lazy dog. " * 30
             + "In science we investigate phenomena through observation and experiment. " * 20
@@ -48,7 +53,21 @@ def save_tokenizer(tokenizer: Tokenizer, out_path: Path) -> None:
 
 
 def load_tokenizer(path: Path) -> Tokenizer:
-    return Tokenizer.from_file(str(path))
+    # Stored paths may use another platform's separators (e.g. checkpoints
+    # recorded on Windows: datasets\processed\tokenizer.json). Resolve them.
+    from ml.path_utils import resolve_portable_path
+    resolved = resolve_portable_path(path)
+    return Tokenizer.from_file(str(resolved))
+
+
+def tokenizer_sha256(path: Path) -> str:
+    import hashlib
+    from ml.path_utils import resolve_portable_path
+    digest = hashlib.sha256()
+    with resolve_portable_path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,163 @@
+{
+  "generated_at_utc": "2026-12-09T03:27:29.727021+00:00",
+  "hardware": {
+    "platform": "Linux-6.1.158+-x86_64-with-glibc2.36",
+    "python": "3.11.2",
+    "cpu_logical_threads": 2,
+    "cpu_physical_cores": 1,
+    "ram_bytes": 4131278848,
+    "ram_available_bytes": 3755048960,
+    "disk_free_bytes": 7787524096,
+    "gpu": {
+      "available": false,
+      "name": null,
+      "vram_bytes": null,
+      "tool": null
+    },
+    "cost_constraint": "$0 \u2014 no paid inference/training infrastructure",
+    "torch": {
+      "version": "2.6.0+cu124",
+      "cuda_available": false,
+      "threads": 1
+    },
+    "summary": "2 threads, 4.1 GB RAM, no GPU detected (CPU-only), disk free 7.8 GB"
+  },
+  "registry": {
+    "total": 23,
+    "by_status": {
+      "under_review": 16,
+      "downloaded": 6,
+      "loaded": 1
+    },
+    "by_origin": {
+      "third-party": 16,
+      "veyra-native": 7
+    }
+  },
+  "autonomous_execution": false,
+  "note": "Registry lifecycle status is not proof of a loaded process or model capability.",
+  "sandbox_probe": {
+    "status": "completed",
+    "isolation": "linux_namespaces",
+    "timeout": false,
+    "duration_seconds": 0.06514335300016683
+  },
+  "math_tool_assisted": {
+    "channel": "tool-assisted",
+    "n": 20,
+    "correct": 20,
+    "accuracy": 1.0,
+    "by_op": {
+      "multiply_2digit": {
+        "n": 3,
+        "correct": 3
+      },
+      "multiply_3digit": {
+        "n": 3,
+        "correct": 3
+      },
+      "multiply_big": {
+        "n": 3,
+        "correct": 3
+      },
+      "divide_exact": {
+        "n": 3,
+        "correct": 3
+      },
+      "percent": {
+        "n": 3,
+        "correct": 3
+      },
+      "linear_equation": {
+        "n": 3,
+        "correct": 3
+      },
+      "canonical": {
+        "n": 2,
+        "correct": 2
+      }
+    },
+    "seed": 12345
+  },
+  "coding_reference_solutions_not_model_generation": {
+    "channel": "tool-assisted (sandboxed execution)",
+    "n": 5,
+    "passed": 5,
+    "pass_rate": 1.0,
+    "rows": [
+      {
+        "id": "add",
+        "status": "completed",
+        "passed": true,
+        "stderr": ""
+      },
+      {
+        "id": "is_even",
+        "status": "completed",
+        "passed": true,
+        "stderr": ""
+      },
+      {
+        "id": "reverse_string",
+        "status": "completed",
+        "passed": true,
+        "stderr": ""
+      },
+      {
+        "id": "max_of_list",
+        "status": "completed",
+        "passed": true,
+        "stderr": ""
+      },
+      {
+        "id": "factorial",
+        "status": "completed",
+        "passed": true,
+        "stderr": ""
+      }
+    ]
+  },
+  "symbolic_derivative": {
+    "status": "success",
+    "operation": "derivative",
+    "expression": "x**2 + 3*x",
+    "result": "2*x + 3",
+    "answer": "2*x + 3",
+    "verified": null,
+    "engine": "sympy 1.14.0",
+    "verification": "CAS output; no independent formal proof performed",
+    "provenance": "tool-assisted (symbolic engine SymPy, isolated worker)"
+  },
+  "units": {
+    "status": "success",
+    "operation": "convert_units",
+    "answer": "100 km/h = 27.77777778 m/s",
+    "result": 27.77777777777778,
+    "verified": true,
+    "provenance": "tool_verified",
+    "verification": "conversion round trip checked"
+  },
+  "cube_roundtrips": {
+    "ply": {
+      "valid": true,
+      "triangles": 12,
+      "volume": 8.0
+    },
+    "glb_welded": {
+      "valid": true,
+      "triangles": 12,
+      "volume": 8.0
+    },
+    "3mf": {
+      "valid": true,
+      "triangles": 12,
+      "volume": 8.0
+    }
+  },
+  "viewer_bundle_sha256": "fec1aa80b2a295486123ed7fae57794716f5b34f652c669106dbec3d7273ece2",
+  "limits": [
+    "Basic mesh checks do not detect self-intersections or certify manufacturing.",
+    "Linux namespaces are defense in depth, not a multi-tenant security boundary.",
+    "No third-party foundation inference or CAD STEP export is tested by this script."
+  ]
+}

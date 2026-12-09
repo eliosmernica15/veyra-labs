@@ -176,56 +176,64 @@ class VeyraPrime(nn.Module):
                  temperature: float = 1.0, top_k: int | None = 50,
                  top_p: float = 1.0, seed: int | None = None,
                  eos_token_id: int | None = None,
-                 pad_token_id: int | None = None) -> torch.Tensor:
-        """Autoregressive generation from trained weights. Real inference."""
-        if temperature <= 0:
-            raise ValueError("temperature must be greater than zero")
+                 pad_token_id: int | None = None,
+                 repetition_penalty: float = 1.0) -> torch.Tensor:
+        """Autoregressive generation. temperature=0 is greedy (deterministic);
+        seed uses a dedicated Generator (global RNG untouched) so identical
+        (seed, settings) reproduce exactly — ASCEND-5 section 7."""
+        if temperature < 0:
+            raise ValueError("temperature must be >= 0 (0 means greedy)")
+        if repetition_penalty <= 0:
+            raise ValueError("repetition_penalty must be > 0")
         if eos_token_id is not None and not 0 <= eos_token_id < self.config.vocab_size:
             raise ValueError(f"eos_token_id must be in [0, {self.config.vocab_size})")
         if pad_token_id is not None and not 0 <= pad_token_id < self.config.vocab_size:
             raise ValueError(f"pad_token_id must be in [0, {self.config.vocab_size})")
+        generator = torch.Generator(device=idx.device)
         if seed is not None:
-            torch.manual_seed(seed)
-        finished = torch.zeros(idx.shape[0], dtype=torch.bool, device=idx.device)
-        for _ in range(max_new_tokens):
-            # Crop to context window
-            idx_cond = idx if idx.shape[1] <= self.config.context_length else idx[:, -self.config.context_length:]
-            logits = self.forward(idx_cond)  # (B, T, V)
-            logits = logits[:, -1, :] / temperature  # (B, V)
-            # Top-k filtering
-            if top_k is not None and top_k > 0:
-                v = logits.size(-1)
-                k_actual = min(top_k, v)
-                values, _ = torch.topk(logits, k_actual, dim=-1)
-                min_val = values[:, -1].unsqueeze(-1)
-                logits = torch.where(logits < min_val, torch.tensor(float("-inf"), device=logits.device), logits)
-            # Top-p (nucleus) filtering — simplified to avoid dtype issue
-            if top_p < 1.0:
-                sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
-                sorted_probs = F.softmax(sorted_logits, dim=-1)
-                cumsum = sorted_probs.cumsum(dim=-1)
-                sorted_indices_to_remove = cumsum > top_p
-                sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
-                sorted_indices_to_remove[..., 0] = False
-                # Direct indexing for batch size 1 (typical for generation)
-                for b in range(logits.size(0)):
-                    sorted_idx = sorted_indices[b]
-                    remove_mask = sorted_indices_to_remove[b]
-                    # Set removed vocab positions to -inf directly
-                    delete_indices = sorted_idx[remove_mask]
-                    if delete_indices.numel() > 0:
-                        logits[b, delete_indices] = float("-inf")
-            probs = F.softmax(logits, dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1)  # (B, 1)
-            if eos_token_id is not None:
-                fill_token_id = eos_token_id if pad_token_id is None else pad_token_id
-                fill = torch.full_like(next_token, fill_token_id)
-                next_token = torch.where(finished.unsqueeze(1), fill, next_token)
-                finished |= next_token.squeeze(1).eq(eos_token_id)
-            idx = torch.cat([idx, next_token], dim=1)
-            if eos_token_id is not None and torch.all(finished):
-                break
-        return idx
+            generator.manual_seed(int(seed))
+        was_training = self.training
+        self.eval()
+        try:
+            finished = torch.zeros(idx.shape[0], dtype=torch.bool, device=idx.device)
+            for _ in range(max_new_tokens):
+                idx_cond = idx if idx.shape[1] <= self.config.context_length else idx[:, -self.config.context_length:]
+                logits = self.forward(idx_cond)[:, -1, :].clone()  # (B, V)
+                if repetition_penalty != 1.0:
+                    for b in range(idx.shape[0]):
+                        seen = torch.unique(idx[b])
+                        vals = logits[b, seen]
+                        logits[b, seen] = torch.where(vals > 0, vals / repetition_penalty, vals * repetition_penalty)
+                if temperature == 0:
+                    next_token = torch.argmax(logits, dim=-1, keepdim=True)
+                else:
+                    logits = logits / temperature
+                    if top_k is not None and top_k > 0:
+                        k_actual = min(top_k, logits.size(-1))
+                        values, _ = torch.topk(logits, k_actual, dim=-1)
+                        min_val = values[:, -1].unsqueeze(-1)
+                        logits = torch.where(logits < min_val, torch.tensor(float("-inf"), device=logits.device), logits)
+                    if top_p < 1.0:
+                        sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
+                        sorted_probs = F.softmax(sorted_logits, dim=-1)
+                        cumsum = sorted_probs.cumsum(dim=-1)
+                        remove = cumsum > top_p
+                        remove[..., 1:] = remove[..., :-1].clone()
+                        remove[..., 0] = False
+                        logits.scatter_(1, sorted_indices, sorted_logits.masked_fill(remove, float("-inf")))
+                    probs = F.softmax(logits, dim=-1)
+                    next_token = torch.multinomial(probs, num_samples=1, generator=generator)  # (B, 1)
+                if eos_token_id is not None:
+                    fill_token_id = eos_token_id if pad_token_id is None else pad_token_id
+                    fill = torch.full_like(next_token, fill_token_id)
+                    next_token = torch.where(finished.unsqueeze(1), fill, next_token)
+                    finished |= next_token.squeeze(1).eq(eos_token_id)
+                idx = torch.cat([idx, next_token], dim=1)
+                if eos_token_id is not None and torch.all(finished):
+                    break
+            return idx
+        finally:
+            self.train(was_training)
 
     def compute_loss(self, batch: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
         x, y = batch

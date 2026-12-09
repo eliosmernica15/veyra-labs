@@ -25,20 +25,24 @@ Build and evaluate a small decoder-only Transformer (VeyraPrime) locally with $0
 python -c "import agent.core.config; print('AGENT_AUTONOMOUS_EXECUTION =', agent.core.config.AGENT_AUTONOMOUS_EXECUTION)"
 
 # Install dependencies (local environment; no external auth required for execution)
-pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA if available
-# (Additional deps: inspect requirements files if present)
+python -m pip install torch --index-url https://download.pytorch.org/whl/cpu  # CPU-only; use a compatible CUDA build if needed
+python -m pip install -r requirements.txt  # package versions are not fully locked
 ```
 
 ## Running
-- **API / Studio**: `python apps/studio/app.py` (check `apps/` for exact entry point)
+- **API**: `python -m uvicorn services.api.main:app --host 127.0.0.1 --port 8000`
+- **Studio**: `VEYRA_BACKEND_URL=http://127.0.0.1:8000 streamlit run apps/studio/app.py`
+- **Experimental Claude Desktop gateway**: see [`integrations/claude_desktop/README.md`](integrations/claude_desktop/README.md).
+  This is a local text-only Messages subset using actual Veyra weights. Desktop requires tool use,
+  which is disabled; Desktop connectivity and model selection are not verified.
 - **Train**: `python -m ml.training.train_loop --data datasets/processed/pretrain_v5_1500.pkl --steps 50 --batch-size 4 --lr 5e-4`
 - **Evaluate**: Use `ml/evaluation/evaluate.py` or manual inference via `VeyraPrime` + tokenizer load
 - **Data prep**: `python ml/data/prepare_expanded.py`
 
 ## Model / Tokenizer
-- Best current checkpoint: `checkpoints/veyra004_pretrain_v5/checkpoint_final.pt` (v4 vocab 4096, ~60.2M params, local 690MB, SHA-256 `7aaee496...` — verified, NOT uploaded due to $0/LFS safeguard)
+- Previously reported checkpoint: `checkpoints/veyra004_pretrain_v5/checkpoint_final.pt` (v4 vocab 4096, ~60.2M params, historically reported ~690MB, SHA-256 prefix `7aaee496...`). It is not in this checkout; availability and compatibility must be checked locally.
 - Tokenizer: `datasets/processed/tokenizer_veyra004.json` (ByteLevel v4, digit/punct preserved)
-- Load: `torch.load(path, weights_only=False)`; reconstruct `Config` from saved `config`; `model.load_state_dict`
+- Load trusted-format checkpoints with `ml.training.checkpoint.load_checkpoint(Path(...))`, which uses `weights_only=True`; do not unpickle untrusted weights.
 
 ## Known Limitations (honest)
 - Veyra-002 / Veyra-003 / early Veyra-004 outputs show token sequences, not coherent text.
@@ -56,11 +60,46 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu  # or CUDA if
 - `agent/docs/security_prerequisites.md` — security requirements preserved
 
 ## Backup / Restore
-- Source + docs + tokenizer + setup code backed to private GitHub repo (see `docs/GITHUB_BACKUP_REPORT.md`)
-- Large checkpoints remain LOCAL; restore from local copy with verified hash.
-- Clone: `git clone https://github.com/eliosmernica15/veyra-labs.git` (private; auth required)
+- Source + docs + tokenizer + setup code are backed up to GitHub; the repository was observed to be public on 2026-12-09. Historical backup reports may describe earlier visibility.
+- Large checkpoint files are ignored by Git. A pre-existing public prerelease also contains a checkpoint and processed dataset assets; review its visibility and contents before treating any such artifacts as private. This work did not upload or remove those assets.
+- Clone: `git clone https://github.com/eliosmernica15/veyra-labs.git`
 
 ## Security / Cost
 - All computation local CPU; $0.
 - `AGENT_AUTONOMOUS_EXECUTION = False` preserved (verified `agent/core/config.py:24`).
 - No secrets committed; `.env` excluded; `.gitignore` protects caches / virtualenv / large binaries.
+
+## ASCEND-5 update (2026-12-09, both master plans)
+- **Modern native arch** `VeyraPrimeV2` (RoPE/RMSNorm/SwiGLU/GQA/KV-cache, deterministic seeded
+  decoding) alongside the preserved legacy model; versioned + safetensors checkpoints.
+- **Deterministic intelligence tools**: exact math engine (the `2×2` consistency fix — tool channel
+  measured 20/20 exact vs native smoke model 0/20), sandboxed code execution/debugger, procedural
+  3D/spatial math with mesh verification, hybrid retrieval, scoped persistent memory.
+- **Platform**: model registry with lifecycle/hashes, foundation catalog + feasibility, model
+  router + orchestrator + MCP, distillation (rights/verifier-gated), LoRA/DPO/GRPO, benchmarks
+  with native/tool-assisted channels kept separate, 18-section Studio, expanded API (`/api/chat`,
+  `/api/math/solve`, `/api/code/run`, `/api/memory`, `/api/retrieval/*`, `/api/registry`,
+  `/api/foundations`, `/api/hardware`, `/api/benchmarks/*`, `/api/spatial/*`, `/api/multimodal/*`,
+  `/api/orchestrator/*`, `/api/mcp/*`).
+- **Honesty boundaries (unchanged)**: native weights still do not demonstrate coherent generation;
+  no foundation weights are downloaded in the $0 sandbox (HF unreachable, 4.1 GB RAM) — candidates
+  are registered with feasibility, and every answer carries provenance
+  (native / third-party / tool-assisted / retrieved-evidence).
+- **Security**: `AGENT_AUTONOMOUS_EXECUTION=False` enforced in the loop; weights-only checkpoint
+  loading; localhost-default API; Studio approvals are explicit human clicks only.
+- Evidence: `docs/ASCEND5_FINAL_REPORT.md`, `docs/ASCEND5_PHASE0_AUDIT.md`,
+  `docs/GENERATION_RELIABILITY_AND_MATH.md`, `python scripts/ascend5_verify.py`.
+- Full suite: **207 passed** (baseline was 155 passed / 2 failed).
+
+## ASCEND-6 update (2026-12-09)
+
+- Science/unit and bounded symbolic computation, offline interactive 3D/CAD controls, extra
+  mesh exports, evidence-gated foundation selection and opt-in plan checkpoints were added.
+- Untrusted Python and CAS work require Linux namespace isolation and fail closed when it
+  cannot be established. **This is not a security boundary for adversarial multi-tenant use.**
+- Memory consent is explicit for persistent user writes. Deletion/expiry are logical, and a
+  shared optional API key plus caller-supplied owner IDs do not provide tenant authorization.
+- No third-party model was downloaded, loaded or evaluated here; STEP remains pending without
+  CadQuery. Do not interpret candidate registration or test doubles as model capability.
+- Current evidence, source URLs, reproduction steps and gaps: `docs/ASCEND6_FINAL_REPORT.md`
+  and `docs/ASCEND6_RESEARCH_MANIFEST.json`.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 import logging
 from typing import Optional, Dict, Any, List
 
@@ -34,6 +35,9 @@ class AgentLoop:
         self.context = context
         self.audit = audit_logger or AuditLogger()
         self.enforcer = PermissionEnforcer(level=permission_level or task.permission_level)
+        # Single source of truth: `permissions` is an alias, never a second object
+        # that can drift from the enforcer (ASCEND-5 security reconciliation).
+        self.permissions = self.enforcer
         self.approval_system = ApprovalSystem()
         self.resource_limits = ResourceLimits(
             max_iterations=task.max_iterations,
@@ -74,7 +78,7 @@ class AgentLoop:
             "details": action_details,
             "iteration": self.iteration,
         }
-        approval_id = f"{self.task.task_id}:{self.iteration}:{hash((description, repr(action_details)))}"
+        approval_id = f"{self.task.task_id}:{self.iteration}:{uuid.uuid4().hex}"
         binding = {
             "task_id": self.task.task_id,
             "description": description,
@@ -130,6 +134,15 @@ class AgentLoop:
         return {"status": "authorized", "action": self.task.authorized_action}
 
     def execute_action(self, mock_only: bool = True) -> Dict[str, Any]:
+        if AGENT_AUTONOMOUS_EXECUTION:
+            # Absolute invariant (ASCEND-5 §12): never execute, not even mock-labelled
+            # work pretending to be real. Block loudly instead of raising mid-flow.
+            self.task.status = AgentStatus.STOPPED
+            self.task.error_message = 'AGENT_AUTONOMOUS_EXECUTION is enabled; invariant violated — execution blocked'
+            self.task.add_audit('execute_blocked_autonomous_invariant', {})
+            return {'status': 'blocked', 'executed': False,
+                    'message': 'AGENT_AUTONOMOUS_EXECUTION must remain False; execution blocked',
+                    'mock_execution_note': 'blocked by security invariant'}
         action = self.task.authorized_action or self.task.proposed_action
         if action is None:
             return {"status": "error", "message": "No authorized action to execute"}
@@ -159,12 +172,12 @@ class AgentLoop:
 
         # Real restricted execution (Phase 5)
         # CRITICAL: AGENT_AUTONOMOUS_EXECUTION must remain False - no autonomous real execution allowed
-        if AGENT_AUTONOMOUS_EXECUTION:
-            raise RuntimeError("AGENT_AUTONOMOUS_EXECUTION is enabled but must remain False for security. Real execution requires explicit user authorization per action.")
+        # (autonomous-execution invariant already enforced at method entry)
 
         if not mock_only and not self.task.mock_only and REAL_FILE_TOOLS_AVAILABLE and self.real_file_tools is not None:
             # Check resource limits before execution
-            if not self.resource_limits.is_within_limits():
+            if not (self.is_within_limits() and self.resource_limits.is_within_time_limit() and
+                    self.resource_limits.is_iteration_within_limit(self.iteration)):
                 result = {
                     "executed": False,
                     "executed_action": action,
@@ -179,60 +192,42 @@ class AgentLoop:
                 self.task.status = AgentStatus.TIMEOUT if (time.time() - self.start_time) >= self.task.timeout_seconds else AgentStatus.STOPPED
                 return result
 
-            # Propose action must have a real tool call
+            # Validate the exact action and consume its receipt *before* any
+            # real file access. Permission and binding apply to reads too: a
+            # caller cannot mutate a proposed path after human authorization.
             action_description = action.get("description", "")
             details = action.get("details", {})
-            # Real execution through real_file_tools for supported operations
-            executed_result = None
-            if "read_file" in action_description or (isinstance(details, dict) and details.get("command") == "read_file"):
-                path = details.get("path", ".")
-                executed_result = self.real_file_tools.read_file(path)
-            elif "list_dir" in action_description or (isinstance(details, dict) and details.get("command") == "list_directory"):
-                path = details.get("path", ".")
-                executed_result = self.real_file_tools.list_directory(path)
-            elif "search" in action_description or (isinstance(details, dict) and details.get("command") == "search_files"):
-                workspace = details.get("workspace", ".")
-                pattern = details.get("pattern", "")
-                executed_result = self.real_file_tools.search_files(workspace, pattern)
-            elif "create_file" in action_description or (isinstance(details, dict) and details.get("command") == "create_file"):
-                path = details.get("path", "")
-                content = details.get("content", "")
-                approval_id = action.get("approval_id")
-                action_binding = {
-                    "task_id": self.task.task_id,
-                    "description": action_description,
-                    "details": details,
-                }
-                approval_granted = (
-                    self.enforcer.is_tool_allowed("create_file", self.context)
-                    and approval_id is not None
-                    and self.approval_system.consume_approval(approval_id, action_binding)
-                )
-                executed_result = self.real_file_tools.create_file(path, content, requires_approval=not approval_granted)
-            elif "edit_file" in action_description or (isinstance(details, dict) and details.get("command") == "edit_file"):
-                path = details.get("path", "")
-                old_text = details.get("old_text", "")
-                new_text = details.get("new_text", "")
-                approval_id = action.get("approval_id")
-                action_binding = {
-                    "task_id": self.task.task_id,
-                    "description": action_description,
-                    "details": details,
-                }
-                approval_granted = (
-                    self.enforcer.is_tool_allowed("edit_file", self.context)
-                    and approval_id is not None
-                    and self.approval_system.consume_approval(approval_id, action_binding)
-                )
-                executed_result = self.real_file_tools.edit_file(path, old_text, new_text, requires_approval=not approval_granted)
+            command = details.get("command", "") if isinstance(details, dict) else ""
+            aliases = {"read_file": "read_file", "list_dir": "list_dir", "list_directory": "list_dir",
+                       "search": "search_project", "search_files": "search_project", "search_project": "search_project",
+                       "create_file": "create_file", "edit_file": "edit_file"}
+            tool_name = aliases.get(command)
+            if not command and isinstance(action_description, str):
+                tool_name = next((aliases[word] for word in ("read_file", "list_dir", "search", "create_file", "edit_file")
+                                  if word in action_description), None)
+            binding = {"task_id": self.task.task_id, "description": action_description, "details": details}
+            approval_id = action.get("approval_id")
+            if tool_name is None or not isinstance(details, dict):
+                executed_result = {"executed": False, "status": "unsupported", "allowed": False,
+                                   "message": "Real execution not supported for this action"}
+            elif not self.enforcer.is_tool_allowed(tool_name, self.context):
+                executed_result = {"executed": False, "status": "denied", "allowed": False,
+                                   "message": "Tool is not permitted at this permission level"}
+            elif not approval_id or not self.approval_system.consume_approval(approval_id, binding):
+                executed_result = {"executed": False, "status": "denied", "allowed": False,
+                                   "message": "Approval is missing, expired, consumed, or does not match this exact action"}
+            elif tool_name == "read_file":
+                executed_result = self.real_file_tools.read_file(details.get("path", "."))
+            elif tool_name == "list_dir":
+                executed_result = self.real_file_tools.list_directory(details.get("path", "."))
+            elif tool_name == "search_project":
+                executed_result = self.real_file_tools.search_files(details.get("workspace", "."), details.get("pattern", ""))
+            elif tool_name == "create_file":
+                executed_result = self.real_file_tools.create_file(details.get("path", ""), details.get("content", ""),
+                                                                   requires_approval=False)
             else:
-                # Unsupported real action: return blocked
-                executed_result = {
-                    "executed": False,
-                    "status": "unsupported",
-                    "message": f"Real execution not supported for action: {action_description}",
-                    "allowed": False,
-                }
+                executed_result = self.real_file_tools.edit_file(details.get("path", ""), details.get("old_text", ""),
+                                                                 details.get("new_text", ""), requires_approval=False)
 
             # Build result from real execution or mock
             if executed_result is not None:

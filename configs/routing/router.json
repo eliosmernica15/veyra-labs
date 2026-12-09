@@ -1,0 +1,19 @@
+{
+  "router_version": 1,
+  "strategy": "hybrid (ASCEND-5 §4/§11): deterministic tools for exact work, native Veyra for owned generation, local foundation weights when present",
+  "intent_priority": ["mathematics", "spatial_3d", "coding", "vision", "audio", "research", "memory", "general"],
+  "routes": {
+    "mathematics": {"primary": "veyra-math-tool", "provenance": "tool-assisted (exact arithmetic/symbolic tool)"},
+    "spatial_3d": {"primary": "veyra-spatial-tool", "provenance": "tool-assisted (deterministic procedural geometry)"},
+    "coding": {"primary": "veyra-code-tool", "provenance": "tool-assisted (controlled code execution/analysis)"},
+    "vision": {"primary": "veyra-vision-inspector", "provenance": "tool-assisted (image inspection)"},
+    "audio": {"primary": "veyra-audio-inspector", "provenance": "tool-assisted (audio inspection)"},
+    "research": {"primary": "veyra-retrieval", "provenance": "retrieved-evidence (attributed)"},
+    "memory": {"primary": "veyra-memory", "provenance": "persistent-memory (scoped, user-approved)"},
+    "general": {"primary": "foundation-if-local-else-veyra-native", "provenance": "per-backend, always labelled"}
+  },
+  "lazy_loading": true,
+  "unload_others_when_loading_foundation": true,
+  "never_blend_native_and_tool_scores": true,
+  "security": {"AGENT_AUTONOMOUS_EXECUTION": false, "side_effects_require_human_approval": true}
+}

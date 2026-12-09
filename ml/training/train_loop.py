@@ -16,6 +16,8 @@ from tokenizers import Tokenizer
 from torch.optim import AdamW
 
 from ml.models.transformer import VeyraPrime, Config
+from ml.training.schedule import make_scheduler
+from ml.training.anomaly import AnomalyMonitor
 from ml.path_utils import portable_path_string, resolve_portable_path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -101,6 +103,14 @@ def _save_checkpoint_exclusive(path: Path, state: dict[str, Any]) -> None:
         torch.save(state, checkpoint_file)
 
 
+def _hardware_summary() -> str:
+    try:
+        from ml.hardware.inspector import detect_hardware
+        return detect_hardware()["summary"]
+    except Exception:
+        return "unknown"
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -126,6 +136,9 @@ def train(
     val_data_path: Path | None = None,
     validation_interval: int = 10,
     seed: int = 42,
+    lr_schedule: str = "constant",  # constant | warmup_cosine
+    warmup_steps: int = 0,
+    anomaly_monitoring: bool = False,
 ):
     if checkpoint_path is not None:
         if model_path is not None or resume_from is not None:
@@ -267,6 +280,13 @@ def train(
     optimizer = AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     if optimizer_state is not None:
         optimizer.load_state_dict(optimizer_state)
+    scheduler = None
+    if lr_schedule == "warmup_cosine":
+        scheduler = make_scheduler(optimizer, warmup_steps=warmup_steps, total_steps=steps)
+        logger.info("LR schedule: warmup_cosine warmup_steps=%d total_steps=%d", warmup_steps, steps)
+    elif lr_schedule != "constant":
+        raise ValueError(f"unknown lr_schedule {lr_schedule!r} (expected constant|warmup_cosine)")
+    anomaly = AnomalyMonitor() if anomaly_monitoring else None
     scaler = torch.amp.GradScaler("cuda") if (mixed_precision and torch.cuda.is_available()) else None
     use_amp = mixed_precision and torch.cuda.is_available()
     logger.info("Mixed precision %s.", "enabled" if use_amp else "disabled")
@@ -298,12 +318,14 @@ def train(
             loss_total += float(loss.item()) * target_count
         if use_amp:
             scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        _grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
         if use_amp:
             scaler.step(optimizer)
             scaler.update()
         else:
             optimizer.step()
+        if scheduler is not None:
+            scheduler.step()
         total_optimizer_steps += 1
         loss_val = loss_total / step_target_count
         losses.append(loss_val)
@@ -313,6 +335,11 @@ def train(
         if validation_samples is not None and global_step % validation_interval == 0:
             validation_loss = evaluate(model, validation_samples, device=device)
             val_losses.append({"step": global_step, "loss": validation_loss})
+        if anomaly is not None:
+            _alerts = anomaly.check(step=global_step, loss=loss_val, val_loss=validation_loss,
+                                    grad_norm=float(_grad_norm) if _grad_norm is not None else None)
+            for _a in _alerts:
+                logger.warning('ANOMALY: %s', _a)
         if (step + 1) % max(1, steps // 10) == 0 or step == completed_steps:
             elapsed = time.time() - start_time
             logger.info(
@@ -329,6 +356,7 @@ def train(
                 tokenizer_path, vocab_size, losses, val_losses, training_data, validation_data,
                 train_file_sha256, validation_file_sha256, loss_val, use_amp, device,
                 start_time, accumulation_steps, seed, resume_from or model_path,
+                lr_schedule_name=lr_schedule,
             ))
             logger.info(f"Checkpoint saved: {checkpoint_path_final}")
 
@@ -338,6 +366,7 @@ def train(
         tokenizer_path, vocab_size, losses, val_losses, training_data, validation_data,
         train_file_sha256, validation_file_sha256, losses[-1], use_amp, device,
         start_time, accumulation_steps, seed, resume_from or model_path,
+        lr_schedule_name=lr_schedule,
     ))
     logger.info(f"Training complete. Final checkpoint: {final_path} (losses: {len(losses)}, supervised tokens: {tokens_seen}, optimizer_steps: {total_optimizer_steps})")
     return final_path, model, losses
@@ -357,7 +386,7 @@ def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_leng
         raise ValueError("Checkpoint has no model configuration")
     config = Config(**{
         key: config_data[key]
-        for key in ("vocab_size", "context_length", "embed_dim", "num_layers", "num_heads", "hidden_dim")
+        for key in ("vocab_size", "context_length", "embed_dim", "num_layers", "num_heads", "hidden_dim", "dropout")
         if key in config_data
     })
     if config.vocab_size != vocab_size:
@@ -418,6 +447,7 @@ def _checkpoint_state(
     accumulation_steps: int,
     seed: int,
     parent_checkpoint: Path | None,
+    lr_schedule_name: str | None = None,
 ) -> dict[str, Any]:
     return {
         "model_state_dict": model.state_dict(),
@@ -433,7 +463,10 @@ def _checkpoint_state(
             "num_layers": config.num_layers,
             "num_heads": config.num_heads,
             "hidden_dim": config.hidden_dim,
+            "dropout": getattr(config, "dropout", 0.0),
+            "arch_version": getattr(config, "arch_version", "veyra-legacy-v1"),
         },
+        "lr_schedule": lr_schedule_name,
         "tokenizer_path": portable_path_string(tokenizer_path),
         "tokenizer_sha256": training_data.get("tokenizer_sha256"),
         "vocab_size": vocab_size,
@@ -452,6 +485,7 @@ def _checkpoint_state(
         "seed": seed,
         "parent_checkpoint": str(parent_checkpoint) if parent_checkpoint else None,
         "hardware_info": {
+            "summary": _hardware_summary(),
             "device": str(device),
             "cuda_available": torch.cuda.is_available(),
             "cuda_device_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
@@ -469,10 +503,15 @@ if __name__ == "__main__":
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument("--accumulation-steps", type=int, default=1)
     parser.add_argument("--mixed-precision", action="store_true", default=False)
+    parser.add_argument("--lr-schedule", choices=["constant", "warmup_cosine"], default="constant")
+    parser.add_argument("--warmup-steps", type=int, default=0)
+    parser.add_argument("--anomaly-monitoring", action="store_true", default=False)
     args = parser.parse_args()
     train(
         data_path=args.data, steps=args.steps, batch_size=args.batch_size,
         lr=args.lr, resume_from=args.resume,
         accumulation_steps=args.accumulation_steps,
         mixed_precision=args.mixed_precision,
+        lr_schedule=args.lr_schedule, warmup_steps=args.warmup_steps,
+        anomaly_monitoring=args.anomaly_monitoring,
     )

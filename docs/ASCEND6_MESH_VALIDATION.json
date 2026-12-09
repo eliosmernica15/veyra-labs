@@ -1,0 +1,62 @@
+{
+  "generated_at_utc": "2026-12-09T03:25:03.639491+00:00",
+  "scope": "one procedural cube, size 2; not a manufacturing certification",
+  "sha256": {
+    "cube.glb": "6abfb74c50589f6ee2478a07ffb278462472a178c6d68e68176e468d0dce452c",
+    "cube.gltf": "4dbe7b92b16fca80e5a7967bc52e4df317c530caaa400396703aa79c91c320d7",
+    "cube.ply": "87de9aeaba3ecf3a02003415e49bf5150be28b08a3f76d4b1204120c9e119911",
+    "cube.3mf": "63bcb5d372d0a6eae70ba00b83bd24ba2b202a93628ed9b3c5a085dcc3c0e0a0"
+  },
+  "limitations": [
+    "Welding can merge intentional seams.",
+    "These checks do not establish self-intersection freedom, wall thickness or tolerances."
+  ],
+  "lib3mf": {
+    "version": "2.5.0",
+    "warnings": 0,
+    "meshes": [
+      {
+        "vertices": 8,
+        "triangles": 12,
+        "manifold_and_oriented": true
+      }
+    ]
+  },
+  "trimesh": {
+    "version": "4.12.2",
+    "ply": {
+      "vertices": 8,
+      "faces": 12,
+      "volume": 8.0,
+      "watertight": true,
+      "winding_consistent": true
+    },
+    "glb": {
+      "raw_watertight": false,
+      "welded_vertices": 8,
+      "faces": 12,
+      "welded_volume": 8.0,
+      "welded_watertight": true,
+      "winding_consistent": true
+    }
+  },
+  "gltf_validator": {
+    "version": "2.0.0-dev.3.10",
+    "files": {
+      "cube.gltf": {
+        "errors": 0,
+        "warnings": 0,
+        "infos": 0,
+        "hints": 0,
+        "messages": []
+      },
+      "cube.glb": {
+        "errors": 0,
+        "warnings": 0,
+        "infos": 0,
+        "hints": 0,
+        "messages": []
+      }
+    }
+  }
+}
