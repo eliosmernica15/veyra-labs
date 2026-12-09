@@ -14,3 +14,20 @@ def test_report_names_failures_without_parameter_values_or_tracebacks(tmp_path):
         "tests.unit.example::test_bad (setup-or-collection)",
         "tests.unit.example::test_bad (test-failure, sandbox-status-mentioned=completed/timeout)",
     ]
+
+
+def test_isolation_probe_outputs_only_allowlisted_diagnostics(monkeypatch, capsys):
+    from scripts import hosted_isolation_probe as probe
+
+    original = probe.sandbox._LAUNCH
+    calls = []
+    def fake_run(code, *, timeout_seconds):
+        calls.append(code)
+        return {"status": "unavailable", "stdout": "PRIVATE_OUTPUT", "timeout": False, "exit_code": 127,
+                "stderr": "PRIVATE_PATH No such file or directory\nVEYRA_PROBE_tmpfs-mounted\n"}
+    monkeypatch.setattr(probe.sandbox, "run_isolated_python", fake_run)
+    assert probe.main() == 0
+    assert calls == ["print(123)", "print(123)"] and probe.sandbox._LAUNCH == original
+    output = capsys.readouterr().out
+    assert "last=tmpfs-mounted" in output and "missing-file-or-loader" in output
+    assert "PRIVATE" not in output and "print(123)" not in output

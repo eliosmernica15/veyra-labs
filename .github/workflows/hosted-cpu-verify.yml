@@ -15,6 +15,7 @@ on:
       - requirements.txt
       - scripts/hosted_cpu_verify.py
       - scripts/ascend6_verify.py
+      - scripts/hosted_isolation_probe.py
       - scripts/report_pytest_failures.py
       - tests/unit/**
       - tests/integration/test_ascend6_api.py
@@ -48,24 +49,7 @@ jobs:
           python -m pip install pytest "tokenizers>=0.22,<1" numpy fastapi httpx sympy pillow safetensors streamlit requests uvicorn python-dotenv "anthropic>=0.40,<1"
 
       - name: Report local namespace readiness without test output
-        run: |
-          python - <<'PY'
-          from ml.tools.sandbox import run_isolated_python
-          p = run_isolated_python("print(123)", timeout_seconds=3)
-          status = p["status"] if p["status"] in {"completed", "unavailable", "timeout", "runtime_error"} else "unexpected"
-          # Fixed categories only; never emit stderr, paths, environment, or
-          # test input. This probe itself has no secrets or user data.
-          checks = {"chroot-exec": "chroot: failed to run command",
-                    "prlimit-exec": "prlimit: failed to execute",
-                    "setpriv-exec": "setpriv: failed to execute",
-                    "missing-file-or-loader": "No such file or directory",
-                    "missing-library": "error while loading shared libraries",
-                    "permission": "Permission denied",
-                    "not-permitted": "Operation not permitted"}
-          reasons = ",".join(name for name, text in checks.items() if text in p["stderr"]) or "none-detected"
-          print("::notice title=Isolation probe::status={} output_ok={} timeout={} exit={} reasons={}".format(
-              status, p["stdout"].strip() == "123", bool(p["timeout"]), p["exit_code"], reasons))
-          PY
+        run: python -m scripts.hosted_isolation_probe
 
       - name: Run ASCEND-6 fail-closed regressions
         run: |
