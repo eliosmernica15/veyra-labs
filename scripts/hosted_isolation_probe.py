@@ -17,6 +17,9 @@ _CHECKS = {
     "copy": "cp:",
     "chroot": "chroot:",
     "setpriv": "setpriv:",
+    "activate-capabilities": "activate capabilities",
+    "apply-capabilities": "apply capabilities",
+    "apply-bounding-set": "apply bounding set",
     "prlimit": "prlimit:",
     "python": "python3:",
     "failed-exec": "failed to execute",
@@ -37,6 +40,7 @@ _STAGES = (
     ("usr-readonly", 'mount -o remount,bind,ro "$root/usr"'),
     ("devices-bound", 'mount --bind /dev/urandom "$root/dev/urandom"'),
     ("script-copied", 'cp -- "$script" "$root/work/main.py"'),
+    ("cap-metadata-prepared", 'cp -- /proc/sys/kernel/cap_last_cap "$root/proc/sys/kernel/cap_last_cap"'),
 )
 _ALL_PRIVILEGES = "--bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs"
 # All variants run only the system's fixed /usr/bin/true, never submitted code.
@@ -79,7 +83,7 @@ def main() -> int:
         sandbox._LAUNCH = original
     last = next((name for name, _ in reversed(_STAGES) if "VEYRA_PROBE_" + name + "\n" in detail["stderr"]), "not-entered")
     print("::notice title=Isolation stage::last={} exit={} reasons={}".format(last, detail["exit_code"], _reasons(detail["stderr"])))
-    if last != "script-copied" or detail["exit_code"] != 127:
+    if last != "cap-metadata-prepared" or detail["exit_code"] != 127:
         return 0
     lines = [line for line in original.splitlines() if line.startswith('exec /usr/sbin/chroot "$root" ')]
     if len(lines) != 1 or instrumented.count(lines[0]) != 1:

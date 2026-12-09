@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Emit privacy-conscious GitHub annotations naming failed tests.
 
-Only sanitized class/function names, failure-vs-setup type, and known sandbox
-status words are reported. Parametrized values, traceback text, captured
-output, test-data paths and local credentials are never included.
+Only aggregate counts, sanitized class/function names, failure-vs-setup type,
+and known sandbox status words are reported. Parametrized values, traceback
+text, captured output, test-data paths and credentials are never included.
 """
 from __future__ import annotations
 
@@ -40,15 +40,29 @@ def failure_details(report: Path) -> list[str]:
     return sorted(names)
 
 
+def case_counts(report: Path) -> dict[str, int]:
+    cases = list(ET.parse(report).getroot().iter("testcase"))
+    errors = sum(case.find("error") is not None for case in cases)
+    failed = sum(case.find("failure") is not None and case.find("error") is None for case in cases)
+    skipped = sum(case.find("skipped") is not None and case.find("failure") is None and
+                  case.find("error") is None for case in cases)
+    return {"tests": len(cases), "passed": len(cases) - errors - failed - skipped,
+            "failed": failed, "errors": errors, "skipped": skipped}
+
+
 def main() -> int:
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         print("::error::Missing pytest report path")
         return 0
+    label = sys.argv[2] if len(sys.argv) == 3 and sys.argv[2] in {"ASCEND-6", "Stage-B-C"} else "pytest"
     try:
-        names = failure_details(Path(sys.argv[1]))
+        report = Path(sys.argv[1])
+        names, counts = failure_details(report), case_counts(report)
     except (OSError, ET.ParseError):
         print("::error::Pytest did not produce a readable JUnit report")
         return 0
+    print("::notice title=Pytest summary::{} tests={} passed={} failed={} errors={} skipped={}".format(
+        label, counts["tests"], counts["passed"], counts["failed"], counts["errors"], counts["skipped"]))
     for name in names:
         print(f"::error title=Pytest regression::{name}")
     return 0

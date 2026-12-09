@@ -4,6 +4,9 @@ The child gets new user, mount, PID and network namespaces, a size-limited
 scratch tmpfs, read-only /usr, two harmless device nodes, no host home or
 workspace mounts, a scrubbed environment and no capabilities. Resource limits
 bound its CPU time, address space, output file size, processes and descriptors.
+Only the launcher's own capability metadata is temporarily copied into a
+synthetic /proc for older libcap-ng; it is removed before user code starts.
+The child then checks its capabilities, bounding set and no-new-privs directly.
 This requires unprivileged user namespaces and util-linux tools. If any setup
 step fails, execution is unavailable; there is no host-process fallback.
 
@@ -23,6 +26,53 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
+# This is fixed trusted bootstrap code, not user input. It runs after chroot,
+# setpriv and prlimit, but before the readiness marker and the user program.
+_BOOTSTRAP = r'''import ctypes, errno, os, runpy, sys
+
+# Older libcap-ng requires /proc/<tid>/status to discover the bounding set.
+# The launcher created only synthetic capability metadata, not a proc mount.
+# Remove all of it before allowing untrusted code to start; any failure aborts.
+_pid = str(os.getpid())
+for _path in ("/proc/self", "/proc/" + _pid + "/status", "/proc/sys/kernel/cap_last_cap"):
+    os.unlink(_path)
+for _path in ("/proc/" + _pid, "/proc/sys/kernel", "/proc/sys", "/proc"):
+    os.rmdir(_path)
+
+# Verify kernel state independently of the setpriv/libcap-ng implementation.
+# Linux capability ABI v3 covers 64 bits; a larger kernel range fails closed.
+class _Header(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+class _Data(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32),
+                ("inheritable", ctypes.c_uint32)]
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.capget.argtypes = [ctypes.POINTER(_Header), ctypes.POINTER(_Data)]
+_libc.capget.restype = ctypes.c_int
+_libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+_libc.prctl.restype = ctypes.c_int
+_header, _data = _Header(0x20080522, 0), (_Data * 2)()
+if _libc.capget(ctypes.byref(_header), _data) != 0 or any(
+        v.effective or v.permitted or v.inheritable for v in _data):
+    raise RuntimeError("sandbox capability sets are not empty")
+if _libc.prctl(39, 0, 0, 0, 0) != 1:  # PR_GET_NO_NEW_PRIVS
+    raise RuntimeError("sandbox no-new-privileges is not enabled")
+for _cap in range(65):
+    _value = _libc.prctl(23, _cap, 0, 0, 0)  # PR_CAPBSET_READ
+    if _value < 0:
+        if ctypes.get_errno() != errno.EINVAL or _cap == 0:
+            raise RuntimeError("sandbox bounding set could not be checked")
+        break
+    if _cap == 64 or _value != 0:
+        raise RuntimeError("sandbox bounding set is not empty or exceeds the supported ABI")
+else:
+    raise RuntimeError("sandbox capability range exceeds the supported ABI")
+os.closerange(3, 64)
+os.write(2, b"VEYRA_NAMESPACE_READY\n")
+sys.argv[0] = "/work/main.py"
+runpy.run_path("/work/main.py", run_name="__main__")
+'''
+
 # This is fixed code. Paths and limits are positional arguments, never shell
 # interpolated. A private PID namespace ensures killing its init also kills
 # descendants which attempt to leave the original process group.
@@ -30,6 +80,7 @@ _LAUNCH = r'''set -eu
 root=$1
 script=$2
 cpu=$3
+bootstrap=$4
 mount --make-rprivate /
 mount -t tmpfs -o size=64m,nosuid,nodev,noexec tmpfs "$root"
 mkdir -p "$root/usr" "$root/dev" "$root/work" "$root/tmp" "$root/home"
@@ -42,10 +93,20 @@ touch "$root/dev/null" "$root/dev/urandom"
 mount --bind /dev/null "$root/dev/null"
 mount --bind /dev/urandom "$root/dev/urandom"
 cp -- "$script" "$root/work/main.py"
-# The marker must come from Python *after* chroot, privilege dropping, and
-# resource limits succeed. A loader/exec failure is unavailable, not an
-# alleged error in user code that never started.
-exec /usr/sbin/chroot "$root" /usr/bin/setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/prlimit --cpu="$cpu" --as=536870912 --fsize=1048576 --nproc=64 --nofile=64 -- /usr/bin/python3 -I -B -c 'import os,runpy,sys; os.write(2,b"VEYRA_NAMESPACE_READY\n"); sys.argv[0]="/work/main.py"; runpy.run_path("/work/main.py",run_name="__main__")'
+# libcap-ng versions without a proc-less fallback need these two pieces of
+# kernel metadata. Copy only our own CapBnd line, not host process contents;
+# this is a regular temporary directory, never a bind mount of host /proc.
+mkdir -p "$root/proc/$$" "$root/proc/sys/kernel"
+ln -s "$$" "$root/proc/self"
+found=
+while IFS= read -r line; do
+    case "$line" in CapBnd:*) printf '%s\n' "$line"; found=yes; break;; esac
+done < /proc/self/status > "$root/proc/$$/status"
+[ "$found" = yes ]
+cp -- /proc/sys/kernel/cap_last_cap "$root/proc/sys/kernel/cap_last_cap"
+# Readiness comes only after chroot, dropped privileges, resource limits,
+# metadata removal and independent capability verification have succeeded.
+exec /usr/sbin/chroot "$root" /usr/bin/setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/bin/prlimit --cpu="$cpu" --as=536870912 --fsize=1048576 --nproc=64 --nofile=64 -- /usr/bin/python3 -I -B -c "$bootstrap"
 '''
 _MARKER = "VEYRA_NAMESPACE_READY\n"
 
@@ -59,6 +120,9 @@ def _support_problem() -> str | None:
     for program in ("/usr/sbin/chroot", "/usr/bin/setpriv", "/usr/bin/prlimit", "/usr/bin/python3"):
         if not os.access(program, os.X_OK):
             return f"required isolation program {program} is missing"
+    for metadata in ("/proc/self/status", "/proc/sys/kernel/cap_last_cap"):
+        if not os.access(metadata, os.R_OK):
+            return "required kernel capability metadata is unavailable"
     return None
 
 
@@ -96,7 +160,7 @@ def run_isolated_python(code: str, *, timeout_seconds: float = 10.0,
                "PYTHONIOENCODING": "utf-8", "TOKENIZERS_PARALLELISM": "false"}
         cmd = [shutil.which("unshare") or "unshare", "--user", "--map-root-user", "--mount",
                "--net", "--pid", "--fork", "--", "/bin/sh", "-c", _LAUNCH,
-               "veyra-launcher", str(root), str(base / "main.py"), str(math.ceil(timeout_seconds) + 1)]
+               "veyra-launcher", str(root), str(base / "main.py"), str(math.ceil(timeout_seconds) + 1), _BOOTSTRAP]
         with (base / "stdout").open("w+b") as out, (base / "stderr").open("w+b") as err, \
              (base / "stdin.txt").open("rb") as inp:
             try:

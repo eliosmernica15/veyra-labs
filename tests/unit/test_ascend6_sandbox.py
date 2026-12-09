@@ -18,6 +18,8 @@ from ml.tools.code_engine import CodeEngine, run_python_sandboxed
 def namespace_available():
     probe = sandbox.run_isolated_python("print('namespace-ready')", timeout_seconds=3)
     if probe["status"] == "unavailable":
+        if os.environ.get("VEYRA_TEST_REQUIRE_ISOLATION") == "1":
+            pytest.fail("this verification environment requires a working isolated runtime")
         pytest.skip("kernel namespaces unavailable; sandbox correctly failed closed")
     assert probe["status"] == "completed" and "namespace-ready" in probe["stdout"]
     return True
@@ -50,6 +52,53 @@ def test_executed_program_exit_127_is_runtime_error(namespace_available):
     assert result["status"] == "runtime_error" and result["exit_code"] == 127
 
 
+def test_failed_bootstrap_cannot_run_user_code(namespace_available, monkeypatch):
+    monkeypatch.setattr(sandbox, "_BOOTSTRAP", 'raise RuntimeError("bootstrap failed")')
+    result = sandbox.run_isolated_python('print("MUST_NOT_RUN")')
+    assert result["status"] == "unavailable" and "MUST_NOT_RUN" not in result["stdout"]
+
+
+def test_missing_bootstrap_metadata_cannot_run_user_code(namespace_available, monkeypatch):
+    metadata = 'cp -- /proc/sys/kernel/cap_last_cap "$root/proc/sys/kernel/cap_last_cap"'
+    assert metadata in sandbox._LAUNCH
+    monkeypatch.setattr(sandbox, "_LAUNCH", sandbox._LAUNCH.replace(metadata, ":", 1))
+    result = sandbox.run_isolated_python('print("MUST_NOT_RUN")')
+    assert result["status"] == "unavailable" and "MUST_NOT_RUN" not in result["stdout"]
+
+
+def test_capabilities_are_dropped_and_nested_user_namespace_is_denied(namespace_available):
+    # Independently inspect kernel capability sets without relying on /proc,
+    # and try a nested user+mount namespace rather than mount-only unshare.
+    code = '''import ctypes, json, subprocess
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+libc.prctl.restype = ctypes.c_int
+class Header(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+class Data(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32), ("permitted", ctypes.c_uint32), ("inheritable", ctypes.c_uint32)]
+header, data = Header(0x20080522, 0), (Data * 2)()
+rc = libc.capget(ctypes.byref(header), data)
+sets = [[v.effective, v.permitted, v.inheritable] for v in data]
+bounding = []
+for cap in range(65):
+    result = libc.prctl(23, cap, 0, 0, 0)
+    if result < 0:
+        break
+    bounding.append(result)
+nested = subprocess.run(["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--", "/usr/bin/true"],
+                        capture_output=True).returncode
+print(json.dumps({"capget": rc, "sets": sets, "bounding": bounding,
+                  "no_new_privs": libc.prctl(39, 0, 0, 0, 0), "nested": nested}))
+'''
+    result = sandbox.run_isolated_python(code, timeout_seconds=5)
+    assert result["status"] == "completed", result
+    observed = json.loads(result["stdout"])
+    assert observed["capget"] == 0 and observed["sets"] == [[0, 0, 0], [0, 0, 0]]
+    assert 0 < len(observed["bounding"]) <= 64 and not any(observed["bounding"])
+    assert observed["no_new_privs"] == 1 and observed["nested"] != 0
+
+
 def test_host_secrets_workspace_and_network_are_unavailable(namespace_available, tmp_path, monkeypatch):
     secret_path = tmp_path / "host-only.txt"
     secret_path.write_text("private host file")
@@ -58,6 +107,7 @@ def test_host_secrets_workspace_and_network_are_unavailable(namespace_available,
 r = {{"secret_env": os.environ.get("VEYRA_API_KEY"),
       "host_file_visible": os.path.exists({str(secret_path)!r}),
       "host_proc_visible": os.path.exists("/proc/1"),
+      "proc_visible": os.path.exists("/proc"),
       "nested_unshare": subprocess.run(["/usr/bin/unshare", "--mount", "true"], capture_output=True).returncode}}
 try:
     open({str(secret_path)!r}, "w").write("overwritten")
@@ -81,7 +131,7 @@ print(json.dumps(r))
     assert result["status"] == "completed", result
     observed = json.loads(result["stdout"])
     assert observed == {"secret_env": None, "host_file_visible": False, "host_proc_visible": False,
-                        "host_write": False, "usr_write": False, "network": False,
+                        "proc_visible": False, "host_write": False, "usr_write": False, "network": False,
                         "nested_unshare": observed["nested_unshare"]}
     assert observed["nested_unshare"] != 0
     assert secret_path.read_text() == "private host file"
