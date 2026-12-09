@@ -87,7 +87,7 @@ jobs:
       - name: Run Stage B/C regression tests
         run: |
           result=0
-          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py tests/unit/test_ascend5_math.py tests/unit/test_ascend5_spatial.py tests/unit/test_ascend5_memory_retrieval.py tests/unit/test_ascend5_router_registry.py tests/unit/test_ascend5_code_mcp_distill.py tests/unit/test_ascend5_benchmarks.py tests/unit/test_ascend5_model_v2.py tests/unit/test_ascend5_security.py tests/unit/test_veyra005.py tests/unit/test_chat_checks.py -q --junitxml="$RUNNER_TEMP/stage-b-c-pytest.xml" || result=$?
+          python -m pytest tests/unit/test_stage_b_c_data.py tests/unit/test_training_validation.py tests/unit/test_ascend5_math.py tests/unit/test_ascend5_spatial.py tests/unit/test_ascend5_memory_retrieval.py tests/unit/test_ascend5_router_registry.py tests/unit/test_ascend5_code_mcp_distill.py tests/unit/test_ascend5_benchmarks.py tests/unit/test_ascend5_model_v2.py tests/unit/test_ascend5_security.py tests/unit/test_veyra005.py tests/unit/test_chat_checks.py tests/unit/test_instruction_provenance.py -q --junitxml="$RUNNER_TEMP/stage-b-c-pytest.xml" || result=$?
           python scripts/report_pytest_failures.py "$RUNNER_TEMP/stage-b-c-pytest.xml" Stage-B-C
           exit "$result"
 

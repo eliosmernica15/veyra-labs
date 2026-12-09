@@ -139,3 +139,21 @@ Real Qwen model artifacts were not downloaded; the documented upstream hashes
 are metadata, not hashes measured from local weights. No real generated output
 or coding benchmark is available. The synthetic architecture test uses random
 Qwen3 weights and an invented test tokenizer/template only.
+
+### Subsequent master movement and provenance correction
+
+Hosted verification [run 48367940787](https://github.com/eliosmernica15/veyra-labs/actions/runs/48367940787)
+completed successfully for merge commit `a049e21843b208516d25d34b00de19d094ab82af`.
+Master subsequently advanced to `38936f41f5fb7c734f76d6fc9c141c973ca4fa2b`;
+a trial merge produced 20 conflicting files and was aborted to avoid integrating
+unreviewed security-sensitive code. The latest master still needs a deliberate
+reconciliation; the successful prior CI is not proof for that newer tree.
+
+Instruction training now rejects absent or malformed source digests, missing or
+malformed source metadata and reserved example domains unless explicitly in
+non-promotable smoke mode. This validates the shape of a caller's attestation;
+it does not authenticate the attestor, verify authorship or independently hash
+the original input. Processed dataset `.pkl` files use Python pickle and must
+be trusted **before** loading: provenance checks occur after deserialization and
+cannot make untrusted pickle safe. Independent review and a safe data format
+remain necessary.

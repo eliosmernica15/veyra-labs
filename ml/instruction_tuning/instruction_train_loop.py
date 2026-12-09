@@ -18,6 +18,7 @@ import torch
 from torch.optim import AdamW
 
 from ml.evaluation.coherence import evaluate_coherence_suite, measure_eos_probability, pass_coherence_gate
+from ml.instruction_tuning.provenance import require_reviewed_provenance
 from ml.models.transformer import Config, VeyraPrime
 from ml.path_utils import resolve_portable_path
 from ml.tokenizer.train_tokenizer import load_tokenizer
@@ -140,16 +141,8 @@ def train_instruct(
     checkpoint_hash = state.get("tokenizer_sha256")
     if checkpoint_hash and checkpoint_hash != tokenizer_sha256:
         raise ValueError("Checkpoint tokenizer hash does not match the current tokenizer file")
-    if train_data["input_sha256"] != val_data["input_sha256"]:
-        raise ValueError("Training and validation datasets must come from the same source file")
-    # A boolean embedded in the dataset is a claim, not independent rights review.
-    # The caller must explicitly attest review of the exact source hash; known
-    # placeholder URLs are only allowed in explicitly labelled smoke tests.
-    source_claims = train_data.get("sources", []) + val_data.get("sources", [])
-    has_placeholder = any("example.org/" in source or "example.com/" in source for source in source_claims)
-    if not allow_unverified_smoke and (
-            has_placeholder or rights_reviewed_source_sha256 != train_data["input_sha256"]):
-        raise ValueError("dataset rights require explicit source-hash review and non-placeholder provenance; unverified fixtures are smoke-only")
+    require_reviewed_provenance(train_data, val_data, rights_reviewed_source_sha256,
+                                allow_unverified_smoke=allow_unverified_smoke)
     if set(train_data["instruction_group_hashes"]) & set(val_data["instruction_group_hashes"]):
         raise ValueError("Training and validation splits contain the same instruction prompt")
 
