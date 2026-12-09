@@ -193,12 +193,13 @@ A missing or failed validator is recorded as unavailable and makes the
 verification command return nonzero. Three.js bundle reproduction and license
 are in `apps/studio/vendor/README.md`. The independent validators and
 headless-browser tools were installed only in excluded `.cache` for local checks.
-The previous PR #8 hosted CPU run at commit `0409467` failed during the Stage
-B/C regression step with exit code 2; the detailed log host was unreachable
-from this sandbox, so its cause was not established. The updated hosted
-workflow has not yet been independently verified; it may skip
-isolation-dependent tests when kernel namespaces or isolated SymPy are
-unavailable. GitHub reports the repository is public; its published billing
+The PR #8 hosted CPU run at commit `0409467` failed during the Stage B/C
+regression step with exit code 2. The subsequent run at `dbb8e3a` failed in
+ASCEND-6 regressions. The detailed log host was unreachable from this sandbox,
+so the causes were not established from those runs. The workflow now reports
+sanitized failing test names as annotations without exposing test output, and
+may skip isolation-dependent tests when kernel namespaces or isolated SymPy
+are unavailable. GitHub reports the repository is public; its published billing
 policy states standard GitHub-hosted runners are free for public repositories:
 https://docs.github.com/en/billing/concepts/product-billing/github-actions.
 No larger runner or paid service was selected.
