@@ -1,0 +1,10 @@
+{
+  "policy_version": 1,
+  "AGENT_AUTONOMOUS_EXECUTION": false,
+  "principle": "A model must never grant itself permission. Side-effecting actions require an external, action-bound, single-use approval receipt.",
+  "api": {"default_host": "127.0.0.1", "auth": "Bearer VEYRA_API_KEY when configured", "rate_limit_per_minute": 100, "max_request_bytes": 1048576},
+  "checkpoints": {"weights_only_loading": true, "preferred_format": "safetensors", "overwrite_protection": "exclusive writes"},
+  "code_execution": {"mode": "isolated subprocess", "env": "scrubbed", "cwd": "fresh temp dir", "timeout_seconds_default": 10},
+  "memory": {"reject_apparent_secrets": true, "scopes": ["conversation", "project", "knowledge", "task", "user"]},
+  "terminal": "existing TerminalCommandEnforcer allowlist + approval receipts (unchanged)"
+}

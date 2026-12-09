@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "scope": "ASCEND-6 research refresh; sources consulted on 2026-12-09 UTC",
+  "qualification": "Publisher claims and card metadata are not independent Veyra evaluations or legal approval. No third-party model weights or datasets were downloaded, loaded, fine-tuned or evaluated during this phase. Revisions and artifact hashes below are unpinned unless explicitly recorded; human rights review is still required.",
+  "hardware_observed": {"cpu_threads": 2, "ram_bytes": 4131278848, "gpu": "none detected", "disk_free_bytes_approx_at_start": 8324472832},
+  "model_sources": [
+    {
+      "id": "Qwen/Qwen4-35B-A3B",
+      "official_card": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+      "license_source": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/main/LICENSE",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "Apache-2.0",
+      "observations": "Card describes 35B main weights plus approximately 20B n-gram embedding and 2B MTP; 3B active. Reference tokenizer requires custom code; compatibility with the trust_remote_code=False backend is not established.",
+      "decision": "Research only; full stored weights exceed this machine. No inference test.",
+      "community_artifact_references": [
+        {"url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF", "observation": "Q4_K_M listed at 32.9 GB; PLE table lazy-loaded; compatible qwen4_moe llama.cpp required; extra sidecars may be needed."},
+        {"url": "https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF", "observation": "A different Q4_K_M artifact is listed at 37.31 GB; do not treat quantization names as identical byte sizes."}
+      ]
+    },
+    {
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash",
+      "official_card": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "MIT",
+      "observations": "Card describes 552B backbone plus 196B sparse Engram, 8B active prefill and 16B decode, image/text input, 1M context and a chat_template.jinja. The sum is an approximate lower-bound estimate; do not conflate with the separate 1017 variant.",
+      "decision": "Research/teacher candidate only; infeasible here. No runtime or inference test."
+    },
+    {
+      "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "official_card": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "MIT",
+      "observations": "Hub displays 763B parameters, 1M context and image input for this variant; the reference encoding.py is used rather than a Jinja template. Exact active parameter count not independently established.",
+      "decision": "Research/teacher candidate only; infeasible here. No runtime or inference test."
+    },
+    {
+      "id": "google/gemma-4-26B-A4B",
+      "official_card": "https://huggingface.co/google/gemma-4-26B-A4B",
+      "license_source": "https://gemma.ai/resources/apache-2/",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "Apache-2.0 for Gemma 4",
+      "observations": "Publisher reports 25.2B total, 3.8B active and text/image support. Do not generalize this license to other Gemma generations.",
+      "decision": "Not feasible here; exact artifact rights and runtime review pending."
+    },
+    {
+      "id": "Qwen/Qwen3-1.7B", "official_card": "https://huggingface.co/Qwen/Qwen3-1.7B",
+      "revision": "unpinned", "artifact_hash": null, "observations": "1.7B, 32,768 context and thinking switch per card.",
+      "decision": "Potential smaller CPU candidate on a suitably provisioned machine; no download approval or evaluation."
+    },
+    {
+      "id": "microsoft/phi-4-mini-instruct", "official_card": "https://huggingface.co/microsoft/phi-4-mini-instruct",
+      "revision": "unpinned", "artifact_hash": null, "observations": "3.8B, 128K context, instruction and function calling per card.",
+      "decision": "Research only; artifact, rights and hardware review pending."
+    },
+    {
+      "id": "Qwen/Qwen3-Coder-Next", "official_card": "https://huggingface.co/Qwen/Qwen3-Coder-Next",
+      "revision": "unpinned", "artifact_hash": null, "observations": "Publisher describes 80B total/3B active, 256K context, non-thinking mode; recent vLLM or SGLang recommended.",
+      "decision": "Coding teacher candidate, not locally feasible or evaluated."
+    },
+    {
+      "id": "openai/gpt-oss-20b", "official_card": "https://huggingface.co/openai/gpt-oss-20b",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "Apache-2.0",
+      "observations": "21B total/3.6B active and Harmony format; publisher reports MXFP4 fits 16 GB.",
+      "decision": "Not locally feasible; Harmony handling in the current backend has not been tested."
+    },
+    {
+      "id": "Qwen/Qwen3-ASR-0.6B-hf", "official_card": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf",
+      "artifact_listing": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/tree/main",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "Apache-2.0 per README metadata",
+      "observations": "Card describes 30 languages plus 22 Chinese dialects; safetensors file listed at 1.56 GB. Native support is model-specific, not the generic causal-LM loader.",
+      "decision": "Research only; rights, runtime, memory and actual ASR evaluation still required."
+    },
+    {
+      "id": "microsoft/TRELLIS.2-4B", "official_card": "https://huggingface.co/microsoft/TRELLIS.2-4B",
+      "official_code": "https://github.com/microsoft/TRELLIS.2", "revision": "unpinned", "artifact_hash": null,
+      "license_as_published": "MIT code/model; DINOv3 encoder has separate gated terms",
+      "observations": "Image-to-3D/PBR; upstream requires Linux and at least 24 GB NVIDIA GPU and warns of holes or discontinuities.",
+      "decision": "Blocked here for lack of GPU and separate encoder rights; no generation test."
+    },
+    {
+      "id": "black-forest-labs/FLUX.2-klein-4B", "official_card": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "revision": "unpinned", "artifact_hash": null, "license_as_published": "Apache-2.0",
+      "observations": "4B image generation/editing, approximately 13 GB VRAM per card; 9B variants have distinct noncommercial terms.",
+      "decision": "Blocked here for lack of GPU; no image inference."
+    },
+    {
+      "id": "Wan-AI/Wan2.2-TI2V-5B", "official_card": "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
+      "official_code": "https://github.com/Wan-Video/Wan2.2", "revision": "unpinned", "artifact_hash": null,
+      "license_as_published": "Apache-2.0", "observations": "Text/image-to-video; upstream reports at least 24 GB VRAM with offload.",
+      "decision": "Blocked here for lack of GPU; no video inference."
+    }
+  ],
+  "datasets": {"new_downloads": [], "new_training_or_distillation_approvals": [], "prior_research": "docs/DATASET_LICENSE_RESEARCH.md and datasets/source_research_manifest.json", "note": "Existing research is not blanket authorization for upstream or derivative data."},
+  "local_verification_tools": [
+    {"id": "three@0.180.0", "source": "https://registry.npmjs.org/three", "use": "bundled offline viewer; MIT license included in apps/studio/vendor/THREE_LICENSE.txt"},
+    {"id": "esbuild@0.25.5", "source": "https://registry.npmjs.org/esbuild", "use": "build-time bundle tool; not shipped in runtime bundle"},
+    {"id": "gltf-validator@2.0.0-dev.3.10", "source": "https://registry.npmjs.org/gltf-validator", "use": "independent local glTF/GLB validation"},
+    {"id": "lib3mf@2.5.0", "source": "https://pypi.org/project/lib3mf/", "use": "independent local 3MF reader/manifold check"},
+    {"id": "trimesh@4.12.2", "source": "https://pypi.org/project/trimesh/", "use": "independent local mesh reading and volume checks"},
+    {"id": "playwright-core@1.56.1 and @sparticuz/chromium@141.0.0", "source": "https://registry.npmjs.org/", "use": "headless local browser test only"}
+  ],
+  "cost": "No paid API, paid GPU, subscription, or paid inference was used; local tool packages were downloaded from the allowed registries."
+}

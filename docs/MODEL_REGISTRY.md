@@ -94,3 +94,17 @@ Veyra-001-IT (Instruction-Tuned � Phase 10)
 - Rejected candidates preserved but not best: Veyra-001-IT step 20 (preserved); Iteration B step 50 (rejected for overfitting on v1.1); Veyra-002 step 120 (overfits; use best-val instead)
 - Integration verified: load_checkpoint works (head_dim 64 verified); forward passes; tokenizer matches; registry updated; CLI/studio paths maintained
 - Security: AGENT_AUTONOMOUS_EXECUTION=False preserved; $0; local-only; no external LLM for inference
+
+## ASCEND-5 additions (2026-12-09)
+Machine-readable registry: `ml/registry/data/models.json` (lifecycle + audit trail in
+`ml/registry/data/transitions.jsonl`). Seed with `python scripts/seed_registry.py`.
+
+- **veyra-010-v2-smoke** (`checkpoints/veyra010_v2_smoke/checkpoint_final.pt`, sha256
+  `be95ffdbaa3f03fc2bf88c438e33048326b5a6682159fc3d1e7c768a7be7faf2`): first VeyraPrimeV2 run,
+  733,952 params, 30 steps on local repo text. Pipeline verification only — coherent generation
+  is **not** claimed (val perplexity 78.3 on 21 samples).
+- Legacy checkpoints (veyra-000 + step_10..50) registered as `downloaded` with real hashes;
+  Veyra-000 remains the protected baseline.
+- Third-party foundations/specialists (GPT-OSS, DeepSeek, Gemma, Qwen, Phi, TRELLIS.2, Whisper,
+  FLUX) registered as `under_review` with `origin=third-party` — licenses unverified by code;
+  feasibility is computed against detected hardware. See docs/FOUNDATION_MODEL_COMPARISON.md.

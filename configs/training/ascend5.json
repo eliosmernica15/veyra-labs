@@ -1,0 +1,18 @@
+{
+  "training_version": 1,
+  "native_v2_smoke": {
+    "arch_version": "veyra-v2", "steps": 30, "batch_size": 4, "lr": 0.003,
+    "lr_schedule": "warmup_cosine", "warmup_steps": 3, "anomaly_monitoring": true,
+    "note": "pipeline verification run; see docs/ASCEND5_FINAL_REPORT.md for honesty limits"
+  },
+  "lora": {"rank": 8, "alpha": 16.0, "targets": ["q_proj", "k_proj", "v_proj", "o_proj"],
+           "implementation": "ml/training/lora.py (exact merge-back)"},
+  "dpo": {"beta": 0.1, "implementation": "ml/training/dpo.py", "reference_model": "frozen copy of policy at run start"},
+  "grpo": {"group_size": 4, "reward": "verifiable (exact math / executed tests only)",
+           "implementation": "ml/training/grpo.py"},
+  "distillation": {"mode": "sequence-level response distillation (tokenizer-safe)",
+                   "logit_kl_gate": "identical tokenizer sha256 required",
+                   "rights_gate": "TeacherRecord.rights_verified must be true (human-set)",
+                   "implementation": "ml/distillation/distillation.py"},
+  "foundation_finetuning": "HF PEFT/TRL on user hardware when a foundation backend is local (ml/foundation/hf_loader.py)"
+}
