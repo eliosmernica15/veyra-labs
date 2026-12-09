@@ -1,86 +1,187 @@
 #!/usr/bin/env python3
-"""Initial evaluation suite: perplexity, smoke tests, checkpoint equivalence."""
+"""Evaluation suite: perplexity, coherence gate, checkpoint integrity."""
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
+from typing import Any
 
 import torch
 
-from ml.models.transformer import VeyraPrime, Config
-from ml.training.checkpoint import load_checkpoint
+from ml.evaluation.coherence import evaluate_coherence_suite, pass_coherence_gate
+from ml.path_utils import resolve_portable_path
 from ml.tokenizer.train_tokenizer import load_tokenizer
+from ml.training.checkpoint import load_checkpoint
 
 
-def evaluate_checkpoint(checkpoint_path: Path, tokenizer_path: Path, data_path: Path | None = None):
+def _parse_simple_thresholds(text: str) -> dict[str, float]:
+    """Parse threshold key: value pairs without requiring PyYAML."""
+    thresholds: dict[str, float] = {}
+    in_thresholds = False
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if line.strip() == "thresholds:":
+            in_thresholds = True
+            continue
+        if in_thresholds and not raw_line.startswith((" ", "\t")):
+            in_thresholds = False
+        if not in_thresholds:
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.strip().split(":", 1)
+        thresholds[key.strip()] = float(value.strip())
+    return thresholds
+
+
+def _load_gate_config(path: Path | None) -> dict[str, Any]:
+    defaults = {
+        "min_readable_fraction": 0.55,
+        "max_eos_spam_fraction": 0.35,
+        "max_mean_repetition": 0.55,
+        "min_mean_length": 4.0,
+        "max_mean_eos_probability": 0.85,
+    }
+    default = Path("ml/model_quality_gate/coherence_chat_gate.yaml")
+    gate_path = path or default
+    if not gate_path.exists():
+        return defaults
+    if gate_path.suffix == ".json":
+        data = json.loads(gate_path.read_text(encoding="utf-8"))
+        thresholds = data.get("thresholds", data)
+    else:
+        thresholds = _parse_simple_thresholds(gate_path.read_text(encoding="utf-8"))
+    return {
+        "min_readable_fraction": float(thresholds.get("min_readable_fraction", defaults["min_readable_fraction"])),
+        "max_eos_spam_fraction": float(thresholds.get("max_eos_spam_fraction", defaults["max_eos_spam_fraction"])),
+        "max_mean_repetition": float(thresholds.get("max_mean_repetition", defaults["max_mean_repetition"])),
+        "min_mean_length": float(thresholds.get("min_mean_length", defaults["min_mean_length"])),
+        "max_mean_eos_probability": float(
+            thresholds.get("max_mean_eos_probability", defaults["max_mean_eos_probability"])
+        ),
+    }
+
+
+def evaluate_checkpoint(
+    checkpoint_path: Path,
+    tokenizer_path: Path | None = None,
+    data_path: Path | None = None,
+    *,
+    gate_config_path: Path | None = None,
+    max_new_tokens: int = 40,
+    seed: int = 42,
+) -> dict[str, Any]:
     model, state, config = load_checkpoint(checkpoint_path)
+    checkpoint_tokenizer = state.get("tokenizer_path")
+    if checkpoint_tokenizer:
+        checkpoint_tokenizer = resolve_portable_path(checkpoint_tokenizer)
+        if tokenizer_path is not None and resolve_portable_path(tokenizer_path).resolve() != checkpoint_tokenizer.resolve():
+            raise ValueError("Requested tokenizer does not match checkpoint tokenizer")
+        tokenizer_path = checkpoint_tokenizer
+    if tokenizer_path is None:
+        raise ValueError("No tokenizer path supplied or recorded in the checkpoint")
     tokenizer = load_tokenizer(tokenizer_path)
-    vocab_size = config.vocab_size
+    if tokenizer.get_vocab_size() != config.vocab_size:
+        raise ValueError(
+            f"Tokenizer vocabulary ({tokenizer.get_vocab_size()}) does not match "
+            f"checkpoint vocabulary ({config.vocab_size})"
+        )
     model.eval()
 
-    # Load a small validation sample
+    avg_loss = float("inf")
+    perplexity = float("inf")
+    samples_evaluated = 0
     if data_path and data_path.exists():
         import pickle
-        with open(data_path, "rb") as f:
-            samples = pickle.load(f)["samples"]
-    else:
-        samples = [(torch.zeros(20, dtype=torch.long), torch.zeros(20, dtype=torch.long))]
+        with data_path.open("rb") as handle:
+            payload = pickle.load(handle)
+        samples = payload["samples"]
+        losses: list[float] = []
+        with torch.no_grad():
+            for x, y in samples[:32]:
+                if not torch.any(y != -1):
+                    continue
+                loss = model.compute_loss((x.unsqueeze(0), y.unsqueeze(0)))
+                losses.append(float(loss.item()))
+        if losses:
+            avg_loss = sum(losses) / len(losses)
+            perplexity = math.exp(min(avg_loss, 20.0))
+            samples_evaluated = len(losses)
 
-    losses = []
-    with torch.no_grad():
-        for x, y in samples[:10]:
-            x = x.unsqueeze(0)
-            y = y.unsqueeze(0)
-            logits = model(x)
-            # Compute cross-entropy on next-token predictions
-            # Align: predict x[i] -> y[i]; assume y is x shifted
-            B, T, V = logits.shape
-            loss = torch.nn.functional.cross_entropy(
-                logits.reshape(-1, V), y.reshape(-1), reduction="mean"
-            )
-            losses.append(loss.item())
-    avg_loss = sum(losses) / len(losses) if losses else float("inf")
-    perplexity = math.exp(avg_loss) if avg_loss < 10 else float("inf")
-
-    # Checkpoint metadata verification
-    step = state.get("step", 0)
-    checkpoint_version = str(checkpoint_path.name)
-
-    # Tokenizer round-trip test
+    # Tokenizer round-trip
     test_text = "The quick brown fox jumps over the lazy dog."
     encoding = tokenizer.encode(test_text)
     decoded = tokenizer.decode(encoding.ids)
-    roundtrip_ok = test_text in decoded or len(decoded) > 0
+    roundtrip_ok = len(decoded) > 0
 
-    # Checkpoint load equivalence: load again and compare weights
+    # Checkpoint load equivalence
     model2, _, _ = load_checkpoint(checkpoint_path)
     weights_match = all(
         torch.allclose(model.state_dict()[k], model2.state_dict()[k])
         for k in model.state_dict()
     )
 
+    coherence = evaluate_coherence_suite(
+        model,
+        tokenizer,
+        max_new_tokens=max_new_tokens,
+        seed=seed,
+    )
+    thresholds = _load_gate_config(gate_config_path)
+    gate_pass, gate_failures = pass_coherence_gate(coherence, **thresholds)
+
     return {
-        "checkpoint": checkpoint_version,
-        "step": step,
+        "checkpoint": str(checkpoint_path.name),
+        "checkpoint_path": str(checkpoint_path),
+        "step": state.get("step", 0),
+        "architecture": config.architecture,
         "avg_loss": avg_loss,
         "perplexity": perplexity,
-        "samples_evaluated": len(losses),
+        "samples_evaluated": samples_evaluated,
         "tokenizer_roundtrip_ok": roundtrip_ok,
         "checkpoint_load_equivalence": weights_match,
-        "vocab_size": vocab_size,
+        "vocab_size": config.vocab_size,
         "context_length": config.context_length,
         "model_params_estimated": model.param_estimate_,
+        "coherence": coherence,
+        "coherence_gate_pass": gate_pass,
+        "coherence_gate_failures": gate_failures,
+        "coherence_gate_thresholds": thresholds,
+        "promotable_to_chat": bool(
+            gate_pass and roundtrip_ok and weights_match
+        ),
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--tokenizer", type=Path, default=Path("datasets/processed/tokenizer.json"))
-    parser.add_argument("--data", type=Path, default=Path("datasets/processed/train.pkl"))
+    parser.add_argument("--tokenizer", type=Path, default=None)
+    parser.add_argument("--data", type=Path, default=None)
+    parser.add_argument("--gate-config", type=Path, default=None)
+    parser.add_argument("--max-new-tokens", type=int, default=40)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--output", type=Path, default=Path("runs/evaluation_result.json"))
     args = parser.parse_args()
-    result = evaluate_checkpoint(args.checkpoint, args.tokenizer, args.data)
-    for k, v in result.items():
-        print(f"{k}: {v}")
-# Enhanced for Phase 7: load fixed evaluation set, compute coherence metric
+    result = evaluate_checkpoint(
+        args.checkpoint,
+        args.tokenizer,
+        args.data,
+        gate_config_path=args.gate_config,
+        max_new_tokens=args.max_new_tokens,
+        seed=args.seed,
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    # Drop bulky per-prompt full_text for default console; keep in JSON
+    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"promotable_to_chat: {result['promotable_to_chat']}")
+    print(f"coherence_gate_pass: {result['coherence_gate_pass']}")
+    if result["coherence_gate_failures"]:
+        for failure in result["coherence_gate_failures"]:
+            print(f"  fail: {failure}")
+    print(f"readable_fraction: {result['coherence']['readable_fraction']:.3f}")
+    print(f"wrote: {args.output}")

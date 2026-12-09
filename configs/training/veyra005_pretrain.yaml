@@ -1,0 +1,51 @@
+# Veyra-005 pretraining schedule — coherent chat research
+# Real coherent chat requires CUDA GPU; CPU is for smoke / pipeline validation only.
+
+run_id: veyra005_pretrain
+architecture: veyra005
+model_config: ml/configs/veyra005.yaml
+
+data:
+  tokenizer: datasets/processed/tokenizer_veyra004.json
+  # Rebuild with context_length=2048 via prepare_licensed_corpus.py
+  train: datasets/processed/licensed_ctx2048_seed42/train.pkl
+  val: datasets/processed/licensed_ctx2048_seed42/val.pkl
+  test: datasets/processed/licensed_ctx2048_seed42/test.pkl
+  context_length: 2048
+
+optimizer:
+  name: AdamW
+  lr: 3.0e-4
+  weight_decay: 0.1
+  grad_clip: 1.0
+  warmup_steps: 200
+  min_lr_ratio: 0.1
+  schedule: linear_warmup_cosine_decay
+
+training:
+  steps: 5000
+  batch_size: 4
+  accumulation_steps: 4  # effective batch 16
+  mixed_precision: true  # CUDA only
+  validation_interval: 50
+  checkpoint_interval: 100
+  early_stop_patience: 20
+  seed: 42
+
+output:
+  dir: checkpoints/veyra005_pretrain
+  save_best_by: val_loss
+  refuse_overwrite: true
+
+smoke_cpu:
+  steps: 20
+  batch_size: 2
+  accumulation_steps: 1
+  mixed_precision: false
+  warmup_steps: 2
+  architecture_override_note: use tiny smoke dims from veyra005.yaml smoke_architecture for CPU
+
+notes:
+  - Never overwrite Veyra-000…004 checkpoint trees
+  - Abort on NaN/Inf; preserve checkpoint_last_good.pt
+  - Promote only after coherence quality gate passes

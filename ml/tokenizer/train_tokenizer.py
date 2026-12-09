@@ -9,12 +9,21 @@ from pathlib import Path
 from tokenizers import Tokenizer, models, trainers, pre_tokenizers, processors, decoders
 
 
-def train_tokenizer(raw_path: Path, vocab_size: int = 4096) -> Tokenizer:
+def train_tokenizer(
+    raw_path: Path,
+    vocab_size: int = 4096,
+    *,
+    allow_synthetic: bool = False,
+) -> Tokenizer:
     # Read raw text
     text = raw_path.read_text(encoding="utf-8", errors="ignore") if raw_path.is_file() else ""
-    # If empty, create a minimal synthetic dataset for smoke tests
+    # Synthetic fallback is smoke-test only — never for production tokenizers
     if len(text) < 200:
-        # Synthetic public-domain style text for smoke testing
+        if not allow_synthetic:
+            raise ValueError(
+                f"Tokenizer training text at {raw_path} is too short ({len(text)} chars). "
+                "Provide a real licensed corpus or pass allow_synthetic=True for smoke tests only."
+            )
         text = (
             "The quick brown fox jumps over the lazy dog. " * 30
             + "In science we investigate phenomena through observation and experiment. " * 20
@@ -56,7 +65,12 @@ if __name__ == "__main__":
     parser.add_argument("--raw", type=Path, default=Path("datasets/raw/sample.txt"))
     parser.add_argument("--vocab-size", type=int, default=4096)
     parser.add_argument("--output", type=Path, default=Path("datasets/processed/tokenizer.json"))
+    parser.add_argument(
+        "--allow-synthetic",
+        action="store_true",
+        help="Permit synthetic smoke text when raw corpus is too short (non-production only)",
+    )
     args = parser.parse_args()
-    tok = train_tokenizer(args.raw, args.vocab_size)
+    tok = train_tokenizer(args.raw, args.vocab_size, allow_synthetic=args.allow_synthetic)
     save_tokenizer(tok, args.output)
     print(f"Tokenizer saved to {args.output} (vocab size: {tok.get_vocab_size()})")

@@ -363,11 +363,20 @@ def prepare_corpus(
     tokenizer_path: Path,
     output_dir: Path,
     *,
-    context_length: int = 512,
+    context_length: int = 2048,
     seed: int = 42,
     val_fraction: float = 0.1,
     test_fraction: float = 0.1,
+    production: bool = True,
+    min_train_tokens: int = 100_000,
+    extra_manifests: list[Path] | None = None,
 ) -> dict[str, Path]:
+    """Build disjoint train/val/test splits from rights-reviewed licensed documents.
+
+    Defaults target Veyra-005 coherent-chat pretraining (context_length=2048).
+    When production=True (default), refuses synthetic fallbacks and enforces a
+    minimum train token budget so tiny overfit sets cannot silently ship.
+    """
     if context_length < 2:
         raise ValueError("context_length must be at least 2")
     if not 0 < val_fraction < 1 or not 0 < test_fraction < 1 or val_fraction + test_fraction >= 1:
@@ -382,6 +391,32 @@ def prepare_corpus(
     (documents, manifest_sha256, duplicate_document_count, near_duplicate_document_count,
      excluded_documents, dataset_version, acquisition_date,
      source_artifact, corpus_quality_metrics) = _read_documents(manifest_path)
+    if extra_manifests:
+        for extra_path in extra_manifests:
+            (extra_docs, extra_manifest_sha, extra_dupes, extra_near,
+             extra_excluded, _extra_version, _extra_date,
+             _extra_artifact, _extra_quality) = _read_documents(extra_path)
+            # Cross-manifest exact dedupe by normalized content hash
+            existing_hashes = {doc["normalized_content_sha256"] for doc in documents}
+            for document in extra_docs:
+                if document["normalized_content_sha256"] in existing_hashes:
+                    excluded_documents.append({
+                        "path": document["path"],
+                        "reason": "duplicate_normalized_content_across_manifest",
+                        "normalized_content_sha256": document["normalized_content_sha256"],
+                        "source_manifest": str(extra_path),
+                    })
+                    duplicate_document_count += 1
+                    continue
+                existing_hashes.add(document["normalized_content_sha256"])
+                documents.append(document)
+            near_duplicate_document_count += extra_near
+            excluded_documents.extend(extra_excluded)
+            manifest_sha256 = _sha256(
+                (manifest_sha256 + extra_manifest_sha).encode("utf-8")
+            )
+        corpus_quality_metrics = _corpus_quality_metrics(documents)
+        dataset_version = f"{dataset_version}+merged"
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     eos_token_id = tokenizer.token_to_id("</s>")
     pad_token_id = tokenizer.token_to_id("<pad>")
@@ -426,11 +461,14 @@ def prepare_corpus(
             "seed": seed,
             "acquisition_date": acquisition_date,
             "context_length": context_length,
+            "production": production,
+            "synthetic_fallback": False,
             "tokenizer_path": portable_path_string(tokenizer_path),
             "tokenizer_sha256": tokenizer_sha256,
             "tokenizer_vocab_size": tokenizer.get_vocab_size(),
             "vocab_size": tokenizer.get_vocab_size(),
             "manifest_path": portable_path_string(manifest_path),
+            "extra_manifests": [portable_path_string(path) for path in (extra_manifests or [])],
             "manifest_sha256": manifest_sha256,
             "cleaning_rules": [
                 "decode UTF-8 with optional leading BOM",
@@ -465,6 +503,14 @@ def prepare_corpus(
 
     for payload in split_payloads.values():
         payload["content_sha256"] = _dataset_content_sha256(payload)
+
+    train_tokens = split_payloads["train"]["token_count"]
+    if production and train_tokens < min_train_tokens:
+        raise ValueError(
+            f"Production corpus train token_count={train_tokens} is below "
+            f"min_train_tokens={min_train_tokens}. Expand licensed sources or "
+            f"pass production=False only for non-shipping smoke fixtures."
+        )
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging_dir = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}.stage-", dir=output_dir.parent))
@@ -516,11 +562,24 @@ def prepare_corpus(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True, action="append",
+                        help="Primary or additional licensed manifest (repeatable)")
     parser.add_argument("--tokenizer", type=Path, default=Path("datasets/processed/tokenizer_veyra004.json"))
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--context-length", type=int, default=512)
+    parser.add_argument("--context-length", type=int, default=2048)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--min-train-tokens", type=int, default=100_000)
+    parser.add_argument("--smoke", action="store_true",
+                        help="Disable production token-floor (fixtures only)")
     args = parser.parse_args()
-    prepare_corpus(args.manifest, args.tokenizer, args.output_dir,
-                   context_length=args.context_length, seed=args.seed)
+    manifests = list(args.manifest)
+    prepare_corpus(
+        manifests[0],
+        args.tokenizer,
+        args.output_dir,
+        context_length=args.context_length,
+        seed=args.seed,
+        production=not args.smoke,
+        min_train_tokens=args.min_train_tokens,
+        extra_manifests=manifests[1:] or None,
+    )

@@ -42,6 +42,10 @@ def test_data_preparation_reproducible():
     assert "tokenizer_path" in original
     # Vocab size should match tokenizer
     from ml.tokenizer.train_tokenizer import load_tokenizer
-    tok = load_tokenizer(Path(original.get("tokenizer_path", "datasets/processed/tokenizer.json")))
+    from ml.path_utils import resolve_portable_path
+    tokenizer_path = resolve_portable_path(
+        original.get("tokenizer_path", "datasets/processed/tokenizer.json")
+    )
+    tok = load_tokenizer(tokenizer_path)
     vocab_size = tok.get_vocab_size()
     assert vocab_size == original.get("vocab_size", vocab_size)

@@ -1,7 +1,14 @@
-"""Veyra Labs — Configurable decoder-only Transformer (PyTorch)."""
+"""Veyra Labs — Configurable decoder-only Transformer (PyTorch).
+
+Supports:
+- architecture=legacy  — Veyra-000…004 (LayerNorm, GELU, learnable pos, MHA)
+- architecture=veyra005 — RoPE, RMSNorm, SwiGLU, optional GQA, KV cache
+"""
 from __future__ import annotations
 
 import math
+from typing import Any
+
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
@@ -9,10 +16,24 @@ from torch.nn import functional as F
 
 class Config:
     """Model / training hyperparameters — single source of truth."""
-    def __init__(self, vocab_size: int = 4096, context_length: int = 128,
-                 embed_dim: int = 128, num_layers: int = 4,
-                 num_heads: int = 4, hidden_dim: int = 256,
-                 dropout: float = 0.1, device: str = "cpu"):
+
+    def __init__(
+        self,
+        vocab_size: int = 4096,
+        context_length: int = 128,
+        embed_dim: int = 128,
+        num_layers: int = 4,
+        num_heads: int = 4,
+        hidden_dim: int = 256,
+        dropout: float = 0.1,
+        device: str = "cpu",
+        architecture: str = "legacy",
+        num_kv_heads: int | None = None,
+        rope_base: float = 10000.0,
+        tie_embeddings: bool = True,
+    ):
+        if architecture not in ("legacy", "veyra005"):
+            raise ValueError(f"Unsupported architecture: {architecture!r}")
         self.vocab_size = vocab_size
         self.context_length = context_length
         self.embed_dim = embed_dim
@@ -23,43 +44,122 @@ class Config:
         assert self.head_dim * num_heads == embed_dim, "embed_dim must divide evenly by num_heads"
         self.dropout = dropout
         self.device = torch.device(device) if device != "cpu" else torch.device("cpu")
+        self.architecture = architecture
+        self.num_kv_heads = num_kv_heads if num_kv_heads is not None else num_heads
+        if self.num_heads % self.num_kv_heads != 0:
+            raise ValueError("num_heads must be divisible by num_kv_heads")
+        self.rope_base = rope_base
+        self.tie_embeddings = tie_embeddings
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "vocab_size": self.vocab_size,
+            "context_length": self.context_length,
+            "embed_dim": self.embed_dim,
+            "num_layers": self.num_layers,
+            "num_heads": self.num_heads,
+            "hidden_dim": self.hidden_dim,
+            "dropout": self.dropout,
+            "architecture": self.architecture,
+            "num_kv_heads": self.num_kv_heads,
+            "rope_base": self.rope_base,
+            "tie_embeddings": self.tie_embeddings,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Config":
+        known = {
+            "vocab_size", "context_length", "embed_dim", "num_layers", "num_heads",
+            "hidden_dim", "dropout", "device", "architecture", "num_kv_heads",
+            "rope_base", "tie_embeddings",
+        }
+        kwargs = {key: data[key] for key in known if key in data}
+        # Old checkpoints omit architecture → legacy path for Veyra-000…004
+        kwargs.setdefault("architecture", "legacy")
+        return cls(**kwargs)
 
     def param_estimate(self) -> int:
-        # Rough param count (embeddings + transformer layers + output head)
+        if self.architecture == "veyra005":
+            emb = self.vocab_size * self.embed_dim
+            kv_dim = self.num_kv_heads * self.head_dim
+            attn = (
+                self.embed_dim * self.embed_dim  # q
+                + self.embed_dim * kv_dim  # k
+                + self.embed_dim * kv_dim  # v
+                + self.embed_dim * self.embed_dim  # o
+            )
+            # SwiGLU: gate + up + down
+            ffn = 2 * self.embed_dim * self.hidden_dim + self.hidden_dim * self.embed_dim
+            norms = 2 * self.embed_dim  # RMSNorm weight only
+            layer = attn + ffn + norms
+            head = 0 if self.tie_embeddings else self.embed_dim * self.vocab_size
+            return emb + self.num_layers * layer + self.embed_dim + head  # + final norm
         emb = self.vocab_size * self.embed_dim
-        layer = (4 * (self.embed_dim * self.embed_dim) +  # qkv proj
-                self.embed_dim * self.hidden_dim +        # ffn up
-                self.hidden_dim * self.embed_dim +        # ffn down
-                2 * self.embed_dim)                      # 2 layernorms
+        layer = (
+            4 * (self.embed_dim * self.embed_dim)
+            + self.embed_dim * self.hidden_dim
+            + self.hidden_dim * self.embed_dim
+            + 2 * self.embed_dim
+        )
         head = self.embed_dim * self.vocab_size
         return emb + self.num_layers * layer + head
 
 
-class RotaryPositionalEmbedding(nn.Module):
-    """Simplified rotary positional embeddings (RoPE) for causal attention."""
-    def __init__(self, head_dim: int, max_len: int = 512):
+class RMSNorm(nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6):
         super().__init__()
-        inv_freq = 1.0 / (10000 ** (torch.arange(0, head_dim, 2).float() / head_dim))
-        self.register_buffer("inv_freq", inv_freq)
-        t = torch.arange(max_len, dtype=torch.float32)
-        freqs = torch.outer(t, inv_freq)  # (max_len, head_dim/2)
-        # Precompute cos/sin pairs
-        self.register_buffer("cos", torch.cos(freqs).unsqueeze(1))  # (max_len, 1, head_dim/2)
-        self.register_buffer("sin", torch.sin(freqs).unsqueeze(1))
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Apply RoPE to query/key tensors (last 2 dims: seq_len, head_dim)."""
-        # x: (..., seq_len, head_dim)
+        variance = x.pow(2).mean(dim=-1, keepdim=True)
+        x = x * torch.rsqrt(variance + self.eps)
+        return self.weight * x
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    """RoPE applied to query/key tensors shaped (B, H, T, D)."""
+
+    def __init__(self, head_dim: int, max_len: int = 2048, base: float = 10000.0):
+        super().__init__()
+        if head_dim % 2 != 0:
+            raise ValueError("RoPE head_dim must be even")
+        inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self.max_len = max_len
+        self._build_cache(max_len)
+
+    def _build_cache(self, seq_len: int) -> None:
+        t = torch.arange(seq_len, dtype=self.inv_freq.dtype, device=self.inv_freq.device)
+        freqs = torch.outer(t, self.inv_freq)  # (T, D/2)
+        emb = torch.cat((freqs, freqs), dim=-1)  # (T, D)
+        self.register_buffer("cos_cached", emb.cos()[None, None, :, :], persistent=False)
+        self.register_buffer("sin_cached", emb.sin()[None, None, :, :], persistent=False)
+        self.max_len = seq_len
+
+    def forward(self, x: torch.Tensor, position_offset: int = 0) -> torch.Tensor:
         seq_len = x.shape[-2]
-        cos = self.cos[:seq_len]   # (seq_len, 1, head_dim/2)
-        sin = self.sin[:seq_len]   # (seq_len, 1, head_dim/2)
-        x1, x2 = x[..., ::2], x[..., 1::2]
-        # Rotate
-        rotated = torch.stack([-x2, x1], dim=-1).flatten(-2, -1)
-        return x * cos + rotated * sin
+        end = position_offset + seq_len
+        if end > self.max_len:
+            self._build_cache(end)
+        cos = self.cos_cached[:, :, position_offset:end, :].to(dtype=x.dtype)
+        sin = self.sin_cached[:, :, position_offset:end, :].to(dtype=x.dtype)
+        return _apply_rope(x, cos, sin)
+
+
+def _rotate_half(x: torch.Tensor) -> torch.Tensor:
+    x1 = x[..., : x.shape[-1] // 2]
+    x2 = x[..., x.shape[-1] // 2 :]
+    return torch.cat((-x2, x1), dim=-1)
+
+
+def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    return (x * cos) + (_rotate_half(x) * sin)
 
 
 class CausalSelfAttention(nn.Module):
+    """Legacy multi-head attention (no RoPE; positions via learnable embeddings)."""
+
     def __init__(self, config: Config):
         super().__init__()
         self.n_heads = config.num_heads
@@ -67,32 +167,104 @@ class CausalSelfAttention(nn.Module):
         self.scale = self.head_dim ** -0.5
         self.qkv = nn.Linear(config.embed_dim, 3 * config.embed_dim, bias=False)
         self.proj = nn.Linear(config.embed_dim, config.embed_dim, bias=False)
-        # Positional info handled externally (learnable pos_embed in main model)
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, C = x.shape
-        # QKV projection
-        qkv = self.qkv(x)  # (B, T, 3*C)
+        qkv = self.qkv(x)
         q, k, v = qkv.split(C, dim=-1)
-        # Reshape to multi-head
-        q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)  # (B, H, T, D)
+        q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
 
-        # Causal masked scaled dot-product attention (no RoPE for simplicity; positions handled via pos_embed)
         mask = torch.triu(torch.ones(T, T, device=x.device), diagonal=1).bool()
-        scores = (q @ k.transpose(-2, -1)) * self.scale  # (B, H, T, T)
+        scores = (q @ k.transpose(-2, -1)) * self.scale
         scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
         attn = F.softmax(scores, dim=-1)
         attn = self.attn_dropout(attn)
 
-        out = attn @ v  # (B, H, T, D)
+        out = attn @ v
         out = out.transpose(1, 2).contiguous().view(B, T, C)
         out = self.proj(out)
         out = self.resid_dropout(out)
         return out
+
+
+class GroupedQueryAttention(nn.Module):
+    """Veyra-005 attention with RoPE, optional GQA, and KV cache support."""
+
+    def __init__(self, config: Config):
+        super().__init__()
+        self.n_heads = config.num_heads
+        self.n_kv_heads = config.num_kv_heads
+        self.head_dim = config.head_dim
+        self.scale = self.head_dim ** -0.5
+        self.n_rep = self.n_heads // self.n_kv_heads
+        kv_dim = self.n_kv_heads * self.head_dim
+        self.q_proj = nn.Linear(config.embed_dim, config.embed_dim, bias=False)
+        self.k_proj = nn.Linear(config.embed_dim, kv_dim, bias=False)
+        self.v_proj = nn.Linear(config.embed_dim, kv_dim, bias=False)
+        self.o_proj = nn.Linear(config.embed_dim, config.embed_dim, bias=False)
+        self.attn_dropout = nn.Dropout(config.dropout)
+        self.resid_dropout = nn.Dropout(config.dropout)
+        self.rope = RotaryPositionalEmbedding(
+            self.head_dim, max_len=config.context_length, base=config.rope_base
+        )
+
+    def _repeat_kv(self, x: torch.Tensor) -> torch.Tensor:
+        if self.n_rep == 1:
+            return x
+        B, H, T, D = x.shape
+        x = x[:, :, None, :, :].expand(B, H, self.n_rep, T, D)
+        return x.reshape(B, H * self.n_rep, T, D)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
+        B, T, C = x.shape
+        q = self.q_proj(x).view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(x).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(B, T, self.n_kv_heads, self.head_dim).transpose(1, 2)
+
+        position_offset = 0 if past_kv is None else past_kv[0].shape[-2]
+        q = self.rope(q, position_offset=position_offset)
+        k = self.rope(k, position_offset=position_offset)
+
+        if past_kv is not None:
+            past_k, past_v = past_kv
+            k = torch.cat([past_k, k], dim=-2)
+            v = torch.cat([past_v, v], dim=-2)
+        present = (k, v) if use_cache else None
+
+        k_attn = self._repeat_kv(k)
+        v_attn = self._repeat_kv(v)
+        scores = (q @ k_attn.transpose(-2, -1)) * self.scale
+        # Causal mask over full key length
+        key_len = k_attn.shape[-2]
+        query_len = q.shape[-2]
+        if query_len == key_len:
+            mask = torch.triu(torch.ones(query_len, key_len, device=x.device), diagonal=1).bool()
+            scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+        elif query_len == 1:
+            pass  # cached decode: single query attends to all past keys
+        else:
+            # Rare partial prefix: mask future relative to absolute positions
+            q_pos = torch.arange(position_offset, position_offset + query_len, device=x.device)
+            k_pos = torch.arange(key_len, device=x.device)
+            mask = k_pos.unsqueeze(0) > q_pos.unsqueeze(1)
+            scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+
+        attn = F.softmax(scores, dim=-1)
+        attn = self.attn_dropout(attn)
+        out = attn @ v_attn
+        out = out.transpose(1, 2).contiguous().view(B, T, C)
+        out = self.resid_dropout(self.o_proj(out))
+        return out, present
 
 
 class FeedForward(nn.Module):
@@ -110,43 +282,72 @@ class FeedForward(nn.Module):
         return self.net(x)
 
 
+class SwiGLU(nn.Module):
+    def __init__(self, embed_dim: int, hidden_dim: int, dropout: float = 0.1):
+        super().__init__()
+        self.gate_proj = nn.Linear(embed_dim, hidden_dim, bias=False)
+        self.up_proj = nn.Linear(embed_dim, hidden_dim, bias=False)
+        self.down_proj = nn.Linear(hidden_dim, embed_dim, bias=False)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.dropout(self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x)))
+
+
 class TransformerBlock(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
-        self.ln1 = nn.LayerNorm(config.embed_dim)
-        self.attn = CausalSelfAttention(config)
-        self.ln2 = nn.LayerNorm(config.embed_dim)
-        self.ffn = FeedForward(config.embed_dim, config.hidden_dim, config.dropout)
+        self.architecture = config.architecture
+        if config.architecture == "veyra005":
+            self.ln1 = RMSNorm(config.embed_dim)
+            self.attn = GroupedQueryAttention(config)
+            self.ln2 = RMSNorm(config.embed_dim)
+            self.ffn = SwiGLU(config.embed_dim, config.hidden_dim, config.dropout)
+        else:
+            self.ln1 = nn.LayerNorm(config.embed_dim)
+            self.attn = CausalSelfAttention(config)
+            self.ln2 = nn.LayerNorm(config.embed_dim)
+            self.ffn = FeedForward(config.embed_dim, config.hidden_dim, config.dropout)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Pre-normalization architecture (more stable)
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
+        if self.architecture == "veyra005":
+            attn_out, present = self.attn(self.ln1(x), past_kv=past_kv, use_cache=use_cache)
+            x = x + attn_out
+            x = x + self.ffn(self.ln2(x))
+            return x, present
         x = x + self.attn(self.ln1(x))
         x = x + self.ffn(self.ln2(x))
-        return x
+        return x, None
 
 
 class VeyraPrime(nn.Module):
     """Veyra Prime decoder-only Transformer (trainable, real weights)."""
+
     def __init__(self, config: Config | None = None):
         super().__init__()
         if config is None:
             config = Config()
         self.config = config
         self.tok_embed = nn.Embedding(config.vocab_size, config.embed_dim)
-        # Learnable positional embeddings (simpler, works well for small models)
-        self.pos_embed = nn.Embedding(config.context_length, config.embed_dim)
+        if config.architecture == "legacy":
+            self.pos_embed = nn.Embedding(config.context_length, config.embed_dim)
+        else:
+            self.pos_embed = None
         self.blocks = nn.ModuleList([TransformerBlock(config) for _ in range(config.num_layers)])
-        self.ln_final = nn.LayerNorm(config.embed_dim)
+        if config.architecture == "veyra005":
+            self.ln_final = RMSNorm(config.embed_dim)
+        else:
+            self.ln_final = nn.LayerNorm(config.embed_dim)
         self.lm_head = nn.Linear(config.embed_dim, config.vocab_size, bias=False)
-        # Tie output head weights to token embeddings (standard practice)
-        self.tok_embed.weight = self.tok_embed.weight  # identity reference for tie
-        # Actually tie: share weights explicitly
-        self.tok_embed.weight = nn.Parameter(torch.randn(config.vocab_size, config.embed_dim) * 0.02)
-        # Re-instantiate with shared params
-        # (Simpler: just set head weight = embed weight at init and after load)
         self.apply(self._init_weights)
-        # Tie after init
-        self.lm_head.weight = self.tok_embed.weight
+        if config.tie_embeddings:
+            self.lm_head.weight = self.tok_embed.weight
         self.param_estimate_ = config.param_estimate()
 
     def _init_weights(self, module: nn.Module) -> None:
@@ -157,26 +358,52 @@ class VeyraPrime(nn.Module):
         elif isinstance(module, nn.Embedding):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
-    def forward(self, idx: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        idx: torch.Tensor,
+        *,
+        past_key_values: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        use_cache: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
         B, T = idx.shape
-        assert T <= self.config.context_length, f"Sequence length {T} exceeds max {self.config.context_length}"
-        # Token + positional embeddings
-        tok_emb = self.tok_embed(idx)  # (B, T, C)
-        pos = torch.arange(T, device=idx.device).unsqueeze(0).expand(B, T)
-        pos_emb = self.pos_embed(pos)
-        x = tok_emb + pos_emb
-        # Transformer blocks
-        for block in self.blocks:
-            x = block(x)
+        assert T <= self.config.context_length, (
+            f"Sequence length {T} exceeds max {self.config.context_length}"
+        )
+        tok_emb = self.tok_embed(idx)
+        if self.config.architecture == "legacy":
+            past_len = 0 if past_key_values is None else past_key_values[0][0].shape[-2]
+            pos = torch.arange(past_len, past_len + T, device=idx.device).unsqueeze(0).expand(B, T)
+            if past_len + T > self.config.context_length:
+                raise ValueError("Cached generation exceeded context_length")
+            x = tok_emb + self.pos_embed(pos)
+        else:
+            x = tok_emb
+
+        presents: list[tuple[torch.Tensor, torch.Tensor]] = []
+        for layer_idx, block in enumerate(self.blocks):
+            past_kv = None if past_key_values is None else past_key_values[layer_idx]
+            x, present = block(x, past_kv=past_kv, use_cache=use_cache)
+            if use_cache and present is not None:
+                presents.append(present)
+
         x = self.ln_final(x)
-        logits = self.lm_head(x)  # (B, T, vocab_size)
+        logits = self.lm_head(x)
+        if use_cache:
+            return logits, presents
         return logits
 
-    def generate(self, idx: torch.Tensor, max_new_tokens: int = 20,
-                 temperature: float = 1.0, top_k: int | None = 50,
-                 top_p: float = 1.0, seed: int | None = None,
-                 eos_token_id: int | None = None,
-                 pad_token_id: int | None = None) -> torch.Tensor:
+    def generate(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int = 20,
+        temperature: float = 1.0,
+        top_k: int | None = 50,
+        top_p: float = 1.0,
+        seed: int | None = None,
+        eos_token_id: int | None = None,
+        pad_token_id: int | None = None,
+        use_cache: bool = True,
+    ) -> torch.Tensor:
         """Autoregressive generation from trained weights. Real inference."""
         if temperature <= 0:
             raise ValueError("temperature must be greater than zero")
@@ -186,20 +413,37 @@ class VeyraPrime(nn.Module):
             raise ValueError(f"pad_token_id must be in [0, {self.config.vocab_size})")
         if seed is not None:
             torch.manual_seed(seed)
+
+        # KV cache only for veyra005; legacy still crops and re-forwards
+        enable_cache = use_cache and self.config.architecture == "veyra005"
         finished = torch.zeros(idx.shape[0], dtype=torch.bool, device=idx.device)
+        past_key_values = None
+
         for _ in range(max_new_tokens):
-            # Crop to context window
-            idx_cond = idx if idx.shape[1] <= self.config.context_length else idx[:, -self.config.context_length:]
-            logits = self.forward(idx_cond)  # (B, T, V)
-            logits = logits[:, -1, :] / temperature  # (B, V)
-            # Top-k filtering
+            if enable_cache and past_key_values is not None:
+                idx_cond = idx[:, -1:]
+            else:
+                idx_cond = (
+                    idx if idx.shape[1] <= self.config.context_length
+                    else idx[:, -self.config.context_length :]
+                )
+            if enable_cache:
+                logits, past_key_values = self.forward(
+                    idx_cond, past_key_values=past_key_values, use_cache=True
+                )
+            else:
+                logits = self.forward(idx_cond)
+            logits = logits[:, -1, :] / temperature
             if top_k is not None and top_k > 0:
                 v = logits.size(-1)
                 k_actual = min(top_k, v)
                 values, _ = torch.topk(logits, k_actual, dim=-1)
                 min_val = values[:, -1].unsqueeze(-1)
-                logits = torch.where(logits < min_val, torch.tensor(float("-inf"), device=logits.device), logits)
-            # Top-p (nucleus) filtering — simplified to avoid dtype issue
+                logits = torch.where(
+                    logits < min_val,
+                    torch.tensor(float("-inf"), device=logits.device),
+                    logits,
+                )
             if top_p < 1.0:
                 sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
                 sorted_probs = F.softmax(sorted_logits, dim=-1)
@@ -207,22 +451,21 @@ class VeyraPrime(nn.Module):
                 sorted_indices_to_remove = cumsum > top_p
                 sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
                 sorted_indices_to_remove[..., 0] = False
-                # Direct indexing for batch size 1 (typical for generation)
                 for b in range(logits.size(0)):
-                    sorted_idx = sorted_indices[b]
-                    remove_mask = sorted_indices_to_remove[b]
-                    # Set removed vocab positions to -inf directly
-                    delete_indices = sorted_idx[remove_mask]
+                    delete_indices = sorted_indices[b][sorted_indices_to_remove[b]]
                     if delete_indices.numel() > 0:
                         logits[b, delete_indices] = float("-inf")
             probs = F.softmax(logits, dim=-1)
-            next_token = torch.multinomial(probs, num_samples=1)  # (B, 1)
+            next_token = torch.multinomial(probs, num_samples=1)
             if eos_token_id is not None:
                 fill_token_id = eos_token_id if pad_token_id is None else pad_token_id
                 fill = torch.full_like(next_token, fill_token_id)
                 next_token = torch.where(finished.unsqueeze(1), fill, next_token)
                 finished |= next_token.squeeze(1).eq(eos_token_id)
             idx = torch.cat([idx, next_token], dim=1)
+            if enable_cache and idx.shape[1] > self.config.context_length:
+                # Drop cache and fall back to windowed recompute if overflow
+                past_key_values = None
             if eos_token_id is not None and torch.all(finished):
                 break
         return idx
@@ -232,7 +475,9 @@ class VeyraPrime(nn.Module):
         if x.ndim != 2 or y.ndim != 2:
             raise ValueError(f"Expected 2D input and target tensors, got {x.ndim}D and {y.ndim}D")
         if x.shape != y.shape:
-            raise ValueError(f"Input and target shapes must match after shifting, got {tuple(x.shape)} and {tuple(y.shape)}")
+            raise ValueError(
+                f"Input and target shapes must match after shifting, got {tuple(x.shape)} and {tuple(y.shape)}"
+            )
         if y.numel() == 0:
             raise ValueError("Target tensor must not be empty")
         if not torch.any(y != -1):
@@ -253,3 +498,7 @@ class VeyraPrime(nn.Module):
     @property
     def device(self) -> torch.device:
         return self.config.device
+
+
+def count_parameters(model: VeyraPrime) -> int:
+    return sum(p.numel() for p in model.parameters())

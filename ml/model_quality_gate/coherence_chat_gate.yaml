@@ -1,0 +1,25 @@
+# Veyra-005 promote-to-chat coherence gate
+# A checkpoint may be used for chat only when promotable_to_chat=true.
+
+gate_id: coherence_chat_v1
+suite_version: veyra005-coherence-v1
+description: >
+  Majority of fixed 20 prompts must produce readable non-EOS-spam text with
+  bounded repetition. Does not claim Opus-class quality.
+
+thresholds:
+  min_readable_fraction: 0.55
+  max_eos_spam_fraction: 0.35
+  max_mean_repetition: 0.55
+  min_mean_length: 4.0
+  max_mean_eos_probability: 0.85
+
+chat_sft_gate:
+  max_mean_eos_probability: 0.5
+  note: Stricter EOS monitor during / after instruction tuning
+
+promotion_rules:
+  require_tokenizer_roundtrip: true
+  require_checkpoint_load_equivalence: true
+  require_coherence_gate: true
+  never_promote_on_loss_alone: true

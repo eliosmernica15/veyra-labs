@@ -323,6 +323,7 @@ def generate(req: GenerateRequest):
                 seed=req.seed,
                 eos_token_id=eos_token_id,
                 pad_token_id=pad_token_id,
+                use_cache=True,
             )
         text = tokenizer.decode(output_ids[0].tolist())
         return {

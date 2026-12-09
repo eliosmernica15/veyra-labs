@@ -1,0 +1,57 @@
+# Veyra-005 — Modern decoder-only architecture for coherent-chat research
+# Identity: Veyra-005 (does not overwrite Veyra-000…004 checkpoints)
+# Target: ~150–300M params depending on layer/width choices below
+
+model_id: Veyra-005
+model_version: v1.0-coherent-chat
+parent_reference: Veyra-004 (legacy architecture; separate checkpoint trees)
+experiment_id: veyra005-coherent-chat
+
+architecture:
+  type: decoder-only-transformer
+  architecture_id: veyra005
+  vocab_size: 4096  # reuse tokenizer_veyra004.json unless corpus forces retrain
+  embed_dim: 1024
+  num_layers: 12
+  num_heads: 16
+  num_kv_heads: 4  # GQA
+  hidden_dim: 2816  # SwiGLU intermediate (~2.75x for param efficiency)
+  context_length: 2048
+  dropout: 0.1
+  positional_encoding: rope
+  normalization: rmsnorm
+  activation: swiglu
+  tie_embeddings: true
+  rope_base: 10000.0
+
+# Smoke / CPU verification scale (same blocks, tiny width)
+smoke_architecture:
+  architecture_id: veyra005
+  vocab_size: 64
+  embed_dim: 64
+  num_layers: 2
+  num_heads: 4
+  num_kv_heads: 2
+  hidden_dim: 128
+  context_length: 64
+  dropout: 0.0
+
+legacy_load_path:
+  architecture_id: legacy
+  note: Checkpoints without architecture field load as legacy (LayerNorm/GELU/pos_embed)
+
+parameter_estimate:
+  note: Exact count from count_parameters(VeyraPrime(config)); estimate via Config.param_estimate()
+  target_range: 150M-300M
+  full_config_estimate_hint: "~180M with vocab 4096, embed 1024, layers 12, GQA 16/4, SwiGLU 2816"
+
+tokenizer:
+  path: datasets/processed/tokenizer_veyra004.json
+  vocab_size: 4096
+  retrain_policy: only if saturation metrics force a v5 tokenizer
+
+checkpoint_policy:
+  output_dir_prefix: checkpoints/veyra005_
+  never_overwrite: [Veyra-000, Veyra-001, Veyra-002, Veyra-003, Veyra-004]
+
+status: ARCHITECTURE_READY

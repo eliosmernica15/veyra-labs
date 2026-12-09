@@ -1,0 +1,15 @@
+# Chat SFT promotion gate (stricter EOS than pretrain coherence gate)
+gate_id: chat_sft_v1
+parent_gate: coherence_chat_v1
+
+thresholds:
+  min_readable_fraction: 0.55
+  max_eos_spam_fraction: 0.35
+  max_mean_repetition: 0.55
+  min_mean_length: 4.0
+  max_mean_eos_probability: 0.5
+
+monitors:
+  abort_on_eos_collapse: true
+  eos_monitor_interval: 5
+  note: Historical IT failures showed P(EOS)≈0.9999 from empty/incorrect targets

@@ -5,6 +5,14 @@ Status: **Experimental / In Development**. Veyra-004 has not demonstrated reliab
 ## Purpose
 Build and evaluate a small decoder-only Transformer (VeyraPrime) locally with $0 cost, preserving security (`AGENT_AUTONOMOUS_EXECUTION=False`), documenting all results honestly, and using real only — no fabricated coherence claims.
 
+## Veyra-005 (coherent chat track)
+- Architecture: RoPE + RMSNorm + SwiGLU + GQA + KV cache (`architecture=veyra005`); legacy checkpoints still load as `legacy`.
+- Config: [`ml/configs/veyra005.yaml`](ml/configs/veyra005.yaml), docs [`docs/VEYRA005_ARCHITECTURE.md`](docs/VEYRA005_ARCHITECTURE.md).
+- Pretrain schedule: [`configs/training/veyra005_pretrain.yaml`](configs/training/veyra005_pretrain.yaml) (GPU for real runs).
+- Coherence / chat gates: [`ml/model_quality_gate/coherence_chat_gate.yaml`](ml/model_quality_gate/coherence_chat_gate.yaml), [`ml/evaluation/evaluate.py`](ml/evaluation/evaluate.py).
+- Chat SFT seed: [`datasets/raw/chat_sft_seed.jsonl`](datasets/raw/chat_sft_seed.jsonl) → `scripts/prepare_chat_sft.py`; IT with EOS monitors in [`ml/instruction_tuning/instruction_train_loop.py`](ml/instruction_tuning/instruction_train_loop.py).
+- Do **not** claim Opus-class quality; promote only when `promotable_to_chat=true`.
+
 ## Project Structure
 - `ml/` — model (`transformer.py`), training loop (`train_loop.py`), tokenizer (`train_tokenizer.py`), data prep (`prepare_expanded.py`)
 - `agent/` — agent framework (`core/`, tests, security/prerequisites)
