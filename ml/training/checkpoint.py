@@ -90,18 +90,12 @@ def load_checkpoint(path: Path, model=None):
 
     # Legacy path — preserved exactly for historical checkpoints.
     vocab = int(state.get("vocab_size", config_dict.get("vocab_size", 4096)))
-    config = Config(vocab_size=vocab)
-    for k, v in config_dict.items():
-        if hasattr(config, k) and k != "vocab_size":
-            setattr(config, k, v)
-    config.vocab_size = vocab
-    if hasattr(config, "embed_dim") and hasattr(config, "num_heads"):
-        config.head_dim = config.embed_dim // config.num_heads
-        assert config.head_dim * config.num_heads == config.embed_dim, \
-            f"head_dim mismatch: {config.embed_dim} / {config.num_heads}"
+    config_data = dict(config_dict)
+    config_data["vocab_size"] = vocab
+    config = Config.from_dict(config_data)
     config.device = device
     built = model or VeyraPrime(config)
-    built.load_state_dict(state["model_state_dict"], strict=False)
+    built.load_state_dict(state["model_state_dict"], strict=True)
     built.to(device)
     return built, state, config
 

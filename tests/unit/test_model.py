@@ -20,6 +20,9 @@ def test_model_init_and_forward():
     batch = torch.randint(0, 64, (2, 8))
     logits = model(batch)
     assert logits.shape == (2, 8, 64)
+    assert config.architecture == "legacy"
+    # Weight tying must share storage (no re-init bug)
+    assert model.lm_head.weight.data_ptr() == model.tok_embed.weight.data_ptr()
 
 
 def test_model_generate():
@@ -30,11 +33,37 @@ def test_model_generate():
     assert out.shape[1] > idx.shape[1]
 
 
+def test_veyra005_forward_and_kv_cache_generate():
+    from ml.models.transformer import count_parameters
+    config = Config(
+        vocab_size=64, context_length=32, embed_dim=64, num_layers=2,
+        num_heads=4, num_kv_heads=2, hidden_dim=128, architecture="veyra005",
+        dropout=0.0,
+    )
+    model = VeyraPrime(config)
+    assert model.pos_embed is None
+    assert count_parameters(model) > 0
+    batch = torch.randint(0, 64, (2, 8))
+    logits = model(batch)
+    assert logits.shape == (2, 8, 64)
+    idx = torch.tensor([[1, 2, 3]])
+    out_cached = model.generate(idx, max_new_tokens=4, temperature=0.8, seed=7, use_cache=True)
+    out_plain = model.generate(idx, max_new_tokens=4, temperature=0.8, seed=7, use_cache=False)
+    assert out_cached.shape == out_plain.shape
+    assert out_cached.shape[1] == idx.shape[1] + 4
+
+
+def test_legacy_config_from_dict_default():
+    cfg = Config.from_dict({"vocab_size": 32, "embed_dim": 16, "num_layers": 1,
+                            "num_heads": 2, "hidden_dim": 32, "context_length": 8})
+    assert cfg.architecture == "legacy"
+
+
 def test_tokenizer_train_encode_decode():
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False, mode="w") as f:
         f.write("The quick brown fox jumps over the lazy dog. " * 10)
         raw_path = Path(f.name)
-    tok = train_tokenizer(raw_path, vocab_size=32)
+    tok = train_tokenizer(raw_path, vocab_size=32, allow_synthetic=True)
     encoding = tok.encode("The quick brown fox")
     assert len(encoding.ids) > 0
     decoded = tok.decode(encoding.ids)

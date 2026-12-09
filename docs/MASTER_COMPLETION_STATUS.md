@@ -103,3 +103,39 @@ security certification, or guarantee of coherent output. Process memory and
 streaming remain unmeasured. Manually evaluate outputs and preserve the printed
 manifest privately if desired. No real-weight run or Windows run was performed
 in the development sandbox.
+
+## ASCEND-7 reconciliation
+
+Master `484d88eeb465eff26333eda4258478e7b241fe00` and PR head
+`ab0510b16f1b3c19bc2bf25ad2a96fadad214016` diverged from `6f611a6`.
+Reconciliation preserves the master Veyra-005 code and ASCEND-5/6 safeguards;
+see `docs/VEYRA005_ARCHITECTURE.md` for tested boundaries. The 30-row source
+seed and its processed outputs retain unverified authorship/rights claims:
+`example.org` is not an upstream source. No full training run or real external
+model inference has been performed. `ml/evaluation/chat_checks.py` contains
+public development probes, not independently held-out benchmark evidence; a
+heuristic pass cannot promote a model. Tiny random Qwen3 weights exercise the
+real Transformers architecture only, not pretrained model capability. Full
+training/recovery semantics, exact historical model inventory, production
+security and real-weight verification remain incomplete.
+
+The public repository's release titled “Private training artifacts” is a public
+pre-release, not private access control. Its listed assets include a 722,729,765
+byte checkpoint and CPython processed train/validation/test files. Asset names
+and sizes were inspected via GitHub metadata only; contents, consent, full
+history, secret exposure and redistribution rights were not exhaustively
+reviewed. The owner should independently audit them before further reuse or
+redistribution. No release assets or visibility settings were modified. Six
+historical root checkpoint files are tracked despite current ignore patterns;
+they remain intact. Veyra-005 source fixture SHA-256:
+`c4b65a92e7e0da0d2848e8b3c5a9aac5f79f0999e705bef74d5db2c57f54a407`.
+
+Local verification after reconciliation: **351 passed, 2 skipped** (missing
+optional V2 checkpoint and unavailable isolated SymPy); isolation-required
+security subset **26 passed**. Targeted serious-error lint and Studio Python
+syntax checks passed. The current commit SHA is available with
+`git rev-parse HEAD`; hosted verification must be checked for that exact SHA.
+Real Qwen model artifacts were not downloaded; the documented upstream hashes
+are metadata, not hashes measured from local weights. No real generated output
+or coding benchmark is available. The synthetic architecture test uses random
+Qwen3 weights and an invented test tokenizer/template only.

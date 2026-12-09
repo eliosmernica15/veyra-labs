@@ -232,3 +232,28 @@ def test_train_rejects_split_leakage_and_checkpoint_tokenizer_mismatch(tmp_path,
     with pytest.raises(ValueError, match="tokenizer hash"):
         train(model_path=mismatched_hash_checkpoint, data_path=train_path,
               val_data_path=val_path, output_dir=tmp_path / "candidate-hash", steps=1)
+
+
+def test_veyra005_training_smoke_and_unique_best_checkpoints(tmp_path, monkeypatch):
+    from ml.training.checkpoint import load_checkpoint
+    monkeypatch.setattr("ml.training.train_loop.DEVICE", torch.device("cpu"))
+    tok = tmp_path / "tokenizer.json"
+    digest = _write_tokenizer(tok)
+    train_path, val_path = tmp_path / "train.pkl", tmp_path / "val.pkl"
+    _write_dataset(train_path, "train", ["train-only"], tok, digest)
+    _write_dataset(val_path, "val", ["val-only"], tok, digest)
+    cfg = Config(vocab_size=16, context_length=8, embed_dim=16, num_layers=1,
+                 num_heads=2, num_kv_heads=1, hidden_dim=32, dropout=0, architecture="veyra005")
+    out = tmp_path / "new-run"
+    final, _, losses = train(data_path=train_path, val_data_path=val_path, output_dir=out,
+                             steps=2, batch_size=1, checkpoint_interval=1,
+                             validation_interval=1, model_config=cfg, lr=0.001)
+    restored, state, restored_cfg = load_checkpoint(final)
+    assert len(losses) == 2 and restored_cfg.architecture == "veyra005"
+    assert state["step"] == 2 and state["best_step"] in (1, 2)
+    assert (out / f"checkpoint_best_step_{state['best_step']}.pt").exists()
+    assert restored.config.num_kv_heads == 1
+    with pytest.raises(FileExistsError):
+        train(data_path=train_path, val_data_path=val_path, output_dir=out,
+              steps=2, batch_size=1, checkpoint_interval=1,
+              validation_interval=1, model_config=cfg)

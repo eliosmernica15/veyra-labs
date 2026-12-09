@@ -1,6 +1,9 @@
 # Phase 7 Model Quality Gates — Fixed prompts/tasks, actual measured outputs
 # Baseline: checkpoint_final.pt (step 35, vocab=155, ~565k params, smoke-test only)
 # Every gate uses fixed input; outputs measured and stored; no fabrication.
+#
+# Veyra-005 coherent-chat promotion uses coherence_chat_gate.yaml via
+# ml/evaluation/evaluate.py (suite_version=veyra005-coherence-v1).
 
 gates:
   1_tokenizer_correctness:

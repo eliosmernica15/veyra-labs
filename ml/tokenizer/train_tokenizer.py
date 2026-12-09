@@ -75,7 +75,12 @@ if __name__ == "__main__":
     parser.add_argument("--raw", type=Path, default=Path("datasets/raw/sample.txt"))
     parser.add_argument("--vocab-size", type=int, default=4096)
     parser.add_argument("--output", type=Path, default=Path("datasets/processed/tokenizer.json"))
+    parser.add_argument(
+        "--allow-synthetic",
+        action="store_true",
+        help="Permit synthetic smoke text when raw corpus is too short (non-production only)",
+    )
     args = parser.parse_args()
-    tok = train_tokenizer(args.raw, args.vocab_size)
+    tok = train_tokenizer(args.raw, args.vocab_size, allow_synthetic=args.allow_synthetic)
     save_tokenizer(tok, args.output)
     print(f"Tokenizer saved to {args.output} (vocab size: {tok.get_vocab_size()})")

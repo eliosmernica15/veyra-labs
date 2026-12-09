@@ -98,7 +98,7 @@ class NativeModel:
         try:
             model, state, config = load_checkpoint(checkpoint)
         except Exception as exc:
-            raise ModelLoadError(f"incompatible or unsafe Veyra checkpoint: {exc}") from exc
+            raise ModelLoadError(f"incomplete or incompatible, or unsafe Veyra checkpoint: {exc}") from exc
 
         config_dict = state.get("config") or {}
         arch = config_dict.get("arch_version", state.get("arch_version")) or "veyra-legacy-v1"

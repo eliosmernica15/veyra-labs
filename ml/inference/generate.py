@@ -22,6 +22,7 @@ def generate_text(
     top_k: int = 50,
     top_p: float = 0.9,
     seed: int | None = None,
+    use_cache: bool = True,
 ):
     model, state, config = load_checkpoint(checkpoint_path)
     checkpoint_tokenizer_path = state.get("tokenizer_path")
@@ -48,17 +49,32 @@ def generate_text(
     input_ids = torch.tensor([encoding.ids], dtype=torch.long)
     model.eval()
     with torch.no_grad():
-        output_ids = model.generate(input_ids, max_new_tokens=max_new_tokens,
-                                   temperature=temperature, top_k=top_k, top_p=top_p, seed=seed,
-                                   eos_token_id=eos_token_id, pad_token_id=pad_token_id)
+        output_ids = model.generate(
+            input_ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+            seed=seed,
+            eos_token_id=eos_token_id,
+            pad_token_id=pad_token_id,
+            use_cache=use_cache,
+        )
     # Decode
     text = tokenizer.decode(output_ids[0].tolist())
     return {
         "checkpoint": str(checkpoint_path),
         "prompt": prompt,
         "output": text,
-        "settings": {"max_new_tokens": max_new_tokens, "temperature": temperature,
-                     "top_k": top_k, "top_p": top_p, "seed": seed},
+        "settings": {
+            "max_new_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_k": top_k,
+            "top_p": top_p,
+            "seed": seed,
+            "use_cache": use_cache,
+            "architecture": getattr(config, "architecture", "legacy"),
+        },
         "step": state.get("step"),
         "vocab_size": config.vocab_size,
         "context_length": config.context_length,

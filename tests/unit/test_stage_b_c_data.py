@@ -145,7 +145,10 @@ def test_masked_instruction_training_loads_paired_checkpoint_and_saves_new_candi
     }, checkpoint_path)
 
     output_dir = tmp_path / "candidate"
-    final_path, _, losses, val_losses = train_instruct(
+    with pytest.raises(ValueError, match="rights require"):
+        train_instruct(checkpoint_path=checkpoint_path, data_path=train_path, val_path=val_path,
+                       output_dir=output_dir, steps=1)
+    final_path, _, losses, val_losses, promotion = train_instruct(
         checkpoint_path=checkpoint_path,
         data_path=train_path,
         val_path=val_path,
@@ -154,7 +157,13 @@ def test_masked_instruction_training_loads_paired_checkpoint_and_saves_new_candi
         batch_size=2,
         checkpoint_interval=5,
         seed=9,
+        max_eos_probability=1.0,
+        abort_on_eos_collapse=False,
+        allow_unverified_smoke=True,
     )
+    assert promotion["chat_gate_pass"] is False and promotion["unverified_smoke"] is True
+    assert isinstance(promotion, dict)
+    assert (output_dir / "chat_promotion.json").exists()
     assert final_path.exists()
     assert (output_dir / "instruction_step_5.pt").exists()
     assert len(losses) == 5
@@ -323,7 +332,7 @@ def test_licensed_corpus_builds_disjoint_reproducible_splits(tmp_path):
         "documents": entries,
     }), encoding="utf-8")
     outputs = prepare_corpus(manifest, TOKENIZER_PATH, tmp_path / "out",
-                             context_length=32, seed=7)
+                             context_length=32, seed=7, production=False)
 
     provenance = json.loads((tmp_path / "out" / "provenance.json").read_text())
     hashes = []
@@ -357,7 +366,7 @@ def test_licensed_corpus_builds_disjoint_reproducible_splits(tmp_path):
         assert all(x.shape == y.shape == (32,) for x, y in dataset["samples"])
     assert not (hashes[0] & hashes[1] or hashes[0] & hashes[2] or hashes[1] & hashes[2])
     repeated_outputs = prepare_corpus(manifest, TOKENIZER_PATH, tmp_path / "out_repeat",
-                                      context_length=32, seed=7)
+                                      context_length=32, seed=7, production=False)
     for split, path in repeated_outputs.items():
         with path.open("rb") as data_file:
             repeated = pickle.load(data_file)
@@ -471,7 +480,7 @@ def test_licensed_corpus_rejects_near_duplicates(tmp_path):
     }), encoding="utf-8")
 
     outputs = prepare_corpus(manifest, TOKENIZER_PATH, tmp_path / "out",
-                             context_length=32, seed=11)
+                             context_length=32, seed=11, production=False)
     provenance = json.loads((tmp_path / "out" / "provenance.json").read_text())
     assert provenance["near_duplicates_removed"] == 1
     assert any(item["reason"] == "near_duplicate_normalized_content"

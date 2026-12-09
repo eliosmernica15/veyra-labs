@@ -184,7 +184,8 @@ class HuggingFaceBackend:
             if len(messages) != 1 or enable_thinking is not None:
                 raise ValueError("raw prompting supports only one user message without template options")
             text = messages[0]["content"]
-        inputs = self._tokenizer(text, return_tensors="pt", add_special_tokens=not template)
+        inputs = self._tokenizer(text, return_tensors="pt", add_special_tokens=not template,
+                                 return_token_type_ids=False)
         token_count = int(inputs["input_ids"].shape[-1])
         config = getattr(self._model, "config", None)
         candidates = [getattr(config, "max_position_embeddings", None),
