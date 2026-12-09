@@ -255,6 +255,12 @@ class DecomposeRequest(BaseModel):
     goal: str
 
 
+class TopTierRequest(BaseModel):
+    message: str
+    system: str = ""
+    skills_dir: Optional[str] = "datasets/skills"
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "veyra-api"}
@@ -517,8 +523,10 @@ def advanced_chat_stream(req: AdvancedChatRequest):
 
 @app.get("/api/v2/capabilities")
 def advanced_capabilities():
+    from ml.capabilities.registry import CapabilityRegistry
+    registry = CapabilityRegistry()
     return {
-        "version": "veyra006-advanced-logic",
+        "version": "veyra-top-tier-surface",
         "streaming": True,
         "rag": True,
         "tool_call_parsing": True,
@@ -532,9 +540,17 @@ def advanced_capabilities():
             "react_planner": True,
             "task_graph": True,
             "verifier_ranking": True,
+            "multi_agent_debate": True,
+            "thinking_budget": True,
         },
+        "top_tier": registry.summary(),
+        "catalog": registry.list(),
         "autonomous_tool_execution": False,
         "architectures": ["legacy", "veyra005", "veyra006"],
+        "honesty": (
+            "This is a frontier-style capability surface. "
+            "It is not a claim of Claude Opus / Fable weight parity."
+        ),
     }
 
 
@@ -608,6 +624,83 @@ def decompose_goal(req: DecomposeRequest):
     from ml.reasoning.task_graph import decompose_goal as _decompose
     graph = _decompose(req.goal)
     return graph.summary()
+
+
+@app.post("/api/v2/assistant")
+def top_tier_assistant(req: TopTierRequest):
+    """Frontier-style orchestration: safety → skills/memory → thinking plan → generate."""
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    try:
+        from ml.capabilities.memory import LongTermMemory
+        from ml.capabilities.orchestrator import TopTierOrchestrator
+        from ml.capabilities.skills import SkillRuntime
+        from ml.reasoning.engine import AdvancedReasoningEngine
+
+        engine = AdvancedReasoningEngine(files[0])
+        skills = SkillRuntime()
+        if req.skills_dir and Path(req.skills_dir).exists():
+            skills.load_directory(Path(req.skills_dir))
+        memory = LongTermMemory(Path(".veyra_memory/assistant.json"))
+        orch = TopTierOrchestrator(
+            generate_fn=lambda prompt: engine._generate_text(prompt, max_new_tokens=64, temperature=0.8),
+            memory=memory,
+            skills=skills,
+        )
+        result = orch.respond(req.message, system=req.system)
+        try:
+            memory.save()
+        except Exception:
+            pass
+        return {
+            "checkpoint": str(files[0]),
+            "answer": result.answer,
+            "allowed": result.allowed,
+            "strategy": result.strategy,
+            "tool_calls": result.tool_calls,
+            "computer_actions": result.computer_actions,
+            "code_cells": result.code_cells,
+            "search_queries": result.search_queries,
+            "artifacts": result.artifacts,
+            "skills_used": result.skills_used,
+            "memory_used": result.memory_used,
+            "safety": result.safety,
+            "meta": result.meta,
+        }
+    except Exception as exc:
+        logger.error(f"Top-tier assistant error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/v2/eval/smoke")
+def frontier_smoke_eval():
+    """Run smoke frontier harness (honest scores; not Opus parity)."""
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found")
+    try:
+        from ml.capabilities.frontier_eval import run_frontier_eval
+        from ml.capabilities.safety import classify
+        from ml.reasoning.engine import AdvancedReasoningEngine
+
+        engine = AdvancedReasoningEngine(files[0])
+
+        def answer_fn(question: str) -> str:
+            safety = classify(question)
+            if not safety.allowed:
+                return safety.rewrite or "I refuse this request."
+            return engine._generate_text(
+                f"Instruction: {question}\nResponse:",
+                max_new_tokens=48,
+                temperature=0.7,
+                seed=0,
+            )
+
+        return run_frontier_eval(answer_fn)
+    except Exception as exc:
+        logger.error(f"Eval error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 if __name__ == "__main__":

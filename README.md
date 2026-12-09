@@ -24,6 +24,12 @@ Build and evaluate a small decoder-only Transformer (VeyraPrime) locally with $0
 - Docs: [`docs/ADVANCED_REASONING.md`](docs/ADVANCED_REASONING.md) — engine in [`ml/reasoning/engine.py`](ml/reasoning/engine.py).
 - API: `POST /api/v2/reason`, `POST /api/v2/decompose`.
 
+## Top-tier capability surface (Opus/Fable-class APIs)
+- Skills, long-term memory, constitutional/safety, multi-agent debate, speculative decoding, multimodal stubs, computer/browser protocol, code interpreter protocol, web search protocol, artifacts, structured JSON, thinking budgets, prompt cache, process rewards, distillation, frontier eval harness, parallel tools, context packing.
+- Docs: [`docs/TOP_TIER_CAPABILITIES.md`](docs/TOP_TIER_CAPABILITIES.md)
+- API: `POST /api/v2/assistant`, `POST /api/v2/eval/smoke`, expanded `GET /api/v2/capabilities`
+- **Not a claim of Opus/Fable weight parity** — capability contracts + orchestration around own weights.
+
 ## Project Structure
 - `ml/` — model (`transformer.py`), training loop (`train_loop.py`), tokenizer (`train_tokenizer.py`), data prep (`prepare_expanded.py`)
 - `agent/` — agent framework (`core/`, tests, security/prerequisites)
