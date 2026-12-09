@@ -19,6 +19,18 @@ class _UnsafeCheckpointPayload:
         return _write_pickle_marker, (str(self.marker),)
 
 
+def _write_pickle_marker(path: str) -> None:
+    Path(path).touch()
+
+
+class _UnsafeCheckpointPayload:
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def __reduce__(self):
+        return _write_pickle_marker, (str(self.marker),)
+
+
 def test_cli_version():
     result = subprocess.run([sys.executable, "apps/cli/veyra.py", "--version"], capture_output=True, text=True)
     assert result.returncode == 0
