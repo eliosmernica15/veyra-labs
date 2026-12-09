@@ -1,0 +1,43 @@
+{
+  "corpora": {
+    "genesis_code_v1": {
+      "content_sha256": "cc37df1358164256a02e2b174b713040400b6ae44dc5da284c175a334c9c4383",
+      "corpus_id": "genesis_code_v1",
+      "document_count": 9,
+      "domain": "code",
+      "language_distribution": {
+        "code": 9
+      },
+      "license": "MIT",
+      "pii_redactions": {},
+      "rights_verified": true,
+      "sampling_weight": 1.0,
+      "test_path": "datasets/processed/veyra007_genesis_v1/code_splits/test.pkl",
+      "token_count": 18546,
+      "train_path": "datasets/processed/veyra007_genesis_v1/code_splits/train.pkl",
+      "unique_token_count": 577,
+      "val_path": "datasets/processed/veyra007_genesis_v1/code_splits/val.pkl",
+      "version": "veyra007-genesis-corpus-v1"
+    },
+    "genesis_math_v1": {
+      "content_sha256": "3e91dd1ceb7818a4c072d2dc543b192aa0c365fd9288f8a05b0cc72e19a72d8e",
+      "corpus_id": "genesis_math_v1",
+      "document_count": 9,
+      "domain": "mathematics",
+      "language_distribution": {
+        "en": 9
+      },
+      "license": "CC0-1.0",
+      "pii_redactions": {},
+      "rights_verified": true,
+      "sampling_weight": 1.0,
+      "test_path": "datasets/processed/veyra007_genesis_v1/math_splits/test.pkl",
+      "token_count": 1298,
+      "train_path": "datasets/processed/veyra007_genesis_v1/math_splits/train.pkl",
+      "unique_token_count": 222,
+      "val_path": "datasets/processed/veyra007_genesis_v1/math_splits/val.pkl",
+      "version": "veyra007-genesis-corpus-v1"
+    }
+  },
+  "registry_version": "1.0"
+}

@@ -44,9 +44,12 @@ dist/
 .agent_state/
 
 # Large model checkpoints — NOT uploaded (LFS quota / $0 safeguard per backup mission)
-# Checkpoint files remain local with verified SHA-256; source and docs backed up.
+# Checkpoint files remain local with verified SHA-256; metadata.json manifests may be tracked.
 checkpoints/*.pt
 checkpoints/**/*.pt
+checkpoints/**/*.safetensors
+apps/studio-3d/node_modules/
+apps/studio-3d/dist/
 
 # Training runs / temporary outputs (unless intentionally preserved as reports)
 logs/*.log

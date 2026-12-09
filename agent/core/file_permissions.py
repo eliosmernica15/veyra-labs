@@ -2,7 +2,7 @@
 """Agent framework: explicit file operation permissions checked by the tool layer."""
 from __future__ import annotations
 
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 from enum import Enum
 
 from agent.core.workspace_sandbox import WorkspaceSandbox

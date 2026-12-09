@@ -2,7 +2,6 @@
 """Agent framework: project understanding layer that builds a structured workspace representation."""
 from __future__ import annotations
 
-import os
 import pathlib
 from typing import Dict, Any, List, Optional
 

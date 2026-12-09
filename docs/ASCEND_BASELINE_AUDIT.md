@@ -1,0 +1,50 @@
+# ASCEND-0: Genesis Baseline Forensic Audit & Capability Matrix
+
+**Audit Date (UTC):** 2026-12-06  
+**Active Branch:** `arena/b3ed8339-veyra-labs` (Status: `active`, fixed Arena branch — preserved strictly)  
+**Verified `HEAD` Commit:** `9b1b2d793c6b9b1eadd63aca43e53c04b5ef0fb9`  
+**Preserved Historical Commits:** `6f611a6` -> `ecbbbb7` -> `3e5c838` -> `9f37beb` -> `9f005bc` -> `2359e3b` -> `26d9c53` -> `9b1b2d7`  
+**Verified Hardware Boundary ($0 Local Tier A):** Intel Xeon @ 2.60GHz (`1` physical core / `2` logical threads, AVX2 + AVX-512), `3,939 MB` RAM (`3,168 MB` available, `0` swap), `14 GB` free disk on `/dev/root`, **0 GPUs (`cuda_available = False`)**, PyTorch `2.15.0`, Python `3.11.2`, Node `v22.22.3`.
+
+---
+
+## 1. Preserved Historical & Genesis Artifacts Verified Intact
+
+| Generation | Artifact Path | Exact Params (Active/Tok) | Tokenizer / Vocab | Integrity Status |
+|---|---|---:|---|---|
+| **Veyra-000** | `checkpoints/checkpoint_final.pt` (+ steps 10..50) | `564,992` (`564,992`) | `tokenizer.json` (`c6a6bef1...`) | Untouched (`SHA-256: 69f4a114...`) |
+| **Veyra-004 v5** | `datasets/processed/tokenizer_veyra004.json` + remote GitHub Release | `60,200,000` (remote) | `tokenizer_veyra004.json` (`47ccdfb8...`) | Untouched |
+| **Veyra-005 Nano** | `checkpoints/veyra005_nano_v1/{pretrain,sft,orpo}` | `853,120` (`853,120`) | `tokenizer_veyra005.json` (`512`) | Untouched (`PPL=228.76`, `0.0` raw math/logic/code) |
+| **Veyra-007 Dense** | `checkpoints/veyra007_genesis_v1/veyra007_dense_grpo_final` | `820,736` (`820,736`) | `tokenizer_veyra007.json` (`768`, `b40abc88...`) | Verified (`PPL=394.62`, `logic=0.50`, `code=0.50`) |
+| **Veyra-007-MoE** | `checkpoints/veyra007_genesis_v1/veyra007_moe_grpo_final` | `1,560,064` (`1,002,624`) | `tokenizer_veyra007.json` (`768`, `b40abc88...`) | Verified (`PPL=417.65`, `logic=1.00`, `code=0.50`) |
+| **Genesis Multimodal** | `checkpoints/veyra007_genesis_v1/genesis_multimodal_hub.pt` | `~185K` | 4-modality encoders (`embed_dim=64`) | Trained (`1.00` on synthetic 4-class holdout) |
+
+---
+
+## 2. Subsystem-by-Subsystem Forensic Audit (8-Point Rubric)
+
+| Subsystem & Path | 1. Code Exists | 2. Integrated | 3. Tests Pass (`208/208`) | 4. Weights Trained | 5. Evaluated | 6. Genuinely Held-Out | 7. Beyond Synthetic Fixtures | 8. Remaining Limitations to Solve in ASCEND |
+|---|---|---|---|---|---|---|---|---|
+| **Foundation Models** (`ml/models/veyra005.py`, `veyra007_008.py`, `loader.py`) | Yes (`005`, `006`, `007`, `007-moe`, `008-hybrid`) | Yes (API + train loop + Safetensors) | Yes | Yes (`005`, `007`, `007-moe`); `008` ablation-only | Yes | Yes | Partial (small 18-doc corpus) | Lack logit soft-capping, sandwich/peri-RMSNorm residual gating, aux-loss-free bias-balanced MoE (`Veyra-009`), chunkwise/compressed recurrent hybrid (`Veyra-010`), and state-space (`Veyra-Next-SSM`) comparison. |
+| **Scaling Lab** (`ml/models/scaling.py`, `scaling_lab.py`) | Yes | Yes | Yes | Micro-ablation trained | Yes | Yes | Analytical + 1-scale micro-ablation | No multi-point Chinchilla power-law $L(N, D) = E + A N^{-\alpha} + B D^{-\beta}$ regression across multiple $(N, D)$ pairs; lacks multi-GPU ZeRO/FSDP/TP FLOPs & throughput feasibility modeling (`ml/scaling/`). |
+| **Data & Tokenizer** (`ml/data/`, `ml/tokenizer/`) | Yes | Yes | Yes | `vocab=512` & `768` trained | Yes | Yes (6-to-8-gram gated) | Small (`18` docs + `22` pairs, `~45 KB`) | Corpus is too small (`~20K` tokens) and lacks MinHash/SimHash near-dedup, quality scoring, multi-domain breadth (15+ domains + multilingual), and empirical `768` vs `4K`/`8K`/`16K`/`32K`/`64K` fertility/bytes-per-token benchmarking. |
+| **Post-Training & RL** (`ml/instruction_tuning/`, `ml/post_training/grpo.py`) | Yes (SFT, DPO, ORPO, KTO, GRPO) | Yes | Yes | Yes (`007` Dense & MoE) | Yes | Yes | Small SFT/GRPO set; **`0.00` raw math** | Raw native model still scores **`0.00` on held-out arithmetic** and lacks native JSON tool-call accuracy, multi-stage progressive curriculum verification, PPO value-baseline comparison, and execution-verified code GRPO rewards. |
+| **Evaluation Harness** (`ml/evaluation/benchmark_suite.py`) | Yes | Yes | Yes | N/A | Yes (`10` items total) | Yes | Too small (`4` math, `2` logic, `2` code, `1` JSON, `1` sec) | Sample count (`N=10`) is too small for statistical confidence: lacks Pass@$k$ unbiased estimator, 95% bootstrap confidence intervals, paired significance tests, needle-in-a-haystack position-depth tests (start/middle/end), and explicit Native-Standalone vs System-Augmented split across private holdouts. |
+| **Reasoning & Math** (`ml/reasoning/engine.py`, `v2.py`) | Yes (`SymPyMathLab`, DPLL SAT) | Yes | Yes | Verifier-backed | Yes | Yes | Symbolic algebra/ODE/LA works | Lacks MCTS / verifier-guided beam search cost-vs-quality curves, probability/statistics/Bayesian inference, numerical root/quadrature/optimization solvers, formal natural-deduction proof certificates, and ECE/Brier uncertainty calibration. |
+| **Algorithm Lab** (`ml/algorithms/engine.py`) | Yes (Dijkstra, Dinic, Tarjan, LIS, KMP, Hull, CMS) | Yes (API + Studio) | Yes | Deterministic | Yes (`2` challenges) | N/A | Real differential fuzzing | Lacks program-synthesis AST search / superoptimization, Min-Cost Max-Flow, Suffix Array + Kasai LCP, A* / branch-and-bound, novelty distance check against reference corpus, and hard private algorithm discovery benchmarks. |
+| **Veyra Code & Build** (`agent/core/veyra_code.py`, `veyra_code_v2.py`) | Yes (6-lang index, repro debugger, build engine) | Yes | Yes | Native `0.50` pass@1 | Yes | Yes | Works on multi-file Python packages | Needs 14-language polyglot coverage (`Java, C#, Swift, Kotlin, HTML, CSS` added), `tracemalloc` + `cProfile` runtime/memory profiler, lock-order cycle deadlock & AST shared-state race detector, and independent code-review gate. |
+| **Science & RAG** (`ml/reasoning/v2.py`, `ml/rag/research_engine.py`) | Yes | Yes | Yes | N/A | Unit-tested | N/A | Symbolic single-equation lab | Needs full `ml/science/` quantitative lab: RK4 dynamical simulation, OLS/ridge regression, hypothesis testing ($t$-test, $\chi^2$, Mann-Whitney, bootstrap CI), Monte Carlo uncertainty propagation, and evidence-graded research reports. |
+| **Multimodal** (`ml/multimodal/encoders.py`, `genesis_multimodal.py`) | Yes (Vision, Audio, Video, 3D) | Standalone `.pt` | Yes | Trained on 4-class synthetic | `1.00` on 4-class synthetic | Disjoint seed, same 4-class distribution | **No** — 100% synthetic toy bars/tones; **not fused into LLM tokens** | Must build a **true Cross-Attention / Prefix-Projected Multimodal-LLM connector** generating text answers through Veyra's actual language model weights, evaluated on harder out-of-distribution / compositional visual-chart, multi-tone audio QA, temporal video event counting, and cross-modal consistency tasks (where toy 100% saturation is replaced by realistic, non-trivial metrics!). |
+| **Spatial 3D & CAD** (`ml/spatial3d/engine.py`) | Yes (Box/Sphere/Torus, glTF/GLB, raycast, SE3 FK) | Yes (API + Studio) | Yes | Deterministic | Yes | N/A | Real glTF/GLB + Euler validator | Lacks **Parametric 2D Sketch + Extrude / Revolve / CSG Voxel-Solid Boolean CAD** (`union`, `difference`, `intersection`), **Damped-Least-Squares Jacobian Inverse Kinematics (IK)**, **3D A* Collision-Free Pathfinding**, and **`.OBJ` / `.STL` / `.PLY`** exporters. |
+| **Continual Learning, Agent 3.0 & Inference** (`agent/core/`, `ml/inference/`) | Partial (6-layer memory, 16 tools, INT8/INT4, prefix KV) | Yes | Yes | Replay tested ad-hoc | Partial | Partial | Real SQLite + INT8/INT4 | Lacks dedicated **LoRA + EWC (Elastic Weight Consolidation) Continual Learning** module (`ml/continual/`) measuring backward-transfer forgetting, **8-layer memory** (+ `experiment_memory`, `validated_solution_memory`), **Closed-Loop Self-Improvement Proposal Engine** (`AGENT_AUTONOMOUS_EXECUTION = False`), **Speculative MTP Decoding** (mathematically lossless greedy/rejection verification), **INT8 KV-Cache Compression**, and **Continuous Batching** scheduler. |
+
+---
+
+## 3. Core Bottlenecks Identified & ASCEND Execution Strategy
+
+1. **Bottleneck 1 — Raw Native Model Intelligence (`0.00` raw math, `18`-doc corpus, narrow `10`-item eval)**:
+   - *Solution*: Expand the rights-verified local multi-domain corpus (`100+` genuinely distinct documents across 16 intellectual/scientific/code/multilingual domains + progressive 10-stage curriculum), develop **`Veyra-009` Dense** (Peri-RMSNorm + QK-Norm + Logit Soft-Capping + YaRN RoPE + SwiGLU + MTP), **`Veyra-009-MoE`** (Aux-Loss-Free Dynamic Bias-Balanced Shared+Routed MoE preventing routing collapse without gradient interference), **`Veyra-010-Hybrid`** (Chunked Gated Delta Memory + Exact Anchor Attention), and **`Veyra-Next-SSM`** (Selective Diagonal State-Space Mamba-style candidate), and train them under identical budgets + multi-reward verifiable GRPO (math + execution-verified Python + structured JSON tool selection).
+2. **Bottleneck 2 — Statistical Rigor & Native vs System Separation (`ASCEND-1`)**:
+   - *Solution*: Build `ml/evaluation/ascend_benchmark.py` with **60+ held-out items across 8 benchmark tracks** (General Intelligence, Competition Math, Python Engineering, Algorithm Synthesis, Scientific Modeling, Spatial/CAD Reasoning, Cross-Modal Grounding, and Agentic Tool/Long-Context Needle-in-a-Haystack at 0%/50%/100% depth), computing unbiased `Pass@1`/`Pass@k`, 1,000-resample **95% Bootstrap Confidence Intervals**, paired permutation $p$-values, ECE calibration, and strictly separated **Track 1 (Raw Native Weights Only)** vs **Track 2 (Verified System-Augmented)** scores.
+3. **Bottleneck 3 — True Scaling Science (`ml/scaling/`) & Multi-Tier Feasibility**:
+   - *Solution*: Fit empirical power-law scaling curves $L(N, D)$ across 6 $(N, D)$ training grid runs on real tokens and compute exact FP32/BF16/FP16/INT8 single-GPU, 8xH100 FSDP/TP, and cluster FLOPs/memory/throughput tables (`Nano 1.2M` -> `Small 125M` -> `Medium 1.3B` -> `Large 7B` -> `Frontier-Candidate 32B-A8B MoE`).

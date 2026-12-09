@@ -53,14 +53,29 @@ class SecretRedactor:
             result = pattern.sub("[REDACTED]", result)
         return result
 
+    SECRET_KEY_EXACT = {
+        "password", "passwd", "pwd", "secret", "client_secret", "token", "access_token",
+        "refresh_token", "id_token", "auth_token", "bearer_token", "credential", "credentials",
+        "api_key", "apikey", "private_key", "secret_key", "signing_key", "authorization", "auth",
+    }
+
+    @classmethod
+    def _is_secret_key_name(cls, key: str) -> bool:
+        key_lower = str(key).strip().lower()
+        if key_lower in cls.SECRET_KEY_EXACT:
+            return True
+        tokens = [t for t in re.split(r"[^a-z0-9]+", key_lower) if t]
+        if any(t in {"password", "passwd", "secret", "credential", "credentials", "apikey", "token"} for t in tokens):
+            return True
+        if len(tokens) >= 2 and tokens[-1] == "key" and tokens[-2] in {"api", "private", "secret", "signing", "access", "auth", "ssh"}:
+            return True
+        return False
+
     def redact_dict(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        """Recursively redact values from a dictionary."""
+        """Recursively redact values from a dictionary without wiping benign keys like `monkey` or `primary_key`."""
         redacted = {}
         for key, value in data.items():
-            # Always redact values of known secret keys
-            key_lower = str(key).lower()
-            if any(s in key_lower for s in ["password", "token", "secret", "credential", "api_key", "apikey", "auth", "key"]):
-                # Don't expose value regardless of pattern match
+            if self._is_secret_key_name(str(key)):
                 redacted[key] = "[REDACTED]"
             elif isinstance(value, str):
                 redacted[key] = self.redact_text(value)
@@ -69,8 +84,7 @@ class SecretRedactor:
             elif isinstance(value, list):
                 redacted[key] = [self.redact_text(str(item)) if isinstance(item, str) else (self.redact_dict(item) if isinstance(item, dict) else item) for item in value]
             else:
-                # For non-string, non-dict values, convert to string and redact
-                redacted[key] = self.redact_text(str(value))
+                redacted[key] = self.redact_text(str(value)) if isinstance(value, (bytes, bytearray)) else value
         return redacted
 
     def check_for_secrets_in_text(self, text: str) -> List[str]:

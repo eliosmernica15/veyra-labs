@@ -1,0 +1,71 @@
+{
+  "architecture_version": "veyra-005",
+  "candidate_viable": true,
+  "config": {
+    "architecture_version": "veyra-005",
+    "attention_bias": false,
+    "context_length": 128,
+    "device": "cpu",
+    "dropout": 0.0,
+    "embed_dim": 128,
+    "ffn_bias": false,
+    "gradient_checkpointing": false,
+    "head_dim": 32,
+    "init_std": 0.02,
+    "intermediate_dim": 384,
+    "moe_aux_loss_coef": 0.01,
+    "norm_eps": 1e-06,
+    "num_experts": 1,
+    "num_experts_per_tok": 1,
+    "num_heads": 4,
+    "num_kv_heads": 2,
+    "num_layers": 4,
+    "rope_scaling_factor": 1.0,
+    "rope_theta": 10000.0,
+    "tie_word_embeddings": true,
+    "vocab_size": 512
+  },
+  "parent_checkpoint": "checkpoints/veyra005_nano_v1/pretrain/safetensors_final",
+  "post_eos_metrics": {
+    "eos_collapsed": false,
+    "evaluated_content_positions": 29,
+    "greedy_eos_rate_on_content": 0.0,
+    "mean_p_eos_on_content": 0.002058
+  },
+  "post_general_val_loss": 5.499022309742276,
+  "post_sft_val_loss": 3.219766855239868,
+  "pre_eos_metrics": {
+    "eos_collapsed": false,
+    "evaluated_content_positions": 29,
+    "greedy_eos_rate_on_content": 0.0,
+    "mean_p_eos_on_content": 0.000445
+  },
+  "pre_general_val_loss": 5.326978360534345,
+  "pre_sft_val_loss": 5.170065402984619,
+  "stage": "sft",
+  "status": "Candidate",
+  "step": 12,
+  "tied_keys": [
+    "lm_head.weight"
+  ],
+  "tokenizer_path": "datasets/processed/veyra005_bounded_v1/tokenizer_veyra005.json",
+  "tokenizer_sha256": "9528821d376746e87db0a88ceb855f68eb7a5d1dc4aa554f85bb41746a433706",
+  "train_losses": [
+    5.227228164672852,
+    4.921032428741455,
+    4.677840709686279,
+    4.529453754425049,
+    4.4022393226623535,
+    4.253552436828613,
+    4.071322917938232,
+    3.9337313175201416,
+    3.8061702251434326,
+    3.6611311435699463,
+    3.469736337661743,
+    3.6168737411499023
+  ],
+  "vocab_size": 512,
+  "wall_time_s": 0.572385311126709,
+  "weights_format": "safetensors",
+  "weights_sha256": "96d60d554967f4675c280f53213efe95c0913c28994f163f0238515b40bb206c"
+}

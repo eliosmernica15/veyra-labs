@@ -1,0 +1,145 @@
+{
+  "tests": [
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_768",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "a49d05b6fed1a1a420732283fde2a6927c4368ee2c93765e780de3aa1efec12d",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_4096",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "64b8a08e00f2f75742ad4e4bc540b08ff74c68295d721f0adfebc29861cfef7c",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_8192",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "6740ae3182b4514c7dfcb5b8aeecf7a0e91ded7d70eab4643b4471659e7809c4",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_16384",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "65197f98ea897b3f6d5afbe220a8170a79e28b8aa0c1b3c5afc9ffa49feecc90",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_32768",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Requested vocab 32768 not reached (22497); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_50000",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Requested vocab 50000 not reached (22497); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_64000",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": true,
+      "special_tokens_complete": true,
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "compatible": true,
+      "required_action": "none",
+      "notes": "Round-trip exact on every evaluation domain; identity-preserving on all tested codepoints. Requested vocab 64000 not reached (22497); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_768",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "f391d3203328e4e4b89bb2d10ca12812d097bbb16575584597a7c6cc29ade50e",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_4096",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "7649cfaa38e5fe1c64e6a55fcc689f661fb82b4d57dff828eb268522fe93a9c5",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_8192",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "919b75404ba99e46ad7523fe1947d7db9add5c328a6b5f9af5fda50a500778af",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_16384",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "2b7860d6772de98edf288424e5cfb799c9d43cd371de7c30f3d87acb302f6db0",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_32768",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "851a71a6c50f4661755a8a1a4554226614ca618d5c0f4d038992838e488ebf08",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Requested vocab 32768 not reached (30576); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_50000",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "8974e54189f396b4dbcb06adda330a5b4255b5b8585eb806556ae8826e5fb187",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Requested vocab 50000 not reached (30576); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_64000",
+      "model_id": "veyra_009_dense",
+      "round_trip_passed": false,
+      "special_tokens_complete": true,
+      "fingerprint": "51c710589aadc963190159f02bf0fa87a7abf38a01fbe68123552d3618d68494",
+      "compatible": false,
+      "required_action": "forbidden_for_byte_exact_use_cases",
+      "notes": "Round-trip is lossy on some codepoints (normalization); usable for natural-language modelling, not byte-exact code round-trip. Requested vocab 64000 not reached (30576); frozen manifests pin the achieved size. Fingerprint pins vocabulary identity; a model trained on this tokenizer must embed the same fingerprint."
+    }
+  ],
+  "generated_at": "2026-12-07T18:17:52Z"
+}

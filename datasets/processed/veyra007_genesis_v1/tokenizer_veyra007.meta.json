@@ -1,0 +1,23 @@
+{
+  "algorithm": "ByteLevel-BPE-Digits",
+  "chat_template_version": "veyra-chat-v5.0",
+  "requested_vocab_size": 768,
+  "schema_version": "veyra-tok-v5.0",
+  "source_bytes": 45169,
+  "special_tokens": {
+    "</s>": 0,
+    "<pad>": 1,
+    "<s>": 3,
+    "<unk>": 2,
+    "<|assistant|>": 6,
+    "<|eot|>": 9,
+    "<|system|>": 4,
+    "<|tool_call|>": 7,
+    "<|tool_result|>": 8,
+    "<|user|>": 5
+  },
+  "tokenizer_path": "/home/user/veyra-labs/datasets/processed/veyra007_genesis_v1/tokenizer_veyra007.json",
+  "tokenizer_sha256": "b40abc8834b4537be5173e032124db1cdd766726692f51aec535eb1fba6b0357",
+  "unicode_normalization": "NFC",
+  "vocab_size": 768
+}

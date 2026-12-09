@@ -1,0 +1,364 @@
+{
+  "corpus": {
+    "training_files": 192,
+    "training_bytes": 1309881,
+    "holdout_files": 48,
+    "holdout_bytes": 251863,
+    "sources": "in-repository documentation and source code (no downloads)"
+  },
+  "manifests": [
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_768",
+      "version": "1.0",
+      "vocabulary_size_requested": 768,
+      "vocabulary_size_actual": 768,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "a49d05b6fed1a1a420732283fde2a6927c4368ee2c93765e780de3aa1efec12d",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_4096",
+      "version": "1.0",
+      "vocabulary_size_requested": 4096,
+      "vocabulary_size_actual": 4096,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "64b8a08e00f2f75742ad4e4bc540b08ff74c68295d721f0adfebc29861cfef7c",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_8192",
+      "version": "1.0",
+      "vocabulary_size_requested": 8192,
+      "vocabulary_size_actual": 8192,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "6740ae3182b4514c7dfcb5b8aeecf7a0e91ded7d70eab4643b4471659e7809c4",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_16384",
+      "version": "1.0",
+      "vocabulary_size_requested": 16384,
+      "vocabulary_size_actual": 16384,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "65197f98ea897b3f6d5afbe220a8170a79e28b8aa0c1b3c5afc9ffa49feecc90",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_32768",
+      "version": "1.0",
+      "vocabulary_size_requested": 32768,
+      "vocabulary_size_actual": 22497,
+      "vocab_fill_ratio": 0.6866,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_50000",
+      "version": "1.0",
+      "vocabulary_size_requested": 50000,
+      "vocabulary_size_actual": 22497,
+      "vocab_fill_ratio": 0.4499,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_byte_level_bpe_64000",
+      "version": "1.0",
+      "vocabulary_size_requested": 64000,
+      "vocabulary_size_actual": 22497,
+      "vocab_fill_ratio": 0.3515,
+      "tokenizer_type": "byte_level_bpe",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "0593e28e4d30e10aef5aa7f0a558909ea2b2af273ba4e332f9bf1cd0bebbadb2",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_768",
+      "version": "1.0",
+      "vocabulary_size_requested": 768,
+      "vocabulary_size_actual": 768,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "f391d3203328e4e4b89bb2d10ca12812d097bbb16575584597a7c6cc29ade50e",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_4096",
+      "version": "1.0",
+      "vocabulary_size_requested": 4096,
+      "vocabulary_size_actual": 4096,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "7649cfaa38e5fe1c64e6a55fcc689f661fb82b4d57dff828eb268522fe93a9c5",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_8192",
+      "version": "1.0",
+      "vocabulary_size_requested": 8192,
+      "vocabulary_size_actual": 8192,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "919b75404ba99e46ad7523fe1947d7db9add5c328a6b5f9af5fda50a500778af",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_16384",
+      "version": "1.0",
+      "vocabulary_size_requested": 16384,
+      "vocabulary_size_actual": 16384,
+      "vocab_fill_ratio": 1.0,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "2b7860d6772de98edf288424e5cfb799c9d43cd371de7c30f3d87acb302f6db0",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_32768",
+      "version": "1.0",
+      "vocabulary_size_requested": 32768,
+      "vocabulary_size_actual": 30576,
+      "vocab_fill_ratio": 0.9331,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "851a71a6c50f4661755a8a1a4554226614ca618d5c0f4d038992838e488ebf08",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_50000",
+      "version": "1.0",
+      "vocabulary_size_requested": 50000,
+      "vocabulary_size_actual": 30576,
+      "vocab_fill_ratio": 0.6115,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "8974e54189f396b4dbcb06adda330a5b4255b5b8585eb806556ae8826e5fb187",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    },
+    {
+      "tokenizer_id": "tokenizer_veyra_unigram_64000",
+      "version": "1.0",
+      "vocabulary_size_requested": 64000,
+      "vocabulary_size_actual": 30576,
+      "vocab_fill_ratio": 0.4778,
+      "tokenizer_type": "unigram",
+      "special_tokens": [
+        "<pad>",
+        "<bos>",
+        "<eos>",
+        "<unk>",
+        "<cls>",
+        "<sep>"
+      ],
+      "fingerprint": "51c710589aadc963190159f02bf0fa87a7abf38a01fbe68123552d3618d68494",
+      "training_corpus_manifest": "docs/ASCEND_3_CORPUS_QUALITY.md",
+      "training_files": 192,
+      "training_bytes": 1309881,
+      "model_compatibility": [
+        "veyra_009_dense",
+        "veyra_009_moe"
+      ],
+      "creation_date": "2026-12-07"
+    }
+  ],
+  "generated_at": "2026-12-07T18:17:52Z",
+  "branch": "refs/heads/arena/b3ed8339-veyra-labs",
+  "head": "687fa4050b9da9be68565f223d07ec076cf6f294"
+}

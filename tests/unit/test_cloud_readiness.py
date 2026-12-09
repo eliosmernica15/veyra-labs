@@ -2,10 +2,8 @@
 """Cloud-readiness and portability tests: device portability, checkpoint resume, config portability."""
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
-import torch
 
 from ml.training.train_loop import train
 from ml.training.checkpoint import load_checkpoint

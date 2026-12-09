@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import time
 from typing import Dict, Any, List, Optional
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 
-from agent.core.agent_state import AgentTask, AgentStatus
 from agent.core.audit_crypto import CryptographicAuditLogger
 from agent.core.secret_redaction import SecretRedactor
 from agent.core.prompt_injection import PromptInjectionFilter

@@ -12,3 +12,8 @@ python-dotenv
 
 # Note: Python 3.11+ required; CPU-only build is acceptable.
 # No React, TypeScript, or Node.js dependencies — pure Python stack.
+
+# Graph algorithms (ml/algorithms, agent/core/veyra_code_v2) and symbolic maths (ml/reasoning).
+# Imported at module scope, so they are required for tests, not just for the extra features.
+networkx>=3.0
+sympy>=1.12

@@ -1,0 +1,97 @@
+{
+  "accumulation_steps": 1,
+  "config": {
+    "architecture_version": "veyra-005",
+    "attention_bias": false,
+    "context_length": 128,
+    "device": "cpu",
+    "dropout": 0.0,
+    "embed_dim": 128,
+    "ffn_bias": false,
+    "gradient_checkpointing": false,
+    "head_dim": 32,
+    "init_std": 0.02,
+    "intermediate_dim": 384,
+    "moe_aux_loss_coef": 0.01,
+    "norm_eps": 1e-06,
+    "num_experts": 1,
+    "num_experts_per_tok": 1,
+    "num_heads": 4,
+    "num_kv_heads": 2,
+    "num_layers": 4,
+    "rope_scaling_factor": 1.0,
+    "rope_theta": 10000.0,
+    "tie_word_embeddings": true,
+    "vocab_size": 512
+  },
+  "dataset_file_sha256": "ba0bf7acc222b644e237825e162071faf3cb5a3649a08d6babf68533283a2daf",
+  "dataset_manifest_sha256": "53d4f012eefd859f1fc8360c4f9fc759f1ec4a6c87e4b2d4ecdb76fc7b705d6d",
+  "dataset_version": "veyra005-corpus-v1",
+  "gradient_statistics": {
+    "anomalies": [],
+    "max_grad_norm": 21.72764778137207,
+    "mean_eos_prob": null,
+    "mean_grad_norm": 2.294909656047821,
+    "steps_monitored": 24
+  },
+  "hardware_info": {
+    "cuda_available": false,
+    "cuda_device_name": null,
+    "device": "cpu"
+  },
+  "loss": 5.120778560638428,
+  "losses": [
+    6.291532039642334,
+    6.1632513999938965,
+    6.139506816864014,
+    5.986658573150635,
+    5.828982830047607,
+    5.677262783050537,
+    5.694068908691406,
+    5.564008712768555,
+    5.403078556060791,
+    5.410702228546143,
+    5.497488498687744,
+    5.772717475891113,
+    5.320770740509033,
+    5.199847221374512,
+    5.171318531036377,
+    5.147736549377441,
+    5.236958980560303,
+    5.251398086547852,
+    5.164583683013916,
+    5.226283550262451,
+    5.20935583114624,
+    5.158131122589111,
+    5.157416820526123,
+    5.120778560638428
+  ],
+  "meaningful_tokens_seen": 12288,
+  "mixed_precision": false,
+  "optimizer_steps": 24,
+  "parent_checkpoint": null,
+  "seed": 42,
+  "step": 24,
+  "tied_keys": [
+    "lm_head.weight"
+  ],
+  "tokenizer_path": "datasets/processed/veyra005_bounded_v1/tokenizer_veyra005.json",
+  "tokenizer_sha256": "9528821d376746e87db0a88ceb855f68eb7a5d1dc4aa554f85bb41746a433706",
+  "tokens_seen": 12288,
+  "validation_dataset_file_sha256": "51a3f37dce2db2d3eed81ad8b8dafe202b562a9fe8cb0378c9edf9c9706bb17f",
+  "validation_dataset_manifest_sha256": "53d4f012eefd859f1fc8360c4f9fc759f1ec4a6c87e4b2d4ecdb76fc7b705d6d",
+  "validation_losses": [
+    {
+      "loss": 5.4097554620611605,
+      "step": 12
+    },
+    {
+      "loss": 5.326978421085095,
+      "step": 24
+    }
+  ],
+  "vocab_size": 512,
+  "wall_time_s": 1.721400260925293,
+  "weights_format": "safetensors",
+  "weights_sha256": "cc48c22aeb1e29353f4590fc783b4b4f0b89b634018651f37bd317ca68b19a8a"
+}

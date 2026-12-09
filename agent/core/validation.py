@@ -2,10 +2,9 @@
 """Agent framework: validation of tool inputs, outputs, and action results."""
 from __future__ import annotations
 
-from typing import Dict, Any, Optional
-import json
+from typing import Dict, Any
 
-from agent.core.agent_state import AgentTask, AgentStatus
+from agent.core.agent_state import AgentTask
 
 
 class ActionValidator:
@@ -42,14 +41,9 @@ class ActionValidator:
         return {"valid": False, "reason": "Real autonomous execution not permitted in Phase 3 framework (security disabled until Phase 4)"}
 
     def check_path_traversal(self, file_path: str, workspace: str = ".") -> bool:
-        # Basic path traversal protection (Phase 4 must enforce fully)
-        import os
-        try:
-            abs_path = os.path.abspath(file_path)
-            abs_workspace = os.path.abspath(workspace)
-            return abs_path.startswith(abs_workspace)
-        except Exception:
-            return False
+        from agent.core.workspace_sandbox import WorkspaceSandbox
+        sandbox = WorkspaceSandbox(workspace_roots=[workspace], allowed_subpaths=["."], allow_symlinks=False)
+        return sandbox.is_path_allowed(file_path, workspace)
 
     def check_output_size(self, content: str | bytes, max_bytes: int) -> bool:
         size = len(content) if isinstance(content, bytes) else len(str(content).encode("utf-8"))
