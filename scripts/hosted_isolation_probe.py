@@ -19,6 +19,10 @@ _CHECKS = {
     "setpriv": "setpriv:",
     "prlimit": "prlimit:",
     "python": "python3:",
+    "failed-exec": "failed to execute",
+    "proc-path": "/proc/",
+    "prlimit-path": "/usr/bin/prlimit",
+    "python-path": "/usr/bin/python3",
     "missing-file-or-loader": "No such file or directory",
     "missing-library": "error while loading shared libraries",
     "permission": "Permission denied",
@@ -33,6 +37,19 @@ _STAGES = (
     ("usr-readonly", 'mount -o remount,bind,ro "$root/usr"'),
     ("devices-bound", 'mount --bind /dev/urandom "$root/dev/urandom"'),
     ("script-copied", 'cp -- "$script" "$root/work/main.py"'),
+)
+_ALL_PRIVILEGES = "--bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs"
+# All variants run only the system's fixed /usr/bin/true, never submitted code.
+_EXEC_PROBES = (
+    ("chroot", "/usr/bin/true"),
+    ("setpriv-default", "/usr/bin/setpriv /usr/bin/true"),
+    ("setpriv-no-new-privs", "/usr/bin/setpriv --no-new-privs /usr/bin/true"),
+    ("setpriv-bounding", "/usr/bin/setpriv --bounding-set=-all /usr/bin/true"),
+    ("setpriv-inheritable", "/usr/bin/setpriv --inh-caps=-all /usr/bin/true"),
+    ("setpriv-ambient", "/usr/bin/setpriv --ambient-caps=-all /usr/bin/true"),
+    ("setpriv-all", f"/usr/bin/setpriv {_ALL_PRIVILEGES} /usr/bin/true"),
+    ("prlimit", f'/usr/bin/setpriv {_ALL_PRIVILEGES} /usr/bin/prlimit --cpu="$cpu" '
+                '--as=536870912 --fsize=1048576 --nproc=64 --nofile=64 -- /usr/bin/true'),
 )
 
 
@@ -62,6 +79,20 @@ def main() -> int:
         sandbox._LAUNCH = original
     last = next((name for name, _ in reversed(_STAGES) if "VEYRA_PROBE_" + name + "\n" in detail["stderr"]), "not-entered")
     print("::notice title=Isolation stage::last={} exit={} reasons={}".format(last, detail["exit_code"], _reasons(detail["stderr"])))
+    if last != "script-copied" or detail["exit_code"] != 127:
+        return 0
+    lines = [line for line in original.splitlines() if line.startswith('exec /usr/sbin/chroot "$root" ')]
+    if len(lines) != 1 or instrumented.count(lines[0]) != 1:
+        print("::notice title=Isolation exec probe::instrumentation-mismatch")
+        return 0
+    try:
+        for name, command in _EXEC_PROBES:
+            sandbox._LAUNCH = instrumented.replace(lines[0], 'exec /usr/sbin/chroot "$root" ' + command, 1)
+            stage = sandbox.run_isolated_python("print(123)", timeout_seconds=5)
+            print("::notice title=Isolation exec probe::stage={} exit={} reasons={}".format(
+                name, stage["exit_code"], _reasons(stage["stderr"])))
+    finally:
+        sandbox._LAUNCH = original
     return 0
 
 
