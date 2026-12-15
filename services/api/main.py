@@ -283,6 +283,7 @@ class GenerateRequest(BaseModel):
     top_p: float = Field(default=0.9, gt=0.0, le=1.0)
     seed: Optional[int] = None
     use_retrieval: bool = False
+    force_local_prime: bool = False
 
 
 class TrainingJobRequest(BaseModel):
@@ -362,9 +363,15 @@ class TopTierRequest(BaseModel):
 
 class UltraReasonRequest(BaseModel):
     question: str
-    mode: str = "auto"  # auto|tot|cove|reflexion|got|ltm|ensemble|lats|router
+    mode: str = "auto"  # auto|tot|cove|reflexion|got|ltm|ensemble|lats|router|mcts_sc|self_refine|htn|verify_cascade|adaptive|ultra_agent
     max_depth: int = 2
     branches: int = 2
+
+
+class UltraAgentRequest(BaseModel):
+    message: str
+    strategy: Optional[str] = None  # direct|self_refine|htn|mcts_sc|ensemble|adaptive
+    force_local_prime: bool = False
 
 
 @app.get("/api/health")
@@ -461,75 +468,155 @@ def create_training_job(
         ) from exc
 
 
+def _local_prime_generate_fn(
+    prompt: str,
+    *,
+    max_new_tokens: int = 64,
+    temperature: float = 0.8,
+    top_k: int = 50,
+    top_p: float = 0.9,
+    seed: Optional[int] = None,
+) -> tuple[str, dict[str, Any]]:
+    """Decode with the local research checkpoint; returns (text, meta)."""
+    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
+    if not files:
+        raise HTTPException(status_code=404, detail="No checkpoint found in " + str(CHECKPOINT_DIR))
+    latest = _prefer_checkpoint(files)
+    model, state, config = load_checkpoint(latest)
+    recorded_tokenizer = state.get("tokenizer_path")
+    tokenizer_override = os.getenv("VEYRA_TOKENIZER_PATH")
+    if recorded_tokenizer and tokenizer_override:
+        if Path(recorded_tokenizer).resolve() != Path(tokenizer_override).resolve():
+            raise HTTPException(status_code=409, detail="Configured tokenizer does not match the checkpoint")
+    tokenizer_path = Path(tokenizer_override or recorded_tokenizer or TOKENIZER_PATH)
+    if not tokenizer_path.exists():
+        raise HTTPException(status_code=404, detail="Tokenizer not found: " + str(tokenizer_path))
+    tokenizer = load_tokenizer(tokenizer_path)
+    if tokenizer.get_vocab_size() != config.vocab_size:
+        raise HTTPException(status_code=409, detail="Tokenizer vocabulary does not match the checkpoint")
+    eos_token_id = tokenizer.token_to_id("</s>")
+    pad_token_id = tokenizer.token_to_id("<pad>")
+    if eos_token_id is None or pad_token_id is None:
+        raise HTTPException(status_code=409, detail="Tokenizer must define </s> and <pad> tokens")
+    import torch
+    encoding = tokenizer.encode(prompt, add_special_tokens=False)
+    if not encoding.ids:
+        raise HTTPException(status_code=422, detail="Prompt produced no input tokens")
+    input_ids = torch.tensor([encoding.ids], dtype=torch.long)
+    model.eval()
+    with torch.no_grad():
+        temperature = min(float(temperature), 0.9)
+        top_p = min(float(top_p), 0.92)
+        generate_kwargs = {
+            "max_new_tokens": max_new_tokens,
+            "temperature": temperature,
+            "top_k": top_k,
+            "top_p": top_p,
+            "seed": seed,
+            "eos_token_id": eos_token_id,
+            "pad_token_id": pad_token_id,
+            "use_cache": True,
+        }
+        try:
+            output_ids = model.generate(input_ids, repetition_penalty=1.15, **generate_kwargs)
+        except TypeError:
+            output_ids = model.generate(input_ids, **generate_kwargs)
+    text = tokenizer.decode(output_ids[0].tolist())
+    return text, {
+        "checkpoint": str(latest),
+        "step": state.get("step"),
+        "model_tier": "local-research",
+    }
+
+
+def _best_generate_fn(
+    *,
+    max_new_tokens: int = 256,
+    temperature: float = 0.7,
+    force_local_prime: bool = False,
+) -> tuple[Any, dict[str, Any]]:
+    """Prefer Ollama/frontier; fall back to local Prime. Returns (fn, identity_meta)."""
+    from services.api.inference_backend import prefer_openai_compatible_generate
+
+    if not force_local_prime:
+        gen, identity = prefer_openai_compatible_generate(
+            max_tokens=max_new_tokens, temperature=temperature
+        )
+        if gen is not None and identity is not None:
+            return gen, identity
+
+    def _local(prompt: str) -> str:
+        text, _meta = _local_prime_generate_fn(
+            prompt, max_new_tokens=min(max_new_tokens, 128), temperature=temperature
+        )
+        return text
+
+    return _local, {"model": "veyra-prime", "tier": "local-research", "is_local": True}
+
+
 @app.post("/api/generate")
 def generate(req: GenerateRequest, _principal: str = Depends(verify_api_key)):
     try:
-        # Prefer the best local chat checkpoint when present.
-        files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-        if not files:
-            raise HTTPException(status_code=404, detail="No checkpoint found in " + str(CHECKPOINT_DIR))
-        latest = _prefer_checkpoint(files)
-        model, state, config = load_checkpoint(latest)
-        recorded_tokenizer = state.get("tokenizer_path")
-        tokenizer_override = os.getenv("VEYRA_TOKENIZER_PATH")
-        if recorded_tokenizer and tokenizer_override:
-            if Path(recorded_tokenizer).resolve() != Path(tokenizer_override).resolve():
-                raise HTTPException(status_code=409, detail="Configured tokenizer does not match the checkpoint")
-        tokenizer_path = Path(tokenizer_override or recorded_tokenizer or TOKENIZER_PATH)
-        if not tokenizer_path.exists():
-            raise HTTPException(status_code=404, detail="Tokenizer not found: " + str(tokenizer_path))
-        tokenizer = load_tokenizer(tokenizer_path)
-        if tokenizer.get_vocab_size() != config.vocab_size:
-            raise HTTPException(status_code=409, detail="Tokenizer vocabulary does not match the checkpoint")
-        eos_token_id = tokenizer.token_to_id("</s>")
-        pad_token_id = tokenizer.token_to_id("<pad>")
-        if eos_token_id is None or pad_token_id is None:
-            raise HTTPException(status_code=409, detail="Tokenizer must define </s> and <pad> tokens")
-        import torch
-        encoding = tokenizer.encode(req.prompt, add_special_tokens=False)
-        if not encoding.ids:
-            raise HTTPException(status_code=422, detail="Prompt produced no input tokens")
-        input_ids = torch.tensor([encoding.ids], dtype=torch.long)
-        model.eval()
-        with torch.no_grad():
-            # Prefer calmer decoding for local research checkpoints.
-            temperature = min(float(req.temperature), 0.9)
-            top_p = min(float(req.top_p), 0.92)
-            generate_kwargs = {
-                "max_new_tokens": req.max_new_tokens,
-                "temperature": temperature,
-                "top_k": req.top_k,
-                "top_p": top_p,
-                "seed": req.seed,
-                "eos_token_id": eos_token_id,
-                "pad_token_id": pad_token_id,
-                "use_cache": True,
-            }
-            # Optional anti-repetition if the model implementation accepts it.
-            try:
-                output_ids = model.generate(input_ids, repetition_penalty=1.15, **generate_kwargs)
-            except TypeError:
-                output_ids = model.generate(input_ids, **generate_kwargs)
-        text = tokenizer.decode(output_ids[0].tolist())
-        quality = detect_repetition_collapse(text)
-        payload = {
-            "checkpoint": str(latest),
-            "step": state.get("step"),
-            "prompt": req.prompt,
-            "output": text,
-            "settings": req.model_dump(),
-            "quality": quality,
-            "model_tier": "local-research",
-            "honesty": (
-                "Local Veyra checkpoints are research weights, not GPT-class models. "
-                "Configure VEYRA_OPENAI_COMPATIBLE_* for frontier or quantized open-model chat."
-            ),
-        }
-        if quality["collapsed"]:
-            payload["warning"] = (
-                "Local decode collapsed into repetitive tokens. "
-                "Use a configured OpenAI-compatible backend for usable chat."
+        from services.api.backends import BackendError
+        from services.api.inference_backend import generate_with_best_backend
+
+        def _local_fallback(prompt: str) -> str:
+            text, _meta = _local_prime_generate_fn(
+                prompt,
+                max_new_tokens=req.max_new_tokens,
+                temperature=req.temperature,
+                top_k=req.top_k,
+                top_p=req.top_p,
+                seed=req.seed,
             )
+            return text
+
+        try:
+            best = generate_with_best_backend(
+                req.prompt,
+                max_tokens=req.max_new_tokens,
+                temperature=req.temperature,
+                force_local_prime=req.force_local_prime,
+                local_fallback=_local_fallback,
+            )
+        except BackendError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        if best["source"] == "openai_compatible":
+            payload = {
+                "prompt": req.prompt,
+                "output": best["output"],
+                "settings": req.model_dump(),
+                "model": best["model"],
+                "backend": best["backend"],
+                "model_tier": "quantized_or_frontier",
+                "quality": detect_repetition_collapse(best["output"]),
+                "honesty": "Serving the configured OpenAI-compatible / Ollama backend.",
+            }
+        else:
+            text = best["output"]
+            quality = detect_repetition_collapse(text)
+            payload = {
+                "prompt": req.prompt,
+                "output": text,
+                "settings": req.model_dump(),
+                "model": best.get("model", "veyra-prime"),
+                "quality": quality,
+                "model_tier": "local-research",
+                "honesty": (
+                    "Local Veyra checkpoints are research weights, not GPT-class models. "
+                    "Configure VEYRA_OPENAI_COMPATIBLE_* / Ollama for usable chat."
+                ),
+            }
+            if best.get("warning"):
+                payload["warning"] = best["warning"]
+            if quality["collapsed"]:
+                payload["warning"] = (
+                    "Local decode collapsed into repetitive tokens. "
+                    "Use a configured OpenAI-compatible backend for usable chat."
+                )
         if req.use_retrieval:
             payload["retrieval"] = {
                 "requested": True,
@@ -736,8 +823,15 @@ def advanced_capabilities():
             "model_router": True,
             "deliberative_alignment": True,
             "calibration": True,
+            "mcts_self_consistency": True,
+            "self_refine": True,
+            "htn_planner": True,
+            "verification_cascade": True,
+            "adaptive_compute": True,
+            "ultra_agent": True,
         },
         "top_tier": registry.summary(),
+        "summary": registry.summary(),
         "catalog": registry.list(),
         "autonomous_tool_execution": False,
         "architectures": ["legacy", "veyra005", "veyra006", "veyra007"],
@@ -823,22 +917,18 @@ def decompose_goal(req: DecomposeRequest):
 @app.post("/api/v2/assistant")
 def top_tier_assistant(req: TopTierRequest):
     """Frontier-style orchestration: safety → skills/memory → thinking plan → generate."""
-    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-    if not files:
-        raise HTTPException(status_code=404, detail="No checkpoint found")
     try:
         from ml.capabilities.memory import LongTermMemory
         from ml.capabilities.orchestrator import TopTierOrchestrator
         from ml.capabilities.skills import SkillRuntime
-        from ml.reasoning.engine import AdvancedReasoningEngine
 
-        engine = AdvancedReasoningEngine(files[0])
+        gen, identity = _best_generate_fn(max_new_tokens=256, temperature=0.7)
         skills = SkillRuntime()
         if req.skills_dir and Path(req.skills_dir).exists():
             skills.load_directory(Path(req.skills_dir))
         memory = LongTermMemory(Path(".veyra_memory/assistant.json"))
         orch = TopTierOrchestrator(
-            generate_fn=lambda prompt: engine._generate_text(prompt, max_new_tokens=64, temperature=0.8),
+            generate_fn=gen,
             memory=memory,
             skills=skills,
             strategy_override=req.strategy,
@@ -849,7 +939,7 @@ def top_tier_assistant(req: TopTierRequest):
         except Exception:
             pass
         return {
-            "checkpoint": str(files[0]),
+            "backend": identity,
             "answer": result.answer,
             "allowed": result.allowed,
             "strategy": result.strategy,
@@ -868,35 +958,70 @@ def top_tier_assistant(req: TopTierRequest):
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@app.post("/api/v2/agent/think")
+def ultra_agent_think(req: UltraAgentRequest):
+    """Ultra agent stack over the best available backend (Ollama/frontier preferred)."""
+    try:
+        from ml.capabilities.ultra_agent import UltraAgent
+
+        gen, identity = _best_generate_fn(
+            max_new_tokens=320,
+            temperature=0.65,
+            force_local_prime=req.force_local_prime,
+        )
+        agent = UltraAgent(gen, force_strategy=req.strategy)
+        result = agent.think(req.message)
+        return {
+            "backend": identity,
+            "answer": result.answer,
+            "allowed": result.allowed,
+            "strategy": result.strategy,
+            "confidence": result.confidence,
+            "tool_calls": result.tool_calls,
+            "computer_actions": result.computer_actions,
+            "code_cells": result.code_cells,
+            "search_queries": result.search_queries,
+            "artifacts": result.artifacts,
+            "safety": result.safety,
+            "meta": result.meta,
+            "autonomous_execution": False,
+        }
+    except Exception as exc:
+        logger.error(f"Ultra agent error: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/api/v2/ultra")
 def ultra_reason(req: UltraReasonRequest):
-    """Opus/Fable-class ultra reasoning modes (ToT, CoVe, Reflexion, GoT, LATS, ...)."""
-    files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
-    if not files:
-        raise HTTPException(status_code=404, detail="No checkpoint found")
+    """Opus/Fable-class ultra reasoning modes (ToT, CoVe, Reflexion, GoT, LATS, MCTS-SC, ...)."""
     try:
+        from ml.capabilities.adaptive_compute import AdaptiveComputeController
         from ml.capabilities.chain_of_verification import ChainOfVerification
         from ml.capabilities.ensemble import StrategyEnsemble
         from ml.capabilities.graph_of_thoughts import GraphOfThoughts
+        from ml.capabilities.htn_planner import HTNPlanner
         from ml.capabilities.lats import LATSPlanner
         from ml.capabilities.least_to_most import LeastToMost
+        from ml.capabilities.mcts_self_consistency import MCTSSelfConsistency
         from ml.capabilities.model_router import ModelRouter
         from ml.capabilities.reflexion import ReflexionLoop
+        from ml.capabilities.self_refine import SelfRefineLoop
         from ml.capabilities.tree_of_thoughts import TreeOfThoughts
-        from ml.reasoning.engine import AdvancedReasoningEngine
+        from ml.capabilities.ultra_agent import UltraAgent
+        from ml.capabilities.verification_cascade import VerificationCascade
 
-        engine = AdvancedReasoningEngine(files[0])
-        gen = lambda prompt: engine._generate_text(prompt, max_new_tokens=48, temperature=0.8)
+        gen, identity = _best_generate_fn(max_new_tokens=256, temperature=0.7)
         mode = (req.mode or "auto").lower()
         if mode == "auto":
-            mode = "cove" if len(req.question.split()) < 20 else "tot"
+            mode = "adaptive"
 
+        base = {"backend": identity}
         if mode in {"tot", "tree_of_thoughts"}:
             result = TreeOfThoughts(
                 gen, beam_width=max(1, req.branches), branches=max(1, req.branches), max_depth=max(1, req.max_depth)
             ).search(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "tree_of_thoughts",
                 "final_answer": result.best_path[-1] if result.best_path else "",
                 "best_score": result.best_score,
@@ -905,7 +1030,7 @@ def ultra_reason(req: UltraReasonRequest):
         if mode in {"cove", "verify"}:
             result = ChainOfVerification(gen, max_questions=3).run(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "chain_of_verification",
                 "final_answer": result.revised,
                 "confidence": result.confidence,
@@ -918,7 +1043,7 @@ def ultra_reason(req: UltraReasonRequest):
         if mode == "reflexion":
             result = ReflexionLoop(gen, max_trials=3).run(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "reflexion",
                 "final_answer": result.best,
                 "best_score": result.best_score,
@@ -928,7 +1053,7 @@ def ultra_reason(req: UltraReasonRequest):
         if mode in {"got", "graph_of_thoughts"}:
             result = GraphOfThoughts(gen, branches=max(2, req.branches)).run(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "graph_of_thoughts",
                 "final_answer": result.final,
                 "nodes": len(result.nodes),
@@ -937,7 +1062,7 @@ def ultra_reason(req: UltraReasonRequest):
         if mode in {"ltm", "least_to_most"}:
             result = LeastToMost(gen).run(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "least_to_most",
                 "final_answer": result.final,
                 "subproblems": result.subproblems,
@@ -946,7 +1071,7 @@ def ultra_reason(req: UltraReasonRequest):
         if mode == "ensemble":
             result = StrategyEnsemble(gen).run(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "ensemble",
                 "final_answer": result.answer,
                 "strategy": result.strategy,
@@ -958,7 +1083,7 @@ def ultra_reason(req: UltraReasonRequest):
                 gen, simulations=8, branching=max(1, req.branches), max_depth=max(1, req.max_depth)
             ).search(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "lats",
                 "final_answer": result.best_trajectory[-1] if result.best_trajectory else "",
                 "best_value": result.best_value,
@@ -968,12 +1093,86 @@ def ultra_reason(req: UltraReasonRequest):
         if mode == "router":
             result = ModelRouter(draft_fn=gen).route(req.question)
             return {
-                "checkpoint": str(files[0]),
+                **base,
                 "mode": "router",
                 "final_answer": result.answer,
                 "tier": result.decision.tier,
                 "confidence": result.decision.confidence,
                 "attempts": result.attempts,
+            }
+        if mode in {"mcts_sc", "mcts_self_consistency"}:
+            result = MCTSSelfConsistency(
+                gen,
+                simulations=12,
+                branching=max(1, req.branches),
+                max_depth=max(1, req.max_depth),
+                leaf_samples=3,
+            ).search(req.question)
+            return {
+                **base,
+                "mode": "mcts_self_consistency",
+                "final_answer": result.answer,
+                "agreement": result.agreement,
+                "votes": result.votes,
+                "nodes_expanded": result.nodes_expanded,
+                "meta": result.meta,
+            }
+        if mode in {"self_refine", "refine"}:
+            result = SelfRefineLoop(gen, max_rounds=3).run(req.question)
+            return {
+                **base,
+                "mode": "self_refine",
+                "final_answer": result.answer,
+                "best_score": result.best_score,
+                "trials": len(result.trials),
+                "meta": result.meta,
+            }
+        if mode in {"htn", "htn_planner"}:
+            result = HTNPlanner(gen, max_depth=max(1, req.max_depth), max_children=max(2, req.branches)).run(
+                req.question
+            )
+            return {
+                **base,
+                "mode": "htn_planner",
+                "final_answer": result.answer,
+                "steps": result.steps,
+                "tree": result.root,
+                "meta": result.meta,
+            }
+        if mode in {"verify_cascade", "verification_cascade"}:
+            result = VerificationCascade(gen).run(req.question)
+            return {
+                **base,
+                "mode": "verification_cascade",
+                "final_answer": result.answer,
+                "confidence": result.confidence,
+                "abstained": result.abstained,
+                "claims": [
+                    {"claim": c.claim, "verdict": c.verdict, "evidence": c.evidence} for c in result.claims
+                ],
+                "meta": result.meta,
+            }
+        if mode in {"adaptive", "adaptive_compute"}:
+            result = AdaptiveComputeController(gen).run(req.question)
+            return {
+                **base,
+                "mode": "adaptive_compute",
+                "final_answer": result.answer,
+                "confidence": result.confidence,
+                "plan": result.plan.__dict__,
+                "meta": result.meta,
+            }
+        if mode in {"ultra_agent", "agent"}:
+            result = UltraAgent(gen).think(req.question)
+            return {
+                **base,
+                "mode": "ultra_agent",
+                "final_answer": result.answer,
+                "strategy": result.strategy,
+                "confidence": result.confidence,
+                "tool_calls": result.tool_calls,
+                "meta": result.meta,
+                "autonomous_execution": False,
             }
         raise HTTPException(status_code=400, detail=f"Unknown ultra mode: {req.mode}")
     except HTTPException:

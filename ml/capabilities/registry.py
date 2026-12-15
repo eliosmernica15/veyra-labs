@@ -64,6 +64,13 @@ CAPABILITY_CATALOG: tuple[CapabilitySpec, ...] = (
     CapabilitySpec("continual", "Continual learning curriculum", "ready", "ml.capabilities.continual", "Replay+EWC protocol"),
     CapabilitySpec("batch_infer", "Batched inference", "ready", "ml.capabilities.batch_infer", "Priority packing"),
     CapabilitySpec("kv_quant", "KV-cache quantization", "protocol", "ml.capabilities.kv_quant", "Long-context memory plan"),
+    # Ultra agent algorithms (search + verification + adaptive compute)
+    CapabilitySpec("mcts_self_consistency", "MCTS self-consistency", "ready", "ml.capabilities.mcts_self_consistency", "Tree search + leaf voting"),
+    CapabilitySpec("self_refine", "Self-refine loop", "ready", "ml.capabilities.self_refine", "Critique→revise until plateau"),
+    CapabilitySpec("htn_planner", "HTN planner", "ready", "ml.capabilities.htn_planner", "Hierarchical decompose/solve"),
+    CapabilitySpec("verification_cascade", "Verification cascade", "ready", "ml.capabilities.verification_cascade", "Claim extract→verify→gate"),
+    CapabilitySpec("adaptive_compute", "Adaptive compute", "ready", "ml.capabilities.adaptive_compute", "Spend search only when uncertain"),
+    CapabilitySpec("ultra_agent", "Ultra agent stack", "ready", "ml.capabilities.ultra_agent", "Safety→adaptive→ensemble→proposals"),
 )
 
 
