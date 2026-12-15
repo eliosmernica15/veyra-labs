@@ -66,3 +66,7 @@ downloads_*/
 
 # Note: docs/, ml/, agent/, apps/, tests/, datasets/processed/tokenizer_*.json,
 # and dataset preparation code ARE intended for backup and are NOT excluded.
+
+# Local launcher runtime artifacts
+runs/*.log
+runs/*.pid

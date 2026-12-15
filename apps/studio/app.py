@@ -143,9 +143,16 @@ elif section == "Model Hub":
     configured_backends, backend_error = _get_json("/v1/backends")
     if configured_backends is not None:
         st.subheader("Optional configured inference backends")
-        st.json(configured_backends)
-    else:
-        _show_error(backend_error)
+        data = configured_backends.get("data", [])
+        if data:
+            st.json(configured_backends)
+        else:
+            st.caption(
+                "None configured. Set VEYRA_OPENAI_COMPATIBLE_URL and "
+                "VEYRA_OPENAI_COMPATIBLE_MODEL for frontier or local 4-bit chat."
+            )
+    elif backend_error:
+        st.info("Optional backends are unavailable until the API mounts /v1/backends.")
 
 elif section == "Training Lab":
     st.header("Training Lab")
@@ -372,7 +379,10 @@ elif section == "Evaluation Center":
 
 elif section == "Playground":
     st.header("Inference playground")
-    st.caption("Choose the exact backend for each request. Responses are non-streaming.")
+    st.caption(
+        "Defaults to the best available backend (Ollama `veyra` / OpenAI-compatible). "
+        "`/api/generate` also prefers that backend automatically."
+    )
     backend_catalog, backend_error = _get_json("/v1/backends")
     available_backends = (
         backend_catalog.get("data", [])
@@ -386,29 +396,68 @@ elif section == "Playground":
         for item in available_backends
         if isinstance(item, dict) and item.get("id")
     }
-    if backend_error:
-        _show_error(backend_error)
-    backend_options = ["Veyra Prime"] + list(backend_by_id)
+    if backend_error and backend_catalog is None:
+        st.info(
+            "Could not load `/v1/backends`. `/api/generate` will still try Ollama autodiscover, "
+            "then fall back to Veyra Prime."
+        )
+    elif not backend_by_id:
+        st.info(
+            "No OpenAI-compatible backend listed yet. Run `./scripts/run_studio.sh` "
+            "(installs/creates Ollama `veyra`) or set VEYRA_OPENAI_COMPATIBLE_*."
+        )
+
+    # Prefer quantized backends; Prime is an explicit opt-in research path.
+    backend_options = list(backend_by_id)
+    if backend_options:
+        backend_options = backend_options + ["Veyra Prime (research only)"]
+    else:
+        backend_options = ["Auto (best available)", "Veyra Prime (research only)"]
+
+    # Reset stale session selection that forced the research warning.
+    prior = st.session_state.get("playground_backend")
+    if prior == "Veyra Prime" or (
+        isinstance(prior, str) and prior not in backend_options
+    ):
+        st.session_state["playground_backend"] = backend_options[0]
+
     selected_backend = st.selectbox(
         "Inference backend",
         backend_options,
+        index=0,
         key="playground_backend",
     )
-    backend_config = backend_by_id.get(selected_backend)
+    use_prime = selected_backend.startswith("Veyra Prime")
+    use_auto = selected_backend.startswith("Auto")
+    backend_config = None if (use_prime or use_auto) else backend_by_id.get(selected_backend)
+
     if backend_config is not None:
-        st.write(
-            f"Provider model: `{backend_config.get('model', 'configured')}` "
-            f"({backend_config.get('provider', 'unknown')})"
+        st.success(
+            f"Using `{backend_config.get('model', 'configured')}` "
+            f"({backend_config.get('provider', 'unknown')}) — usable Mac chat."
         )
-        st.info(str(backend_config.get("privacy_disclosure", "Provider privacy details unavailable.")))
-        if not backend_config.get("is_local", False):
-            st.warning("The prompt will be transmitted to an external provider and may incur provider charges.")
+        st.caption(str(backend_config.get("privacy_disclosure", "")))
+    elif use_auto:
+        st.success("Auto mode: `/api/generate` prefers Ollama/frontier, then Prime.")
+    else:
+        st.warning(
+            "Research checkpoint selected. Output may be weak/repetitive. "
+            "Switch back to the Ollama/`veyra` backend for usable chat."
+        )
+
     with st.form("inference_form"):
         prompt = st.text_area("Prompt", value="", height=120, key="playground_prompt")
+        default_tokens = 64 if use_prime else 256
         max_new_tokens = st.number_input(
-            "Maximum new tokens", min_value=1, max_value=512, value=64
+            "Maximum new tokens", min_value=1, max_value=2048, value=default_tokens
         )
-        temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=1.0, step=0.1)
+        temperature = st.slider(
+            "Temperature",
+            min_value=0.1,
+            max_value=2.0,
+            value=0.7 if not use_prime else 0.9,
+            step=0.1,
+        )
         confirm_remote = False
         if backend_config is not None and not backend_config.get("is_local", False):
             confirm_remote = st.checkbox(
@@ -417,7 +466,7 @@ elif section == "Playground":
                 key="remote_data_transfer_confirm",
             )
         include_retrieval = False
-        if backend_config is None:
+        if use_prime:
             include_retrieval = st.checkbox(
                 "Include approved local retrieval sources",
                 value=False,
@@ -442,8 +491,9 @@ elif section == "Playground":
                         "max_new_tokens": int(max_new_tokens),
                         "temperature": float(temperature),
                         "use_retrieval": include_retrieval,
+                        "force_local_prime": bool(use_prime),
                     },
-                    timeout=60,
+                    timeout=180,
                 )
             else:
                 result, generation_error = _post_json(
@@ -454,12 +504,12 @@ elif section == "Playground":
                         "temperature": float(temperature),
                         "confirm_remote_data_transfer": bool(confirm_remote),
                     },
-                    timeout=120,
+                    timeout=180,
                 )
             if result is not None:
                 st.subheader("Backend response")
                 external_backend = result.get("backend")
-                if isinstance(external_backend, dict):
+                if isinstance(external_backend, dict) and result.get("choices"):
                     st.write(
                         f"Model: `{result.get('model', 'unknown')}` "
                         f"via `{external_backend.get('id', 'unknown')}` "
@@ -468,25 +518,107 @@ elif section == "Playground":
                     st.caption(str(external_backend.get("privacy_disclosure", "")))
                     text = result.get("choices", [{}])[0].get("text", "")
                 else:
-                    st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
+                    model_label = result.get("model") or result.get("checkpoint") or "unknown"
+                    st.write(f"Model: `{model_label}` · tier `{result.get('model_tier', 'n/a')}`")
+                    if isinstance(external_backend, dict):
+                        st.caption(
+                            f"{external_backend.get('model', '')} · "
+                            f"{external_backend.get('privacy_disclosure', '')}"
+                        )
                     text = result.get("output", "")
+                    quality = result.get("quality") if isinstance(result.get("quality"), dict) else {}
+                    if quality.get("collapsed"):
+                        st.error(
+                            "Local decode collapsed into repetitive tokens. "
+                            "Switch to the Ollama/`veyra` backend."
+                        )
+                    if result.get("warning"):
+                        st.warning(str(result["warning"]))
                 st.write(text)
-                if "usage" in result or "context" in result:
-                    st.json(
-                        {
-                            key: result[key]
-                            for key in ("usage", "context", "retrieval")
-                            if key in result
-                        }
-                    )
+                meta_keys = ("usage", "context", "retrieval", "quality", "model_tier", "backend")
+                if any(key in result for key in meta_keys):
+                    st.json({key: result[key] for key in meta_keys if key in result})
             else:
                 st.error("Generation failed.")
                 _show_error(generation_error)
 
 elif section == "Agent Lab":
     st.header("Agent Lab")
-    st.info("Agent task creation and monitoring are not exposed by the backend.")
-    st.caption("No simulated agent run is shown here. Real actions remain disabled unless the backend exposes an approved workflow.")
+    st.caption(
+        "Ultra agent algorithms over the best backend (Ollama `veyra` preferred). "
+        "Tool/computer/code actions are proposals only — autonomous execution stays off."
+    )
+    caps, caps_error = _get_json("/api/v2/capabilities")
+    if caps is not None:
+        summary = caps.get("summary") if isinstance(caps.get("summary"), dict) else {}
+        st.write(
+            f"Capability surface: **{summary.get('total', '?')}** "
+            f"(tier `{summary.get('tier', 'n/a')}`)"
+        )
+    else:
+        _show_error(caps_error)
+
+    modes = [
+        "ultra_agent",
+        "adaptive",
+        "mcts_sc",
+        "self_refine",
+        "htn",
+        "verify_cascade",
+        "tot",
+        "cove",
+        "reflexion",
+        "lats",
+        "ensemble",
+    ]
+    with st.form("agent_lab_form"):
+        message = st.text_area("Task / question", height=120, key="agent_lab_message")
+        mode = st.selectbox("Algorithm", modes, index=0, key="agent_lab_mode")
+        run_agent = st.form_submit_button("Run ultra agent", key="agent_lab_run")
+    if run_agent:
+        if not message.strip():
+            st.warning("Enter a task first.")
+        elif mode == "ultra_agent":
+            result, err = _post_json(
+                "/api/v2/agent/think",
+                {"message": message},
+                timeout=300,
+            )
+            if result is None:
+                st.error("Agent think failed.")
+                _show_error(err)
+            else:
+                st.subheader(result.get("strategy", "ultra_agent"))
+                st.write(result.get("answer", ""))
+                st.json(
+                    {
+                        k: result.get(k)
+                        for k in (
+                            "confidence",
+                            "backend",
+                            "tool_calls",
+                            "computer_actions",
+                            "code_cells",
+                            "search_queries",
+                            "meta",
+                            "autonomous_execution",
+                        )
+                        if k in result
+                    }
+                )
+        else:
+            result, err = _post_json(
+                "/api/v2/ultra",
+                {"question": message, "mode": mode, "max_depth": 2, "branches": 2},
+                timeout=300,
+            )
+            if result is None:
+                st.error("Ultra reasoning failed.")
+                _show_error(err)
+            else:
+                st.subheader(result.get("mode", mode))
+                st.write(result.get("final_answer") or result.get("answer") or "")
+                st.json({k: v for k, v in result.items() if k not in {"final_answer", "answer"}})
 
 elif section == "Security Center":
     st.header("Security Center")
