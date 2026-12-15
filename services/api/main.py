@@ -19,6 +19,9 @@ from pydantic import BaseModel, Field
 from ml.models.transformer import Config, VeyraPrime
 from ml.training.checkpoint import load_checkpoint
 from ml.tokenizer.train_tokenizer import load_tokenizer
+from services.api.auth import principal_for_token
+from services.api.backend_routes import build_backend_router
+from services.api.knowledge import build_knowledge_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
@@ -88,16 +91,19 @@ async def verify_api_key(request: Request, authorization: Optional[str] = Header
     client_ip = request.client.host if request.client else "unknown"
     await check_rate_limit(client_ip, request_id)
 
+    token: Optional[str] = None
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+
     # Verify API key if configured
     if API_KEY:
-        if not authorization or not authorization.startswith("Bearer "):
+        if token is None:
             logger.warning(f"[{request_id}] Missing or invalid Authorization header from {client_ip}")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authentication required",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        token = authorization[7:]  # Remove "Bearer "
         if not secrets.compare_digest(token, API_KEY):
             logger.warning(f"[{request_id}] Invalid API key from {client_ip}")
             raise HTTPException(
@@ -105,6 +111,23 @@ async def verify_api_key(request: Request, authorization: Optional[str] = Header
                 detail="Invalid API key",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+
+    try:
+        principal = principal_for_token(
+            token,
+            api_key=API_KEY,
+            principal_config=os.getenv("VEYRA_API_PRINCIPALS"),
+            default_tenant=os.getenv("VEYRA_TENANT_ID", "local"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if principal is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    request.state.principal = principal
 
     return request_id
 
@@ -219,11 +242,31 @@ async def limit_request_size(request: Request, call_next):
 
 class GenerateRequest(BaseModel):
     prompt: str = "The quick brown fox"
-    max_new_tokens: int = 20
+    max_new_tokens: int = Field(default=20, ge=1, le=512)
     temperature: float = 1.0
-    top_k: int = 50
-    top_p: float = 0.9
+    top_k: int = Field(default=50, ge=1, le=1000)
+    top_p: float = Field(default=0.9, gt=0.0, le=1.0)
     seed: Optional[int] = None
+    use_retrieval: bool = False
+
+
+def detect_repetition_collapse(text: str, *, min_tokens: int = 12) -> dict[str, Any]:
+    """Flag local-checkpoint collapse where one token/phrase dominates the decode."""
+    tokens = [t for t in text.split() if t]
+    if len(tokens) < min_tokens:
+        return {"collapsed": False, "unique_ratio": 1.0, "dominant": None}
+    counts: Dict[str, int] = {}
+    for tok in tokens:
+        counts[tok] = counts.get(tok, 0) + 1
+    dominant, dominant_n = max(counts.items(), key=lambda item: item[1])
+    unique_ratio = len(counts) / max(1, len(tokens))
+    collapsed = dominant_n / len(tokens) >= 0.45 or unique_ratio <= 0.25
+    return {
+        "collapsed": collapsed,
+        "unique_ratio": round(unique_ratio, 3),
+        "dominant": dominant if collapsed else None,
+        "dominant_share": round(dominant_n / len(tokens), 3),
+    }
 
 
 class AdvancedChatRequest(BaseModel):
@@ -372,13 +415,33 @@ def generate(req: GenerateRequest):
                 use_cache=True,
             )
         text = tokenizer.decode(output_ids[0].tolist())
-        return {
+        quality = detect_repetition_collapse(text)
+        payload = {
             "checkpoint": str(latest),
             "step": state.get("step"),
             "prompt": req.prompt,
             "output": text,
             "settings": req.model_dump(),
+            "quality": quality,
+            "model_tier": "local-research",
+            "honesty": (
+                "Local Veyra checkpoints are research weights, not GPT-class models. "
+                "Configure VEYRA_OPENAI_COMPATIBLE_* for frontier or quantized open-model chat."
+            ),
         }
+        if quality["collapsed"]:
+            payload["warning"] = (
+                "Local decode collapsed into repetitive tokens. "
+                "Use a configured OpenAI-compatible backend for usable chat."
+            )
+        if req.use_retrieval:
+            payload["retrieval"] = {
+                "requested": True,
+                "used": False,
+                "verification_status": "unavailable_on_this_endpoint",
+                "sources": [],
+            }
+        return payload
     except HTTPException:
         raise
     except Exception as exc:
@@ -837,6 +900,10 @@ def frontier_smoke_eval():
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+app.include_router(build_backend_router(verify_api_key))
+app.include_router(build_knowledge_router(verify_api_key))
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=API_HOST, port=API_PORT)

@@ -143,9 +143,16 @@ elif section == "Model Hub":
     configured_backends, backend_error = _get_json("/v1/backends")
     if configured_backends is not None:
         st.subheader("Optional configured inference backends")
-        st.json(configured_backends)
-    else:
-        _show_error(backend_error)
+        data = configured_backends.get("data", [])
+        if data:
+            st.json(configured_backends)
+        else:
+            st.caption(
+                "None configured. Set VEYRA_OPENAI_COMPATIBLE_URL and "
+                "VEYRA_OPENAI_COMPATIBLE_MODEL for frontier or local 4-bit chat."
+            )
+    elif backend_error:
+        st.info("Optional backends are unavailable until the API mounts /v1/backends.")
 
 elif section == "Training Lab":
     st.header("Training Lab")
@@ -372,7 +379,11 @@ elif section == "Evaluation Center":
 
 elif section == "Playground":
     st.header("Inference playground")
-    st.caption("Choose the exact backend for each request. Responses are non-streaming.")
+    st.caption(
+        "Usable near-frontier chat needs a configured OpenAI-compatible backend "
+        "(hosted API or a local 4-bit server such as Ollama). "
+        "Veyra Prime is a local research checkpoint, not a GPT-class model."
+    )
     backend_catalog, backend_error = _get_json("/v1/backends")
     available_backends = (
         backend_catalog.get("data", [])
@@ -386,12 +397,25 @@ elif section == "Playground":
         for item in available_backends
         if isinstance(item, dict) and item.get("id")
     }
-    if backend_error:
-        _show_error(backend_error)
-    backend_options = ["Veyra Prime"] + list(backend_by_id)
+    # Empty catalog is normal when no frontier/quantized backend is configured.
+    if backend_error and backend_catalog is None:
+        st.info(
+            "No optional inference backends are available yet. "
+            "Local Veyra Prime still works. Set VEYRA_OPENAI_COMPATIBLE_URL / "
+            "VEYRA_OPENAI_COMPATIBLE_MODEL (and API key for remote hosts) for large-model chat."
+        )
+    elif not backend_by_id:
+        st.info(
+            "No OpenAI-compatible backend configured. "
+            "Add VEYRA_OPENAI_COMPATIBLE_URL and VEYRA_OPENAI_COMPATIBLE_MODEL in the environment "
+            "(example: Ollama at http://127.0.0.1:11434/v1) for usable large-model answers."
+        )
+    backend_options = list(backend_by_id) + ["Veyra Prime"]
+    default_index = 0
     selected_backend = st.selectbox(
         "Inference backend",
         backend_options,
+        index=default_index,
         key="playground_backend",
     )
     backend_config = backend_by_id.get(selected_backend)
@@ -401,8 +425,15 @@ elif section == "Playground":
             f"({backend_config.get('provider', 'unknown')})"
         )
         st.info(str(backend_config.get("privacy_disclosure", "Provider privacy details unavailable.")))
-        if not backend_config.get("is_local", False):
+        if backend_config.get("is_local", False):
+            st.caption("Loopback quantized/open model — stays on this machine.")
+        else:
             st.warning("The prompt will be transmitted to an external provider and may incur provider charges.")
+    else:
+        st.warning(
+            "Veyra Prime is a local research checkpoint. "
+            "Expect weak or repetitive output until a frontier/quantized backend is configured."
+        )
     with st.form("inference_form"):
         prompt = st.text_area("Prompt", value="", height=120, key="playground_prompt")
         max_new_tokens = st.number_input(
@@ -470,15 +501,18 @@ elif section == "Playground":
                 else:
                     st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
                     text = result.get("output", "")
+                    quality = result.get("quality") if isinstance(result.get("quality"), dict) else {}
+                    if quality.get("collapsed"):
+                        st.error(
+                            "Local decode collapsed into repetitive tokens. "
+                            "Configure an OpenAI-compatible frontier or 4-bit open model for usable chat."
+                        )
+                    if result.get("warning"):
+                        st.warning(str(result["warning"]))
                 st.write(text)
-                if "usage" in result or "context" in result:
-                    st.json(
-                        {
-                            key: result[key]
-                            for key in ("usage", "context", "retrieval")
-                            if key in result
-                        }
-                    )
+                meta_keys = ("usage", "context", "retrieval", "quality", "model_tier")
+                if any(key in result for key in meta_keys):
+                    st.json({key: result[key] for key in meta_keys if key in result})
             else:
                 st.error("Generation failed.")
                 _show_error(generation_error)
