@@ -19,14 +19,22 @@ from pydantic import BaseModel, Field
 from ml.models.transformer import Config, VeyraPrime
 from ml.training.checkpoint import load_checkpoint
 from ml.tokenizer.train_tokenizer import load_tokenizer
-from services.api.auth import principal_for_token
+from services.api.auth import Principal, principal_for_token
 from services.api.backend_routes import build_backend_router
 from services.api.knowledge import build_knowledge_router
+from services.api.training_jobs import (
+    JobConflict,
+    MAX_BATCH_SIZE,
+    MAX_STEPS,
+    TrainingJobManager,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
 
 app = FastAPI(title="Veyra Labs API", version="0.6.0")
+
+_training_jobs = TrainingJobManager(Path("."), Path("runs/training_jobs.sqlite3"))
 
 # Optional local RAG index for advanced chat (lazy)
 _rag_index = None
@@ -81,6 +89,20 @@ app.add_middleware(
 
 
 # Security utilities
+def _is_loopback_host(host: str) -> bool:
+    from ipaddress import ip_address
+
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return host.casefold() in {"localhost", "testclient", "testserver"}
+
+
+def _validate_server_bind(host: str, api_key: str | None) -> None:
+    if not _is_loopback_host(host) and not api_key:
+        raise RuntimeError("VEYRA_API_KEY is required when VEYRA_API_HOST is not loopback")
+
+
 async def verify_api_key(request: Request, authorization: Optional[str] = Header(None)) -> str:
     """Verify API key if authentication is enabled."""
     # Generate request ID for audit
@@ -91,8 +113,21 @@ async def verify_api_key(request: Request, authorization: Optional[str] = Header
     client_ip = request.client.host if request.client else "unknown"
     await check_rate_limit(client_ip, request_id)
 
+    principal_config = os.getenv("VEYRA_API_PRINCIPALS")
+    if not API_KEY and not principal_config and not _is_loopback_host(client_ip):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API authentication must be configured for non-loopback clients",
+        )
+
     token: Optional[str] = None
-    if authorization and authorization.startswith("Bearer "):
+    if authorization:
+        if not authorization.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Authorization header",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         token = authorization[7:]
 
     # Verify API key if configured
@@ -116,7 +151,7 @@ async def verify_api_key(request: Request, authorization: Optional[str] = Header
         principal = principal_for_token(
             token,
             api_key=API_KEY,
-            principal_config=os.getenv("VEYRA_API_PRINCIPALS"),
+            principal_config=principal_config,
             default_tenant=os.getenv("VEYRA_TENANT_ID", "local"),
         )
     except ValueError as exc:
@@ -250,6 +285,26 @@ class GenerateRequest(BaseModel):
     use_retrieval: bool = False
 
 
+class TrainingJobRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    steps: int = Field(default=50, ge=1, le=MAX_STEPS, strict=True)
+    batch_size: int = Field(default=4, ge=1, le=MAX_BATCH_SIZE, strict=True)
+
+
+def _prefer_checkpoint(files: list[Path]) -> Path:
+    """Prefer the strongest available local chat checkpoint when present."""
+    preferred_names = (
+        "veyra009_chat_v2.pt",
+        "checkpoint_final.pt",
+    )
+    by_name = {p.name: p for p in files}
+    for name in preferred_names:
+        if name in by_name:
+            return by_name[name]
+    return files[0]
+
+
 def detect_repetition_collapse(text: str, *, min_tokens: int = 12) -> dict[str, Any]:
     """Flag local-checkpoint collapse where one token/phrase dominates the decode."""
     tokens = [t for t in text.split() if t]
@@ -318,7 +373,7 @@ def health():
 
 
 @app.get("/api/system")
-def system_info():
+def system_info(_request_id: str = Depends(verify_api_key)):
     import torch, platform
     return {
         "platform": platform.system(),
@@ -331,7 +386,7 @@ def system_info():
 
 
 @app.get("/api/models")
-def list_models():
+def list_models(_request_id: str = Depends(verify_api_key)):
     # List available checkpoints as model versions
     checkpoints = []
     if CHECKPOINT_DIR.exists():
@@ -341,7 +396,7 @@ def list_models():
 
 
 @app.get("/api/checkpoints")
-def list_checkpoints():
+def list_checkpoints(_request_id: str = Depends(verify_api_key)):
     if not CHECKPOINT_DIR.exists():
         return {"checkpoints": []}
     files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
@@ -362,24 +417,58 @@ def list_checkpoints():
 
 
 @app.get("/api/training/config")
-def training_config():
+def training_config(_request_id: str = Depends(verify_api_key)):
     return {
         "batch_size": int(os.getenv("VEYRA_BATCH_SIZE", "4")),
         "lr": float(os.getenv("VEYRA_LR", "0.001")),
         "steps": int(os.getenv("VEYRA_STEPS", "50")),
         "checkpoint_interval": int(os.getenv("VEYRA_CHECKPOINT_INTERVAL", "10")),
         "device": "cpu",  # Always CPU on this environment
+        "max_steps_per_job": MAX_STEPS,
+        "max_batch_size": MAX_BATCH_SIZE,
+        "remote_compute": False,
     }
 
 
-@app.post("/api/generate")
-def generate(req: GenerateRequest):
+@app.get("/api/training/runs")
+def list_training_jobs(request: Request, _principal: str = Depends(verify_api_key)):
+    return {"runs": _training_jobs.list(request.state.principal.tenant_id)}
+
+
+@app.post("/api/training/runs", status_code=status.HTTP_202_ACCEPTED)
+def create_training_job(
+    payload: TrainingJobRequest,
+    request: Request,
+    _principal: str = Depends(verify_api_key),
+):
     try:
-        # Load latest checkpoint for inference
+        return _training_jobs.create(
+            payload.steps,
+            payload.batch_size,
+            tenant_id=request.state.principal.tenant_id,
+        )
+    except JobConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Could not start local training job")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not start the local training job",
+        ) from exc
+
+
+@app.post("/api/generate")
+def generate(req: GenerateRequest, _principal: str = Depends(verify_api_key)):
+    try:
+        # Prefer the best local chat checkpoint when present.
         files = sorted(CHECKPOINT_DIR.glob("*.pt"), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
         if not files:
             raise HTTPException(status_code=404, detail="No checkpoint found in " + str(CHECKPOINT_DIR))
-        latest = files[0]
+        latest = _prefer_checkpoint(files)
         model, state, config = load_checkpoint(latest)
         recorded_tokenizer = state.get("tokenizer_path")
         tokenizer_override = os.getenv("VEYRA_TOKENIZER_PATH")
@@ -403,17 +492,24 @@ def generate(req: GenerateRequest):
         input_ids = torch.tensor([encoding.ids], dtype=torch.long)
         model.eval()
         with torch.no_grad():
-            output_ids = model.generate(
-                input_ids,
-                max_new_tokens=req.max_new_tokens,
-                temperature=req.temperature,
-                top_k=req.top_k,
-                top_p=req.top_p,
-                seed=req.seed,
-                eos_token_id=eos_token_id,
-                pad_token_id=pad_token_id,
-                use_cache=True,
-            )
+            # Prefer calmer decoding for local research checkpoints.
+            temperature = min(float(req.temperature), 0.9)
+            top_p = min(float(req.top_p), 0.92)
+            generate_kwargs = {
+                "max_new_tokens": req.max_new_tokens,
+                "temperature": temperature,
+                "top_k": req.top_k,
+                "top_p": top_p,
+                "seed": req.seed,
+                "eos_token_id": eos_token_id,
+                "pad_token_id": pad_token_id,
+                "use_cache": True,
+            }
+            # Optional anti-repetition if the model implementation accepts it.
+            try:
+                output_ids = model.generate(input_ids, repetition_penalty=1.15, **generate_kwargs)
+            except TypeError:
+                output_ids = model.generate(input_ids, **generate_kwargs)
         text = tokenizer.decode(output_ids[0].tolist())
         quality = detect_repetition_collapse(text)
         payload = {
@@ -450,7 +546,7 @@ def generate(req: GenerateRequest):
 
 
 @app.get("/api/evaluations")
-def evaluations():
+def evaluations(_principal: str = Depends(verify_api_key)):
     # Return evaluation results from saved files in runs/ or from memory
     # For Phase 1, return an empty list or load from file if present
     result_path = Path("runs/evaluation_result.json")
@@ -461,23 +557,40 @@ def evaluations():
 
 
 @app.get("/api/training/{run_id}")
-def get_training(run_id: str):
-    # For simplicity, treat run_id as a checkpoint name or step reference
-    return {
-        "run_id": run_id,
-        "status": "completed" if run_id.startswith("step_") else "unknown",
-        "checkpoint_dir": str(CHECKPOINT_DIR.absolute()),
-    }
+def get_training(run_id: str, request: Request, _principal: str = Depends(verify_api_key)):
+    job = _training_jobs.get(run_id, tenant_id=request.state.principal.tenant_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Training run not found")
+    return job
 
 
 @app.get("/api/training/{run_id}/logs")
-def training_logs(run_id: str):
-    # Return recent training logs (simplified for Phase 1)
-    return {"run_id": run_id, "logs": [f"Training run {run_id} — see backend console for full logs."]}
+def training_logs(run_id: str, request: Request, _principal: str = Depends(verify_api_key)):
+    job, content, truncated = _training_jobs.logs(
+        run_id,
+        tenant_id=request.state.principal.tenant_id,
+    )
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Training run not found")
+    return {"run_id": run_id, "logs": content, "truncated": truncated}
+
+
+@app.post("/api/training/{run_id}/cancel")
+def cancel_training(run_id: str, request: Request, _principal: str = Depends(verify_api_key)):
+    try:
+        job = _training_jobs.cancel(
+            run_id,
+            tenant_id=request.state.principal.tenant_id,
+        )
+    except JobConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Training run not found")
+    return job
 
 
 @app.post("/api/evaluate")
-def evaluate():
+def evaluate(_principal: str = Depends(verify_api_key)):
     try:
         checkpoint_path = next(CHECKPOINT_DIR.glob("checkpoint_*.pt"), None) or CHECKPOINT_DIR / "checkpoint_final.pt"
         if not checkpoint_path or not checkpoint_path.exists():
@@ -906,4 +1019,5 @@ app.include_router(build_knowledge_router(verify_api_key))
 
 if __name__ == "__main__":
     import uvicorn
+    _validate_server_bind(API_HOST, API_KEY)
     uvicorn.run(app, host=API_HOST, port=API_PORT)
