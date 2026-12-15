@@ -1,0 +1,11 @@
+# Seed prompts for Ollama→Veyra distillation (one per line).
+What is Veyra Labs Studio?
+Explain retrieval-augmented generation in two sentences.
+Write a Python function that merges two sorted lists.
+How should an AI assistant handle uncertainty?
+Summarize the difference between LoRA fine-tuning and full fine-tuning.
+Give three tips for safe tool use in an agent system.
+Convert 37 degrees Celsius to Fahrenheit and show the formula.
+What is a context window in a language model?
+List steps to debug a failing unit test.
+Draft a short system prompt for a careful coding assistant.

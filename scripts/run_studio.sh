@@ -14,8 +14,10 @@ export VEYRA_API_URL="${VEYRA_API_URL:-$VEYRA_BACKEND_URL}"
 export STREAMLIT_GLOBAL_DEVELOPMENT_MODE="${STREAMLIT_GLOBAL_DEVELOPMENT_MODE:-false}"
 
 # Best usable local chat on Mac/Linux: Ollama 4-bit instruct (~7B fits 16GB Apple Silicon).
+# Prefer a Veyra-branded Ollama model built FROM qwen2.5:7b (see scripts/create_veyra_from_ollama.sh).
 OLLAMA_HOST_URL="${OLLAMA_HOST_URL:-http://127.0.0.1:11434}"
-PREFERRED_OLLAMA_MODEL="${VEYRA_OPENAI_COMPATIBLE_MODEL:-qwen2.5:7b}"
+PREFERRED_OLLAMA_MODEL="${VEYRA_OPENAI_COMPATIBLE_MODEL:-veyra}"
+FALLBACK_OLLAMA_MODEL="${VEYRA_OLLAMA_BASE:-qwen2.5:7b}"
 
 API_LOG="runs/api.log"
 STUDIO_LOG="runs/studio.log"
@@ -50,10 +52,28 @@ start_ollama() {
     echo "Ollama did not become healthy. See $OLLAMA_LOG" >&2
     return
   fi
-  # Pull preferred model if missing (non-fatal if pull fails / offline).
-  if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "${PREFERRED_OLLAMA_MODEL}\|${PREFERRED_OLLAMA_MODEL}:latest"; then
-    echo "Pulling ${PREFERRED_OLLAMA_MODEL} (one-time download for usable chat) ..."
-    ollama pull "${PREFERRED_OLLAMA_MODEL}" || echo "Model pull skipped/failed; API will auto-pick any installed Ollama model."
+  _ollama_has() {
+    ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "$1\|$1:latest"
+  }
+  # Prefer Veyra-from-Qwen; build it once if only the base model exists.
+  if ! _ollama_has "${PREFERRED_OLLAMA_MODEL}"; then
+    if [[ "${PREFERRED_OLLAMA_MODEL}" == "veyra" ]]; then
+      if ! _ollama_has "${FALLBACK_OLLAMA_MODEL}"; then
+        echo "Pulling ${FALLBACK_OLLAMA_MODEL} (base weights for Veyra) ..."
+        ollama pull "${FALLBACK_OLLAMA_MODEL}" || true
+      fi
+      if _ollama_has "${FALLBACK_OLLAMA_MODEL}"; then
+        echo "Creating Veyra Ollama model from ${FALLBACK_OLLAMA_MODEL} ..."
+        bash "${ROOT}/scripts/create_veyra_from_ollama.sh" || true
+      fi
+    fi
+    if ! _ollama_has "${PREFERRED_OLLAMA_MODEL}"; then
+      echo "Falling back to ${FALLBACK_OLLAMA_MODEL} ..."
+      PREFERRED_OLLAMA_MODEL="${FALLBACK_OLLAMA_MODEL}"
+      if ! _ollama_has "${PREFERRED_OLLAMA_MODEL}"; then
+        ollama pull "${PREFERRED_OLLAMA_MODEL}" || echo "Model pull skipped/failed; API will auto-pick any installed Ollama model."
+      fi
+    fi
   fi
   # Explicit env so Playground defaults to the quantized backend even before autodiscover.
   if [[ -z "${VEYRA_OPENAI_COMPATIBLE_URL:-}" ]]; then

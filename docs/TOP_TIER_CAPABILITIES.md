@@ -13,8 +13,16 @@ Veyra checkpoint can grow into them.
 **Usable near-frontier chat** in Studio Playground comes from configuring an OpenAI-compatible
 backend (`VEYRA_OPENAI_COMPATIBLE_URL` / `MODEL` / `API_KEY`) — hosted frontier APIs or a
 local 4-bit open model (e.g. Ollama on loopback). `scripts/run_studio.sh` auto-starts Ollama
-and prefers `qwen2.5:7b` when installed (good default for 16GB Apple Silicon Macs). Quantizing the local Veyra checkpoint does
-not create GPT-scale quality.
+and prefers a Veyra Ollama model built **from** `qwen2.5:7b` (`scripts/create_veyra_from_ollama.sh`)
+when installed (good default for 16GB Apple Silicon Macs).
+
+**Ollama as a starting point:** Qwen2.5 weights cannot be copied into the tiny VeyraPrime
+checkpoint (different architecture / tokenizer). Practical paths:
+1. **Runtime base (recommended):** `ollama create veyra -f models/veyra.Modelfile` — Veyra identity on Qwen weights.
+2. **Teacher distillation:** `scripts/distill_from_ollama.py` writes teacher→student JSONL for the small checkpoint.
+3. **Further training:** LoRA/fine-tune the Qwen/Ollama base on Veyra domain data (keeps quality); do not expect the ~18MB Prime weights to absorb 7B capability.
+
+Quantizing the local VeyraPrime checkpoint does not create GPT-scale quality.
 
 `AGENT_AUTONOMOUS_EXECUTION` remains **False**. Tool/computer/code actions are proposals only.
 

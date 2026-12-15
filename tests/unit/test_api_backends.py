@@ -90,6 +90,7 @@ def test_pick_ollama_model_prefers_mac_friendly_instruct() -> None:
         _pick_ollama_model(["tinyllama:latest", "qwen2.5:7b", "phi3:mini"])
         == "qwen2.5:7b"
     )
+    assert _pick_ollama_model(["qwen2.5:7b", "veyra"]) == "veyra"
 
 
 def test_discover_ollama_backend_when_loopback_has_models(monkeypatch) -> None:
@@ -97,12 +98,12 @@ def test_discover_ollama_backend_when_loopback_has_models(monkeypatch) -> None:
     monkeypatch.delenv("VEYRA_DISABLE_OLLAMA_AUTODISCOVER", raising=False)
     monkeypatch.setattr(
         "services.api.backends._ollama_installed_models",
-        lambda *args, **kwargs: ["llama3.2:3b", "qwen2.5:7b"],
+        lambda *args, **kwargs: ["llama3.2:3b", "qwen2.5:7b", "veyra"],
     )
     backend = discover_ollama_backend()
     assert backend is not None
     assert backend.identity.backend_id == "ollama-local"
-    assert backend.identity.model == "qwen2.5:7b"
+    assert backend.identity.model == "veyra"
     assert backend.identity.is_local is True
 
 

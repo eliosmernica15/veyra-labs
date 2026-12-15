@@ -171,6 +171,8 @@ class OpenAICompatibleBackend:
 _OLLAMA_LOOPBACK = "http://127.0.0.1:11434"
 # Prefer Mac-friendly quantized instruct models (≈3–8B Q4 fits typical Apple Silicon).
 _OLLAMA_MODEL_PREFERENCE = (
+    "veyra",
+    "veyra:latest",
     "qwen2.5:7b-instruct-q4_K_M",
     "qwen2.5:7b",
     "llama3.1:8b-instruct-q4_K_M",
