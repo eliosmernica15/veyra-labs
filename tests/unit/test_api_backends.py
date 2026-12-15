@@ -7,6 +7,8 @@ from services.api.backends import (
     BackendError,
     OpenAICompatibleBackend,
     configured_openai_compatible_backend,
+    discover_ollama_backend,
+    _pick_ollama_model,
 )
 
 
@@ -81,6 +83,27 @@ def test_backend_requires_explicit_model_configuration(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="VEYRA_OPENAI_COMPATIBLE_MODEL"):
         configured_openai_compatible_backend()
+
+
+def test_pick_ollama_model_prefers_mac_friendly_instruct() -> None:
+    assert (
+        _pick_ollama_model(["tinyllama:latest", "qwen2.5:7b", "phi3:mini"])
+        == "qwen2.5:7b"
+    )
+
+
+def test_discover_ollama_backend_when_loopback_has_models(monkeypatch) -> None:
+    monkeypatch.delenv("VEYRA_OPENAI_COMPATIBLE_URL", raising=False)
+    monkeypatch.delenv("VEYRA_DISABLE_OLLAMA_AUTODISCOVER", raising=False)
+    monkeypatch.setattr(
+        "services.api.backends._ollama_installed_models",
+        lambda *args, **kwargs: ["llama3.2:3b", "qwen2.5:7b"],
+    )
+    backend = discover_ollama_backend()
+    assert backend is not None
+    assert backend.identity.backend_id == "ollama-local"
+    assert backend.identity.model == "qwen2.5:7b"
+    assert backend.identity.is_local is True
 
 
 def test_backend_rejects_oversized_response(monkeypatch) -> None:

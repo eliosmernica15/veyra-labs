@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Supervised local Studio launcher (API :8000 + Streamlit :8501).
+# Prefers loopback Ollama (4-bit instruct) when available for usable Mac chat.
 # Logs and PIDs are written under runs/ so the UI does not die with the shell.
 set -euo pipefail
 
@@ -7,19 +8,61 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 mkdir -p runs
 
-export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/.vendor:${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
 export VEYRA_BACKEND_URL="${VEYRA_BACKEND_URL:-http://127.0.0.1:8000}"
 export VEYRA_API_URL="${VEYRA_API_URL:-$VEYRA_BACKEND_URL}"
 export STREAMLIT_GLOBAL_DEVELOPMENT_MODE="${STREAMLIT_GLOBAL_DEVELOPMENT_MODE:-false}"
 
+# Best usable local chat on Mac/Linux: Ollama 4-bit instruct (~7B fits 16GB Apple Silicon).
+OLLAMA_HOST_URL="${OLLAMA_HOST_URL:-http://127.0.0.1:11434}"
+PREFERRED_OLLAMA_MODEL="${VEYRA_OPENAI_COMPATIBLE_MODEL:-qwen2.5:7b}"
+
 API_LOG="runs/api.log"
 STUDIO_LOG="runs/studio.log"
+OLLAMA_LOG="runs/ollama.log"
 API_PID_FILE="runs/api.pid"
 STUDIO_PID_FILE="runs/studio.pid"
+OLLAMA_PID_FILE="runs/ollama.pid"
 
 is_up() {
   local url="$1"
   curl -fsS -o /dev/null "$url" 2>/dev/null
+}
+
+start_ollama() {
+  if ! command -v ollama >/dev/null 2>&1; then
+    echo "Ollama not installed — Studio will use the local Veyra research checkpoint."
+    echo "Install from https://ollama.com for usable Mac chat (qwen2.5:7b / llama3.1:8b)."
+    return
+  fi
+  if ! is_up "${OLLAMA_HOST_URL}/api/tags"; then
+    echo "Starting Ollama on :11434 ..."
+    nohup ollama serve >"$OLLAMA_LOG" 2>&1 &
+    echo $! >"$OLLAMA_PID_FILE"
+    for _ in $(seq 1 40); do
+      if is_up "${OLLAMA_HOST_URL}/api/tags"; then
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+  if ! is_up "${OLLAMA_HOST_URL}/api/tags"; then
+    echo "Ollama did not become healthy. See $OLLAMA_LOG" >&2
+    return
+  fi
+  # Pull preferred model if missing (non-fatal if pull fails / offline).
+  if ! ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx "${PREFERRED_OLLAMA_MODEL}\|${PREFERRED_OLLAMA_MODEL}:latest"; then
+    echo "Pulling ${PREFERRED_OLLAMA_MODEL} (one-time download for usable chat) ..."
+    ollama pull "${PREFERRED_OLLAMA_MODEL}" || echo "Model pull skipped/failed; API will auto-pick any installed Ollama model."
+  fi
+  # Explicit env so Playground defaults to the quantized backend even before autodiscover.
+  if [[ -z "${VEYRA_OPENAI_COMPATIBLE_URL:-}" ]]; then
+    export VEYRA_OPENAI_COMPATIBLE_URL="${OLLAMA_HOST_URL}/v1"
+    export VEYRA_OPENAI_COMPATIBLE_MODEL="${PREFERRED_OLLAMA_MODEL}"
+    export VEYRA_OPENAI_COMPATIBLE_ID="${VEYRA_OPENAI_COMPATIBLE_ID:-ollama-local}"
+    export VEYRA_OPENAI_COMPATIBLE_API_KEY="${VEYRA_OPENAI_COMPATIBLE_API_KEY:-ollama}"
+  fi
+  echo "Ollama ready — Playground will use ${VEYRA_OPENAI_COMPATIBLE_MODEL}"
 }
 
 start_api() {
@@ -62,7 +105,9 @@ start_studio() {
   exit 1
 }
 
+start_ollama
 start_api
 start_studio
 echo "Playground: http://127.0.0.1:8501  (left nav → Playground)"
-echo "For near-frontier chat set VEYRA_OPENAI_COMPATIBLE_URL / MODEL / API_KEY (or point URL at Ollama /v1)."
+echo "Best local chat: Ollama ${VEYRA_OPENAI_COMPATIBLE_MODEL:-<none>} via ${VEYRA_OPENAI_COMPATIBLE_URL:-autodiscover}."
+echo "Hosted frontier: set VEYRA_OPENAI_COMPATIBLE_URL / MODEL / API_KEY in App Secrets."

@@ -17,6 +17,7 @@ def test_detect_repetition_collapse_flags_repeated_tokens():
 
 def test_backends_route_returns_empty_catalog_by_default(monkeypatch):
     monkeypatch.delenv("VEYRA_OPENAI_COMPATIBLE_URL", raising=False)
+    monkeypatch.setenv("VEYRA_DISABLE_OLLAMA_AUTODISCOVER", "1")
     client = TestClient(app)
     response = client.get("/v1/backends")
     assert response.status_code == 200

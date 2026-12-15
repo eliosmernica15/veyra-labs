@@ -12,7 +12,8 @@ Veyra checkpoint can grow into them.
 
 **Usable near-frontier chat** in Studio Playground comes from configuring an OpenAI-compatible
 backend (`VEYRA_OPENAI_COMPATIBLE_URL` / `MODEL` / `API_KEY`) — hosted frontier APIs or a
-local 4-bit open model (e.g. Ollama on loopback). Quantizing the local Veyra checkpoint does
+local 4-bit open model (e.g. Ollama on loopback). `scripts/run_studio.sh` auto-starts Ollama
+and prefers `qwen2.5:7b` when installed (good default for 16GB Apple Silicon Macs). Quantizing the local Veyra checkpoint does
 not create GPT-scale quality.
 
 `AGENT_AUTONOMOUS_EXECUTION` remains **False**. Tool/computer/code actions are proposals only.

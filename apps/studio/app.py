@@ -380,9 +380,9 @@ elif section == "Evaluation Center":
 elif section == "Playground":
     st.header("Inference playground")
     st.caption(
-        "Usable near-frontier chat needs a configured OpenAI-compatible backend "
-        "(hosted API or a local 4-bit server such as Ollama). "
-        "Veyra Prime is a local research checkpoint, not a GPT-class model."
+        "Best Mac-usable chat: install Ollama and run scripts/run_studio.sh "
+        "(auto-wires qwen2.5:7b on loopback). Hosted frontier APIs also work via "
+        "VEYRA_OPENAI_COMPATIBLE_*. Veyra Prime is a research checkpoint, not GPT-class."
     )
     backend_catalog, backend_error = _get_json("/v1/backends")
     available_backends = (

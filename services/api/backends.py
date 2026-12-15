@@ -168,10 +168,77 @@ class OpenAICompatibleBackend:
             return False
 
 
+_OLLAMA_LOOPBACK = "http://127.0.0.1:11434"
+# Prefer Mac-friendly quantized instruct models (≈3–8B Q4 fits typical Apple Silicon).
+_OLLAMA_MODEL_PREFERENCE = (
+    "qwen2.5:7b-instruct-q4_K_M",
+    "qwen2.5:7b",
+    "llama3.1:8b-instruct-q4_K_M",
+    "llama3.1:8b",
+    "llama3.2:3b",
+    "phi3:mini",
+    "mistral:7b",
+)
+
+
+def _ollama_installed_models(base: str = _OLLAMA_LOOPBACK, timeout: float = 0.75) -> list[str]:
+    """Return model names from a loopback Ollama tags endpoint, or []."""
+    try:
+        response = requests.get(f"{base.rstrip('/')}/api/tags", timeout=timeout)
+        if not 200 <= response.status_code < 300:
+            return []
+        payload = response.json()
+    except (requests.RequestException, ValueError, TypeError):
+        return []
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return []
+    names: list[str] = []
+    for item in models:
+        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]:
+            names.append(item["name"])
+    return names
+
+
+def _pick_ollama_model(available: list[str], preferred: str | None = None) -> str | None:
+    if not available:
+        return None
+    if preferred and preferred in available:
+        return preferred
+    # Exact preference first, then prefix matches (ollama may append :latest).
+    lowered = {name.lower(): name for name in available}
+    for candidate in _OLLAMA_MODEL_PREFERENCE:
+        if candidate.lower() in lowered:
+            return lowered[candidate.lower()]
+        prefix = candidate.lower().split(":")[0]
+        for name_l, name in lowered.items():
+            if name_l == candidate.lower() or name_l.startswith(prefix + ":"):
+                return name
+    return available[0]
+
+
+def discover_ollama_backend() -> OpenAICompatibleBackend | None:
+    """Auto-wire loopback Ollama when present and no explicit backend URL is set."""
+    if os.getenv("VEYRA_OPENAI_COMPATIBLE_URL"):
+        return None
+    if os.getenv("VEYRA_DISABLE_OLLAMA_AUTODISCOVER", "").lower() in {"1", "true", "yes"}:
+        return None
+    available = _ollama_installed_models()
+    model = _pick_ollama_model(available, os.getenv("VEYRA_OPENAI_COMPATIBLE_MODEL"))
+    if not model:
+        return None
+    return OpenAICompatibleBackend(
+        backend_id=os.getenv("VEYRA_OPENAI_COMPATIBLE_ID", "ollama-local"),
+        base_url=f"{_OLLAMA_LOOPBACK}/v1",
+        model=model,
+        api_key=os.getenv("VEYRA_OPENAI_COMPATIBLE_API_KEY") or "ollama",
+    )
+
+
 def configured_openai_compatible_backend() -> OpenAICompatibleBackend | None:
     base_url = os.getenv("VEYRA_OPENAI_COMPATIBLE_URL")
     if not base_url:
-        return None
+        return discover_ollama_backend()
     model = os.getenv("VEYRA_OPENAI_COMPATIBLE_MODEL")
     if not model:
         raise ValueError(
