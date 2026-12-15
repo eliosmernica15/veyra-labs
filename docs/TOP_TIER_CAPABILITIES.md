@@ -63,13 +63,21 @@ distillation, frontier eval, parallel tools, context packing.
 | `continual` | Replay buffer + curriculum + EWC |
 | `batch_infer` | Priority batch packing |
 | `kv_quant` | KV-cache quantization planner |
+| `mcts_self_consistency` | MCTS + leaf self-consistency voting |
+| `self_refine` | Critique→revise until score plateaus |
+| `htn_planner` | Hierarchical task-network decompose/solve |
+| `verification_cascade` | Claim extract → verify → confidence gate |
+| `adaptive_compute` | Spend search only when uncertainty is high |
+| `ultra_agent` | Safety → adaptive/ensemble → proposal-only tools |
 
 ## Key entrypoints
 
 | Surface | Path / API |
 |---------|------------|
+| Generate (Ollama-first) | `POST /api/generate` prefers OpenAI-compatible/`veyra` |
 | Orchestrator | `ml/capabilities/orchestrator.py` → `POST /api/v2/assistant` |
-| Ultra reasoning | `POST /api/v2/ultra` (`tot`, `cove`, `reflexion`, `got`, `ltm`, `ensemble`, `lats`, `router`) |
+| Ultra agent | `POST /api/v2/agent/think` |
+| Ultra reasoning | `POST /api/v2/ultra` (`adaptive`, `mcts_sc`, `self_refine`, `htn`, `verify_cascade`, `ultra_agent`, `tot`, `cove`, `reflexion`, `got`, `ltm`, `ensemble`, `lats`, `router`) |
 | Catalog | `GET /api/v2/capabilities` |
 | Smoke eval | `POST /api/v2/eval/smoke` |
 | Skills | `datasets/skills/*.md` |
