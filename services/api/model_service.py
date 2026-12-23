@@ -184,7 +184,18 @@ class ModelService:
         )
 
     def default_model_id(self) -> Optional[str]:
-        """Deployed models win, then the lowest model ID; ``None`` if empty."""
+        """The admin-selected default release, else deployed-first then lowest ID.
+
+        ``default_release`` is written by the protected activation route
+        through the registry ``AliasStore``. It only wins while it still points
+        at a selectable record; otherwise the deterministic catalog order
+        applies and a stale alias can never serve an unverified model.
+        """
+        aliased = self._registry.aliases.get("default_release")
+        if aliased:
+            record = self._registry.get(aliased)
+            if record is not None and record.status in SELECTABLE_STATUSES:
+                return aliased
         entries = self.entries()
         if not entries:
             return None

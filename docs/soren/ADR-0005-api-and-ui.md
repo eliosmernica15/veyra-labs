@@ -24,3 +24,31 @@ The FastAPI service (`services/api`) currently exposes legacy `/api/...` routes 
 
 - Frontend does not need redeploying to add a model release; the catalog drives it.
 - Existing `/api/generate` and `/api/v2/*` clients keep working until migrated.
+
+## Admin routes
+
+The admin/deployment surface is deliberately stricter than the public surface:
+
+- `POST /admin/models/{model_id}/activate` (model IDs may contain `/`)
+- `GET /admin/training/jobs`, `GET /admin/training/jobs/{job_id}`, `GET /admin/training/jobs/{job_id}/logs`
+
+Authentication always applies: the existing `verify_api_key` dependency runs first
+(rate limit + `VEYRA_API_KEY` check), then the principal/role model from
+`services.api.auth` is consulted. When neither `VEYRA_API_KEY` nor
+`VEYRA_API_PRINCIPALS` is configured the request is rejected with 401 instead of
+falling back to anonymous local development, and a principal without the
+`admin` role gets 403. Mutations additionally use a tighter, separately tracked
+rate-limit bucket (`VEYRA_ADMIN_RATE_LIMIT`, default 30/min).
+
+Activation accepts only registry records in `validated` or `deployed` state
+with a recorded license (or license evidence) and pinned weights **and**
+tokenizer hashes. The canonical serving manifest `{weights, tokenizer}` is
+re-hashed and must equal the record's `artifact_manifest_sha256`; an attached
+backend's manifest must agree too. Outcomes: unknown model 404, unvalidated /
+unlicensed / hash mismatch 409, success 200 with provenance and the audit entry.
+The `default_release` alias is written atomically through the registry
+`AliasStore` (audit-logged, rollback-able) and becomes the `/v1/models`
+default while it still points at a selectable record.
+
+Training-job routes are read-only, tenant-scoped views of the existing
+`TrainingJobManager` store; there is no admin route that starts or cancels a job.
