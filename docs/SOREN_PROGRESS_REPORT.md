@@ -58,14 +58,14 @@
 | WP16 | Remote workspace + CI automation | `feature/soren-wp16-remote-workspace` | merged, 29 config tests |
 | WP17 | Scaling plan + tier estimator | `feature/soren-wp17-scaling-plan` | merged, 7 tests |
 | WP18 | Legacy API repair + security invariants | `feature/soren-wp18-legacy-api` | merged, 13 stale `/v1` tests triaged |
-| WP19 | Config compatibility + V2 detection | `feature/soren-wp19-config-compat` | running |
+| WP19 | Config compatibility + V2 detection | `feature/soren-wp19-config-compat` | merged (`08733ce`), 86 passed / 2 skipped on six target files |
 | WP20 | Tokenizer repair | `feature/soren-wp20-tokenizer-repair` | merged, 14/14 tokenizer tests |
 | WP21 | Protected admin/deploy API | `feature/soren-wp21-admin-api` | merged, 13 tests |
 | WP22 | Playground end-to-end test | `feature/soren-wp22-playground-e2e` | merged, 6 e2e tests |
 | WP23 | Evaluation runner | `feature/soren-wp23-eval-runner` | merged, 62 tests with gate |
-| WP24 | Docs consolidation + model card | `feature/soren-wp24-docs` | running |
-| WP25 | Distributed scaffold + CPU equivalence | `feature/soren-wp25-distributed` | running |
-| WP26 | Full-size 125M CPU smoke | `feature/soren-wp26-125m-cpu-smoke` | running |
+| WP24 | Docs consolidation + model card | `feature/soren-wp24-docs` | merged (`db785ea`), 4 tests |
+| WP25 | Distributed scaffold + CPU equivalence | `feature/soren-wp25-distributed` | merged (`d769aff`), 25 tests incl. real 2-proc gloo |
+| WP26 | Full-size 125M CPU smoke | `feature/soren-wp26-125m-cpu-smoke` | merged (`0bdac1e`), 124,278,528 trained 2 steps, 13-15 tok/s CPU |
 ## Full-suite integration checkpoints (feature branch, this environment)
 
 | Checkpoint | Failed | Passed | Skipped | Errors |
@@ -139,4 +139,9 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 3. **Evaluation thresholds**: the release-gate policy thresholds need owner sign-off.
 4. **Codespaces**: enabled but no Codespace created yet; machine choice/quota is an owner decision.
 
+
+
+| WP27 | Dataset loader pickle compatibility | `feature/soren-wp27-dataset-loader` | running |
+| WP28 | Agent approval/terminal compat | `feature/soren-wp28-agent-auth` | running |
+| WP29 | DPO/post-training API compat | `feature/soren-wp29-dpo-compat` | running |
 
