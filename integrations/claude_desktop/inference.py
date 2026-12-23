@@ -13,8 +13,9 @@ from tokenizers.decoders import DecodeStream
 from integrations.claude_desktop.config import GatewaySettings
 from integrations.claude_desktop.protocol import MessagesRequest, render_prompt
 from ml.path_utils import resolve_portable_path
+from ml.tokenizer.artifacts import sha256_file
 from ml.tokenizer.train_tokenizer import load_tokenizer, tokenizer_sha256
-from ml.training.checkpoint import load_checkpoint, sha256_file
+from ml.training.checkpoint import load_checkpoint
 
 logger = logging.getLogger("veyra.claude_gateway")
 

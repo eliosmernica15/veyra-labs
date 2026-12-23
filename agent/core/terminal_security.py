@@ -271,6 +271,27 @@ class TerminalCommandEnforcer:
             max_length=self.max_output_bytes,
         )
 
+    def _build_isolated_env(self) -> Dict[str, str]:
+        """Environment for executed commands: inherited but stripped of secrets.
+
+        The agent must not hand API keys, tokens or passwords to a subprocess,
+        where they could leak through output or a child process.
+        """
+        secret_markers = (
+            "API_KEY", "APIKEY", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL",
+            "PRIVATE_KEY", "ACCESS_KEY", "AUTH_TOKEN",
+        )
+        secret_suffixes = ("_KEY", "_SECRET", "_TOKEN", "_PASSWORD", "_PASSWD", "_CREDENTIALS")
+        env: Dict[str, str] = {}
+        for name, value in os.environ.items():
+            upper = name.upper()
+            if any(marker in upper for marker in secret_markers) or upper.endswith(secret_suffixes):
+                continue
+            env[name] = value
+        env["PYTHONNOUSERSITE"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        return env
+
     def execute(
         self,
         command_str: str,
@@ -385,6 +406,7 @@ class TerminalCommandEnforcer:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.workspace,
+                env=self._build_isolated_env(),
                 text=True,
             )
             try:

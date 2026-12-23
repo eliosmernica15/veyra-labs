@@ -60,6 +60,13 @@ def load_tokenizer(path: Path) -> Tokenizer:
     return Tokenizer.from_file(str(path))
 
 
+def tokenizer_sha256(path: Path) -> str:
+    """Content digest of a tokenizer artifact, used for checkpoint binding."""
+    from ml.tokenizer.artifacts import sha256_file
+
+    return sha256_file(Path(path))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--raw", type=Path, default=Path("datasets/raw/sample.txt"))
