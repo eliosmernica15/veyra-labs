@@ -10,13 +10,13 @@ import argparse
 import hashlib
 import json
 import logging
-import pickle
 import time
 from pathlib import Path
 
 import torch
 from torch.optim import AdamW
 
+from ml.data.serialization import load_dataset
 from ml.evaluation.coherence import evaluate_coherence_suite, measure_eos_probability, pass_coherence_gate
 from ml.models.transformer import Config, VeyraPrime
 from ml.path_utils import resolve_portable_path
@@ -28,8 +28,7 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def _load_dataset(path: Path, *, expected_split: str, vocab_size: int, context_length: int):
-    with path.open("rb") as data_file:
-        dataset = pickle.load(data_file)
+    dataset = load_dataset(path)
     if dataset.get("split") != expected_split:
         raise ValueError(f"{path} must declare split={expected_split!r}")
     if dataset.get("label_ignore_index") != -1:

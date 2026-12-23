@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import pickle
 from pathlib import Path
 
 import pytest
@@ -71,9 +70,10 @@ def _write_dataset(tmp_path: Path) -> Path:
         "manifest_sha256": "soren-wp06-manifest",
         "documents": [{"normalized_content_sha256": "doc-soren-wp06"}],
     }
-    data_path = tmp_path / "train.pkl"
-    with data_path.open("wb") as data_file:
-        pickle.dump(payload, data_file)
+    data_path = tmp_path / "train.pt"
+    # Repo-safe dataset format: torch.save files load via the weights-only loader
+    # (legacy pickle datasets are rejected by ml.data.serialization.load_dataset).
+    torch.save(payload, data_path)
     return data_path
 
 
@@ -206,3 +206,4 @@ def test_soren_train_smoke_and_deterministic_resume(
     assert resumed_state["step"] == 6
     assert resumed_state["optimizer_steps"] == 6
     assert resumed_state["parent_checkpoint"] == str(part1_dir / "checkpoint_step_3.pt")
+
