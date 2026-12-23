@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import hashlib
 from pathlib import Path
 import random
@@ -29,6 +30,7 @@ from ml.post_training.grpo import (
 )
 from ml.post_training.sft import IGNORE_INDEX, build_sft_batch, masked_cross_entropy
 from ml.tokenizer.schema import build_versioned_bpe_tokenizer
+from sandbox_probe_verifier import SleeperVerifier
 
 try:  # POSIX only
     import resource  # noqa: F401
@@ -295,13 +297,7 @@ class NondeterministicVerifier:
         return random.random()
 
 
-class SleeperVerifier:
-    verifier_id = "test.sleeper"
-    seed = 0
 
-    def verify(self, prompt: str, completion: str) -> float:
-        time.sleep(30)
-        return 0.0
 
 
 def test_verify_rewards_rejects_reward_without_verifier():
@@ -380,7 +376,15 @@ def test_sandbox_receives_time_and_memory_limits():
     assert sandbox.calls == [("q", " answer ", limits)]
 
 
-def test_subprocess_sandbox_executes_with_limits():
+def test_subprocess_sandbox_executes_with_limits(monkeypatch):
+    # The sandboxed child inherits os.environ; make the probe verifier's module
+    # importable there (the child cannot import this pytest test module).
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(
+            [str(Path(__file__).resolve().parent), os.environ.get("PYTHONPATH", "")]
+        ).strip(os.pathsep),
+    )
     sandbox = SubprocessSandbox()
     verifier = ExactMatchVerifier(expected_answers={"q": "Answer A"})
 
@@ -408,7 +412,7 @@ def test_subprocess_sandbox_executes_with_limits():
             SleeperVerifier(),
             "q",
             "a",
-            limits=SandboxLimits(timeout_s=0.05, memory_mb=None),
+            limits=SandboxLimits(timeout_s=5, memory_mb=None),
             sandbox=sandbox,
         )
 
@@ -460,3 +464,4 @@ def test_run_verifiable_grpo_keeps_legacy_api_and_accepts_verifier():
     assert strict["reward_verifier"]["verifier_id"] == "test.seeded_hash"
     assert strict["reward_verifier"]["seed"] == 5
     assert len(strict["reward_verifier"]["fingerprint_sha256"]) == 64
+

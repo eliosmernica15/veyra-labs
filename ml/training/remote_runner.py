@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Remote GPU training template — same code, same checkpoints, portable."""
-"""Usage: copy dataset, tokenizer, checkpoints to remote server; run with same args."""
+"""Remote GPU training template - same code, same checkpoints, portable.
+
+Usage: copy dataset, tokenizer, checkpoints to remote server; run with same args.
+"""
 from __future__ import annotations
 from pathlib import Path
 
