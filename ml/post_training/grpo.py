@@ -16,8 +16,18 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, dataclass
+import hashlib
 import math
-from typing import Any, Callable, Dict, List, Sequence
+import numbers
+import os
+from pathlib import Path
+import pickle
+import random
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple, runtime_checkable
 
 import torch
 import torch.nn as nn
@@ -25,8 +35,26 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from torch.optim import AdamW
 
+try:  # POSIX-only; used to enforce sandbox memory limits
+    import resource as _resource
+except ImportError:  # pragma: no cover - Windows
+    _resource = None
+
 
 RewardFn = Callable[[str, str], float]
+
+# Rewards must be produced by an external deterministic verifier. These markers
+# reject "my own confidence is my reward" verifiers by identity.
+VERIFIER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{2,127}$")
+_FORBIDDEN_VERIFIER_ID_MARKERS = (
+    "confidence",
+    "self_reward",
+    "self-reward",
+    "policy_score",
+    "policy-score",
+    "logprob",
+    "perplexity",
+)
 
 
 @dataclass
@@ -105,21 +133,467 @@ def _sample_group_completions(
     return seqs, mask
 
 
+class RewardVerificationError(RuntimeError):
+    """Base class for strict reward-verification failures."""
+
+
+class UnverifiableRewardError(RewardVerificationError):
+    """A reward source is not an external deterministic verifier."""
+
+
+class VerifierTamperingError(RewardVerificationError):
+    """The verifier changed identity/code/seed while scoring: the policy must never modify it."""
+
+
+class SandboxUnavailableError(RuntimeError):
+    """No sandbox (or no enforceable limit) is available; refusing to run verifier code."""
+
+
+class SandboxTimeoutError(RuntimeError):
+    """A sandboxed verifier exceeded its wall-clock limit."""
+
+
+class SandboxExecutionError(RuntimeError):
+    """A sandboxed verifier crashed or returned an invalid result."""
+
+
+@runtime_checkable
+class RewardVerifier(Protocol):
+    """External deterministic reward source.
+
+    A verifier owns an immutable ``verifier_id``, a reproducible ``seed`` and a
+    pure ``verify(prompt, completion) -> reward in [0, 1]``. It must never
+    consult the policy model being trained.
+    """
+
+    verifier_id: str
+    seed: int
+
+    def verify(self, prompt: str, completion: str) -> float: ...
+
+
+@dataclass(frozen=True)
+class VerifiedReward:
+    verifier_id: str
+    seed: int
+    prompt: str
+    completion: str
+    reward: float
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _callable_fingerprint(fn: Any) -> str:
+    code = getattr(fn, "__code__", None)
+    parts = [
+        str(getattr(fn, "__module__", "")),
+        str(getattr(fn, "__qualname__", "")),
+    ]
+    if code is not None:
+        parts.extend(
+            [
+                _sha256_text(code.co_code.hex()),
+                _sha256_text(repr(code.co_consts)),
+                _sha256_text(repr(code.co_names)),
+            ]
+        )
+    return "|".join(parts)
+
+
+def _verifier_fingerprint(verifier: Any) -> Tuple[str, str, str, str]:
+    return (
+        f"{type(verifier).__module__}.{type(verifier).__qualname__}",
+        str(getattr(verifier, "verifier_id", "")),
+        repr(getattr(verifier, "seed", None)),
+        _callable_fingerprint(getattr(verifier, "verify", None)),
+    )
+
+
+def _verifier_fingerprint_sha256(verifier: Any) -> str:
+    return _sha256_text(repr(_verifier_fingerprint(verifier)))
+
+
+def _validate_verifier(verifier: Any, *, policy: Optional[nn.Module] = None) -> Tuple[str, int]:
+    """Enforce the RewardVerifier contract; return ``(verifier_id, seed)``."""
+    if not isinstance(verifier, RewardVerifier):
+        raise UnverifiableRewardError(
+            f"Reward source {type(verifier).__module__}.{type(verifier).__qualname__} is not a "
+            "RewardVerifier: it must expose verifier_id, seed and verify(prompt, completion). "
+            "Rewards without an identified deterministic verifier are rejected."
+        )
+    verifier_id = getattr(verifier, "verifier_id", None)
+    if not isinstance(verifier_id, str) or not VERIFIER_ID_PATTERN.match(verifier_id):
+        raise UnverifiableRewardError(
+            f"verifier_id {verifier_id!r} is invalid; expected a stable identifier like 'soren.exact_match.v1'"
+        )
+    lowered = verifier_id.lower()
+    for marker in _FORBIDDEN_VERIFIER_ID_MARKERS:
+        if marker in lowered:
+            raise UnverifiableRewardError(
+                f"verifier_id {verifier_id!r} looks like model confidence/self-scoring; "
+                "the reward must come from an external deterministic checker"
+            )
+    seed = getattr(verifier, "seed", None)
+    if isinstance(seed, bool) or not isinstance(seed, numbers.Integral) or seed < 0:
+        raise UnverifiableRewardError(
+            f"verifier {verifier_id!r} must declare a reproducible non-negative integer seed, got {seed!r}"
+        )
+    if not callable(getattr(verifier, "verify", None)):
+        raise UnverifiableRewardError(f"verifier {verifier_id!r} has no callable verify(prompt, completion)")
+    if isinstance(verifier, nn.Module):
+        raise UnverifiableRewardError(
+            f"verifier {verifier_id!r} is a trainable torch module; rewards must come from a "
+            "deterministic external checker, not a learned reward model"
+        )
+    if policy is not None:
+        if verifier is policy:
+            raise UnverifiableRewardError("the policy cannot be its own reward verifier")
+        bound_self = getattr(verifier.verify, "__self__", None)
+        if bound_self is policy:
+            raise UnverifiableRewardError(
+                "verifier.verify is bound to the policy model; the verifier must be external"
+            )
+        for name, value in (getattr(verifier, "__dict__", None) or {}).items():
+            if value is policy:
+                raise UnverifiableRewardError(
+                    f"verifier attribute {name!r} references the policy model; "
+                    "a verifier that can see the policy can reward its own confidence"
+                )
+    return verifier_id, int(seed)
+
+
+def _normalize_samples(samples: Sequence[Any]) -> List[Tuple[str, str]]:
+    if isinstance(samples, (str, bytes)):
+        raise ValueError("samples must be a sequence of (prompt, completion) pairs or mappings")
+    pairs: List[Tuple[str, str]] = []
+    for index, item in enumerate(samples):
+        if isinstance(item, dict):
+            prompt, completion = item.get("prompt"), item.get("completion")
+        elif isinstance(item, (tuple, list)) and len(item) == 2:
+            prompt, completion = item
+        else:
+            raise ValueError(
+                f"sample {index} must be a (prompt, completion) pair or a mapping with those keys"
+            )
+        if not isinstance(prompt, str) or not isinstance(completion, str):
+            raise ValueError(f"sample {index} prompt and completion must be strings")
+        pairs.append((prompt, completion))
+    if not pairs:
+        raise ValueError("samples must not be empty")
+    return pairs
+
+
+def _coerce_reward(value: Any, verifier_id: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise UnverifiableRewardError(
+            f"verifier {verifier_id!r} returned {value!r}; rewards must be finite floats in [0, 1]"
+        )
+    reward = float(value)
+    if not math.isfinite(reward):
+        raise UnverifiableRewardError(f"verifier {verifier_id!r} returned a non-finite reward {reward!r}")
+    if not 0.0 <= reward <= 1.0:
+        raise UnverifiableRewardError(
+            f"verifier {verifier_id!r} returned reward {reward!r} outside [0, 1]; "
+            "out-of-range rewards are rejected instead of silently clamped"
+        )
+    return reward
+
+
+def _assert_deterministic(verifier: RewardVerifier, prompt: str, completion: str) -> None:
+    """Probe that the verifier ignores ambient global RNG state (it must use its own seed)."""
+    first = verifier.verify(prompt, completion)
+    py_state = random.getstate()
+    torch_state = torch.random.get_rng_state()
+    try:
+        random.seed(0x5EED)
+        torch.manual_seed(0x5EED)
+        second = verifier.verify(prompt, completion)
+    finally:
+        random.setstate(py_state)
+        torch.random.set_rng_state(torch_state)
+    if repr(first) != repr(second):
+        raise UnverifiableRewardError(
+            f"verifier {getattr(verifier, 'verifier_id', '?')!r} is not deterministic: it returned "
+            f"{first!r} then {second!r} for the same input under a different global RNG state. "
+            "Seed all randomness from verifier.seed."
+        )
+
+
+def verify_rewards(
+    verifier: Any,
+    samples: Sequence[Any],
+    *,
+    policy: Optional[nn.Module] = None,
+    expected_seed: Optional[int] = None,
+    determinism_check: bool = True,
+) -> List[VerifiedReward]:
+    """Strictly verify every reward through an external deterministic verifier.
+
+    Enforced: verifier identity (``verifier_id``), reproducible integer seed,
+    determinism under perturbed global RNG, reward range ``[0, 1]`` (rejected,
+    never clamped), and that the verifier's identity/code/seed does not change
+    while scoring (anti-tampering). A raw callable or a verifier that wraps the
+    policy is rejected.
+    """
+    verifier_id, seed = _validate_verifier(verifier, policy=policy)
+    if expected_seed is not None and seed != expected_seed:
+        raise UnverifiableRewardError(
+            f"verifier {verifier_id!r} seed {seed} does not match the pinned seed {expected_seed}"
+        )
+    pairs = _normalize_samples(samples)
+    fingerprint = _verifier_fingerprint(verifier)
+
+    verified: List[VerifiedReward] = []
+    for index, (prompt, completion) in enumerate(pairs):
+        if _verifier_fingerprint(verifier) != fingerprint:
+            raise VerifierTamperingError(
+                f"verifier {verifier_id!r} changed identity/code/seed before scoring sample {index}; "
+                "the policy must never modify its verifier"
+            )
+        if determinism_check and index == 0:
+            _assert_deterministic(verifier, prompt, completion)
+        raw_reward = verifier.verify(prompt, completion)
+        if _verifier_fingerprint(verifier) != fingerprint:
+            raise VerifierTamperingError(
+                f"verifier {verifier_id!r} changed identity/code/seed while scoring sample {index}; "
+                "the policy must never modify its verifier"
+            )
+        verified.append(
+            VerifiedReward(
+                verifier_id=verifier_id,
+                seed=seed,
+                prompt=prompt,
+                completion=completion,
+                reward=_coerce_reward(raw_reward, verifier_id),
+            )
+        )
+    return verified
+
+
+def _normalize_answer(text: str) -> str:
+    return " ".join(text.strip().casefold().split())
+
+
+@dataclass
+class ExactMatchVerifier:
+    """Deterministic external reward: normalized exact match against reference answers."""
+
+    expected_answers: Dict[str, str]
+    verifier_id: str = "soren.exact_match.v1"
+    seed: int = 0
+
+    def verify(self, prompt: str, completion: str) -> float:
+        if prompt not in self.expected_answers:
+            raise KeyError(f"No reference answer registered for prompt {prompt!r}")
+        expected = self.expected_answers[prompt]
+        return 1.0 if _normalize_answer(completion) == _normalize_answer(expected) else 0.0
+
+
+@dataclass(frozen=True)
+class SandboxLimits:
+    """Hard limits for sandboxed verifier execution."""
+
+    timeout_s: float = 10.0
+    memory_mb: Optional[int] = 512
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.timeout_s, bool)
+            or not isinstance(self.timeout_s, numbers.Real)
+            or self.timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be a positive number")
+        if self.memory_mb is not None and (
+            isinstance(self.memory_mb, bool)
+            or not isinstance(self.memory_mb, numbers.Integral)
+            or self.memory_mb <= 0
+        ):
+            raise ValueError("memory_mb must be a positive integer or None")
+
+
+@dataclass(frozen=True)
+class SandboxedReward:
+    verifier_id: str
+    seed: int
+    reward: float
+    timeout_s: float
+    memory_mb: Optional[int]
+
+
+@runtime_checkable
+class VerifierSandbox(Protocol):
+    def execute(
+        self,
+        verifier: RewardVerifier,
+        prompt: str,
+        completion: str,
+        limits: SandboxLimits,
+    ) -> float: ...
+
+
+def run_sandboxed_verifier(
+    verifier: Any,
+    prompt: str,
+    completion: str,
+    *,
+    limits: SandboxLimits = SandboxLimits(),
+    sandbox: Optional[VerifierSandbox] = None,
+    policy: Optional[nn.Module] = None,
+) -> SandboxedReward:
+    """Run a verifier inside ``sandbox`` under time/memory limits.
+
+    Refuses (``SandboxUnavailableError``) when no sandbox backend is provided:
+    untrusted verifier code is never executed unsandboxed.
+    """
+    verifier_id, seed = _validate_verifier(verifier, policy=policy)
+    if not isinstance(prompt, str) or not isinstance(completion, str):
+        raise ValueError("prompt and completion must be strings")
+    if not isinstance(limits, SandboxLimits):
+        raise TypeError("limits must be a SandboxLimits instance")
+    if sandbox is None:
+        raise SandboxUnavailableError(
+            "No verifier sandbox is available; refusing to execute verifier code unsandboxed. "
+            "Provide a sandbox backend that enforces time and memory limits."
+        )
+    if not isinstance(sandbox, VerifierSandbox):
+        raise SandboxUnavailableError(
+            f"Sandbox {type(sandbox).__module__}.{type(sandbox).__qualname__} does not implement "
+            "execute(verifier, prompt, completion, limits)"
+        )
+    fingerprint = _verifier_fingerprint(verifier)
+    raw_reward = sandbox.execute(verifier, prompt, completion, limits)
+    if _verifier_fingerprint(verifier) != fingerprint:
+        raise VerifierTamperingError(
+            f"verifier {verifier_id!r} changed identity/code/seed during sandboxed execution"
+        )
+    return SandboxedReward(
+        verifier_id=verifier_id,
+        seed=seed,
+        reward=_coerce_reward(raw_reward, verifier_id),
+        timeout_s=limits.timeout_s,
+        memory_mb=limits.memory_mb,
+    )
+
+
+_SUBPROCESS_RUNNER = (
+    "import pickle, sys\n"
+    "payload = pickle.loads(sys.stdin.buffer.read())\n"
+    "verifier = payload['verifier']\n"
+    "memory_mb = payload.get('memory_mb')\n"
+    "if memory_mb is not None:\n"
+    "    import resource\n"
+    "    cap = int(memory_mb) * 1024 * 1024\n"
+    "    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))\n"
+    "value = float(verifier.verify(payload['prompt'], payload['completion']))\n"
+    "sys.stdout.write(repr(value))\n"
+)
+
+
+class SubprocessSandbox:
+    """Isolated Python subprocess with a wall-clock timeout and (POSIX) memory cap.
+
+    This is process isolation plus OS resource limits, suitable for confining
+    verifier code. It refuses to run when a requested limit cannot be enforced
+    (e.g. memory caps on Windows) instead of running without it.
+    """
+
+    def __init__(
+        self,
+        *,
+        python_executable: Optional[str] = None,
+        project_root: Optional[Path] = None,
+    ) -> None:
+        self.python_executable = python_executable or sys.executable
+        self.project_root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+
+    def execute(
+        self,
+        verifier: RewardVerifier,
+        prompt: str,
+        completion: str,
+        limits: SandboxLimits,
+    ) -> float:
+        if not isinstance(limits, SandboxLimits):
+            raise TypeError("limits must be a SandboxLimits instance")
+        if limits.memory_mb is not None and _resource is None:
+            raise SandboxUnavailableError(
+                "Memory limits require POSIX resource limits, which this platform does not provide; "
+                "refusing to run with a memory cap. Set memory_mb=None for a time-limited sandbox."
+            )
+        try:
+            payload = pickle.dumps(
+                {
+                    "verifier": verifier,
+                    "prompt": prompt,
+                    "completion": completion,
+                    "memory_mb": limits.memory_mb,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - any pickling failure means we cannot isolate it
+            raise SandboxExecutionError(
+                f"verifier {getattr(verifier, 'verifier_id', '?')!r} must be picklable for subprocess isolation: {exc}"
+            ) from exc
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(self.project_root) + os.pathsep + env.get("PYTHONPATH", "")
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                [self.python_executable, "-c", _SUBPROCESS_RUNNER],
+                input=payload,
+                capture_output=True,
+                timeout=limits.timeout_s,
+                cwd=str(self.project_root),
+                env=env,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SandboxTimeoutError(
+                f"Verifier exceeded the sandbox time limit of {limits.timeout_s}s (after {time.monotonic() - started:.2f}s)"
+            ) from exc
+        if proc.returncode != 0:
+            stderr = proc.stderr.decode("utf-8", "replace").strip()[-800:]
+            raise SandboxExecutionError(f"Sandboxed verifier exited with code {proc.returncode}: {stderr}")
+        try:
+            return float(proc.stdout.decode("utf-8").strip())
+        except ValueError as exc:
+            raise SandboxExecutionError(
+                f"Sandboxed verifier produced no numeric reward: {proc.stdout[:200]!r}"
+            ) from exc
+
+
 def run_verifiable_grpo(
     policy_model: nn.Module,
     tokenizer: Tokenizer,
     tasks: Sequence[Dict[str, str]],
-    reward_fn: RewardFn,
+    reward_fn: Any,
     config: GRPOConfig = GRPOConfig(),
     epochs: int = 2,
 ) -> Dict[str, Any]:
-    """Train `policy_model` with GRPO using strictly verified deterministic rewards."""
+    """Train `policy_model` with GRPO using strictly verified deterministic rewards.
+
+    ``reward_fn`` may be a legacy ``(prompt, completion) -> float`` callable (kept
+    for backward compatibility) or a :class:`RewardVerifier`. Verifier rewards go
+    through :func:`verify_rewards`: identity, seed, determinism, range and
+    anti-tampering are enforced, and the verifier's fingerprint is re-checked
+    after training so the policy can never modify or bypass it.
+    """
     torch.manual_seed(config.seed)
     device = next(policy_model.parameters()).device
     ref_model = copy.deepcopy(policy_model).to(device)
     ref_model.eval()
     for p in ref_model.parameters():
         p.requires_grad_(False)
+
+    strict_verifier = isinstance(reward_fn, RewardVerifier)
+    verifier_id: Optional[str] = None
+    verifier_seed: Optional[int] = None
+    verifier_fingerprint: Optional[Tuple[str, str, str, str]] = None
+    determinism_checked = False
+    if strict_verifier:
+        verifier_id, verifier_seed = _validate_verifier(reward_fn, policy=policy_model)
+        verifier_fingerprint = _verifier_fingerprint(reward_fn)
 
     eos_id = tokenizer.token_to_id("<|eos|>") or tokenizer.token_to_id("<EOS>") or 0
     pad_id = tokenizer.token_to_id("<|pad|>") or tokenizer.token_to_id("<PAD>") or 0
@@ -156,6 +630,7 @@ def run_verifiable_grpo(
                 continue
 
             rewards: List[float] = []
+            completions: List[str] = []
             prompt_len = len(prompt_ids)
             for g in range(config.group_size):
                 gen_ids = seqs[g, prompt_len:].tolist()
@@ -165,9 +640,22 @@ def run_verifiable_grpo(
                     if tid in (eos_id, pad_id):
                         break
                     clean_ids.append(int(tid))
-                completion_text = tokenizer.decode(clean_ids, skip_special_tokens=False)
-                r_val = float(reward_fn(prompt_text, completion_text))
-                rewards.append(max(0.0, min(1.0, r_val)))
+                completions.append(tokenizer.decode(clean_ids, skip_special_tokens=False))
+
+            if strict_verifier:
+                verified = verify_rewards(
+                    reward_fn,
+                    [(prompt_text, completion) for completion in completions],
+                    policy=policy_model,
+                    expected_seed=verifier_seed,
+                    determinism_check=not determinism_checked,
+                )
+                determinism_checked = True
+                rewards = [item.reward for item in verified]
+            else:
+                for completion_text in completions:
+                    r_val = float(reward_fn(prompt_text, completion_text))
+                    rewards.append(max(0.0, min(1.0, r_val)))
 
             r_tensor = torch.tensor(rewards, dtype=torch.float32, device=device)
             reward_history.append(float(r_tensor.mean().item()))
@@ -210,7 +698,13 @@ def run_verifiable_grpo(
             kl_history.append(float(((per_tok_kl * gen_mask).sum() / denom).item()))
             loss_history.append(float(loss.item()))
 
-    return {
+    if strict_verifier and _verifier_fingerprint(reward_fn) != verifier_fingerprint:
+        raise VerifierTamperingError(
+            f"verifier {verifier_id!r} changed identity/code/seed during training; "
+            "the policy must never modify its verifier"
+        )
+
+    report: Dict[str, Any] = {
         "algorithm": "grpo_verifiable_rl",
         "steps_executed": steps_executed,
         "config": asdict(config),
@@ -220,6 +714,13 @@ def run_verifiable_grpo(
         "mean_kl_divergence": round(sum(kl_history) / max(1, len(kl_history)), 6),
         "reward_curve": [round(r, 4) for r in reward_history],
     }
+    if strict_verifier:
+        report["reward_verifier"] = {
+            "verifier_id": verifier_id,
+            "seed": verifier_seed,
+            "fingerprint_sha256": _verifier_fingerprint_sha256(reward_fn),
+        }
+    return report
 
 
 def compute_kto_loss(
@@ -246,4 +747,23 @@ def compute_kto_loss(
     }
 
 
-__all__ = ["GRPOConfig", "compute_kto_loss", "run_verifiable_grpo"]
+__all__ = [
+    "ExactMatchVerifier",
+    "GRPOConfig",
+    "RewardVerificationError",
+    "RewardVerifier",
+    "SandboxExecutionError",
+    "SandboxLimits",
+    "SandboxTimeoutError",
+    "SandboxUnavailableError",
+    "SandboxedReward",
+    "SubprocessSandbox",
+    "UnverifiableRewardError",
+    "VerifiedReward",
+    "VerifierSandbox",
+    "VerifierTamperingError",
+    "compute_kto_loss",
+    "run_sandboxed_verifier",
+    "run_verifiable_grpo",
+    "verify_rewards",
+]
