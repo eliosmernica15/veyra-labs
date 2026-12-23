@@ -612,7 +612,7 @@ def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_leng
         raise ValueError("Checkpoint has no model configuration")
     payload = dict(config_data)
     payload.setdefault("architecture", "legacy")
-    config = Config.from_dict(payload)
+    config = Config.from_checkpoint(payload, list(state.get("model_state_dict", {}).keys()))
     if config.vocab_size != vocab_size:
         raise ValueError("Checkpoint and dataset vocabularies do not match")
     if config.context_length != context_length:

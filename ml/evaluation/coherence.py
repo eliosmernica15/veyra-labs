@@ -98,8 +98,9 @@ def evaluate_coherence_suite(
 ) -> dict[str, Any]:
     """Run the fixed coherence suite and return aggregate + per-prompt metrics."""
     prompt_list = prompts or COHERENCE_PROMPTS
-    eos_token_id = tokenizer.token_to_id("</s>")
-    pad_token_id = tokenizer.token_to_id("<pad>")
+    token_to_id = getattr(tokenizer, "token_to_id", None)
+    eos_token_id = token_to_id("</s>") if token_to_id is not None else None
+    pad_token_id = token_to_id("<pad>") if token_to_id is not None else None
     model.eval()
     results: list[dict[str, Any]] = []
     readable_count = 0
@@ -116,18 +117,23 @@ def evaluate_coherence_suite(
         input_ids = torch.tensor([encoding.ids], dtype=torch.long)
         if eos_token_id is not None:
             eos_probs.append(measure_eos_probability(model, input_ids, eos_token_id))
-        with torch.no_grad():
-            output_ids = model.generate(
-                input_ids,
-                max_new_tokens=max_new_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
-                seed=seed + index,
-                eos_token_id=eos_token_id,
-                pad_token_id=pad_token_id,
-                use_cache=True,
-            )
+        try:
+            with torch.no_grad():
+                output_ids = model.generate(
+                    input_ids,
+                    max_new_tokens=max_new_tokens,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    seed=seed + index,
+                    eos_token_id=eos_token_id,
+                    pad_token_id=pad_token_id,
+                    use_cache=True,
+                )
+        except ValueError as exc:
+            # e.g. the prompt plus requested tokens exceeds the context window
+            results.append({"prompt": prompt, "error": str(exc)})
+            continue
         full_ids = output_ids[0].tolist()
         generated_text = tokenizer.decode(full_ids[len(encoding.ids) :])
         full_text = tokenizer.decode(full_ids)
