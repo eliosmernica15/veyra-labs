@@ -93,6 +93,8 @@ def test_studio_renders_empty_knowledge_inventory_without_fake_success(monkeypat
 
 def test_studio_blocks_remote_generation_without_consent(monkeypatch) -> None:
     def fake_get(path: str, *, timeout: float):
+        if path == "/v1/models":
+            return _Response({"object": "list", "data": [], "default_model_id": None})
         if path == "/v1/backends":
             return _Response(
                 {
@@ -176,6 +178,7 @@ def test_studio_shows_actionable_generation_context_error(monkeypatch) -> None:
             "/api/health": {"status": "ok"},
             "/api/system": {"model_ready": True},
             "/api/checkpoints": {"checkpoints": []},
+            "/v1/models": {"object": "list", "data": [], "default_model_id": None},
             "/v1/backends": {"data": []},
         }
         return _Response(payloads[path])

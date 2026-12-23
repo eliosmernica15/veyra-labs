@@ -2,13 +2,19 @@
 """Veyra Studio — backend-connected model operations workspace."""
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
 import requests
 import streamlit as st
 
-from apps.studio.api_client import api_get, api_post
+from apps.studio.api_client import (
+    api_get,
+    api_post,
+    chat_completions_stream,
+    list_models,
+)
 
 SECTIONS = (
     "Overview",
@@ -96,6 +102,181 @@ def _show_error(error: str | None) -> None:
 def _show_unavailable(feature: str, endpoint: str) -> None:
     st.info(f"{feature} is not available from this backend yet.")
     st.caption(f"Backend capability endpoint: `{endpoint}`")
+
+
+def _normalize_model_entry(entry: Any) -> dict[str, Any] | None:
+    if not isinstance(entry, dict):
+        return None
+    model_id = entry.get("id")
+    if not isinstance(model_id, str) or not model_id.strip():
+        return None
+    normalized = dict(entry)
+    normalized["id"] = model_id.strip()
+    return normalized
+
+
+def _parse_model_catalog(catalog: Any) -> tuple[list[dict[str, Any]], str | None]:
+    """Defensively parse a /v1/models payload.
+
+    Malformed entries are dropped instead of crashing the Playground, and the
+    default model is only trusted when it is one of the parsed entries.
+    """
+    if not isinstance(catalog, dict):
+        return [], None
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    data = catalog.get("data")
+    if isinstance(data, list):
+        for item in data:
+            entry = _normalize_model_entry(item)
+            if entry is None or entry["id"] in seen:
+                continue
+            seen.add(entry["id"])
+            entries.append(entry)
+    default_model_id = catalog.get("default_model_id")
+    if not isinstance(default_model_id, str) or default_model_id not in seen:
+        default_model_id = None
+    return entries, default_model_id
+
+
+def _is_soren_model(entry: dict[str, Any]) -> bool:
+    for field in ("id", "display_name"):
+        value = entry.get(field)
+        if isinstance(value, str) and "soren" in value.lower():
+            return True
+    return False
+
+
+def _model_label(entry: dict[str, Any], default_model_id: str | None) -> str:
+    if _is_soren_model(entry):
+        if entry["id"] == default_model_id:
+            return "Soren - Latest"
+        return "Soren"
+    display_name = entry.get("display_name")
+    if isinstance(display_name, str) and display_name.strip():
+        return display_name.strip()
+    return entry["id"]
+
+
+def _display_value(value: Any, fallback: str = "Not reported") -> str:
+    if value is None or value == "":
+        return fallback
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _supported_parameters(entry: dict[str, Any]) -> set[str] | None:
+    for key in ("supported_parameters", "capabilities", "parameters"):
+        value = entry.get(key)
+        if isinstance(value, list):
+            return {
+                str(item).lower()
+                for item in value
+                if isinstance(item, (str, int, float))
+            }
+        if isinstance(value, dict):
+            return {str(name).lower() for name, enabled in value.items() if enabled}
+    return None
+
+
+def _supports(entry: dict[str, Any], *names: str) -> bool:
+    supported = _supported_parameters(entry)
+    if supported is None:
+        return True
+    return any(name in supported for name in names)
+
+
+def _supports_streaming(entry: dict[str, Any]) -> bool:
+    value = entry.get("streaming")
+    if isinstance(value, bool):
+        return value
+    supported = _supported_parameters(entry)
+    if supported is None:
+        return True
+    if supported & {"stream", "streaming"}:
+        return True
+    # A catalog that advertises chat capabilities without streaming is
+    # treated as non-streaming; parameter-only lists keep the default.
+    return not (supported & {"chat", "chat.completions"})
+
+
+def _load_model_catalog() -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        return list_models(timeout=3), None
+    except requests.RequestException as exc:
+        return None, _request_error(exc)
+    except ValueError as exc:
+        return None, f"Model catalog unavailable: {exc}"
+
+
+def _render_model_details(entry: dict[str, Any], default_model_id: str | None) -> None:
+    st.subheader(_model_label(entry, default_model_id))
+    if _is_soren_model(entry) and entry.get("frontier_qualified") is not True:
+        st.caption("Experimental")
+    route = entry.get("route") or entry.get("provider")
+    if not isinstance(route, str) or not route.strip():
+        route = "Local inference" if entry.get("is_local") is True else "Remote provider"
+    release = entry.get("revision") or entry.get("version") or entry["id"]
+    st.markdown(
+        "\n".join(
+            [
+                f"- **Version / release:** {_display_value(release)}",
+                f"- **Source:** {_display_value(entry.get('source'))}",
+                f"- **Parameters:** {_display_value(entry.get('parameter_count'))}",
+                f"- **Context length:** {_display_value(entry.get('context_length'))}",
+                f"- **Status:** {_display_value(entry.get('status'))}",
+                f"- **Route provenance:** {route}",
+                f"- **Local:** {_display_value(entry.get('is_local'))}",
+            ]
+        )
+    )
+    if entry.get("is_local") is True:
+        st.caption("Local backend: prompts are processed on this machine.")
+    else:
+        disclosure = entry.get("privacy_disclosure")
+        if isinstance(disclosure, str) and disclosure.strip():
+            st.warning(disclosure)
+        else:
+            st.warning(
+                "Remote backend: your prompt leaves this machine. Review the "
+                "provider's privacy terms before sending content."
+            )
+
+
+def _chat_message_text(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part["text"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
+
+
+def _conversation_messages(history: list[Any]) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role in {"user", "assistant"} and isinstance(content, str):
+            messages.append({"role": role, "content": content})
+    return messages
 
 
 with st.sidebar:
@@ -372,116 +553,300 @@ elif section == "Evaluation Center":
 
 elif section == "Playground":
     st.header("Inference playground")
-    st.caption("Choose the exact backend for each request. Responses are non-streaming.")
-    backend_catalog, backend_error = _get_json("/v1/backends")
-    available_backends = (
-        backend_catalog.get("data", [])
-        if backend_catalog is not None
-        else []
+    st.caption(
+        "Choose a model from the backend catalog. Chat responses stream from "
+        "`/v1/chat/completions` when the backend supports it."
     )
-    if not isinstance(available_backends, list):
-        available_backends = []
-    backend_by_id = {
-        str(item["id"]): item
-        for item in available_backends
-        if isinstance(item, dict) and item.get("id")
-    }
-    if backend_error:
-        _show_error(backend_error)
-    backend_options = ["Veyra Prime"] + list(backend_by_id)
-    selected_backend = st.selectbox(
-        "Inference backend",
-        backend_options,
-        key="playground_backend",
-    )
-    backend_config = backend_by_id.get(selected_backend)
-    if backend_config is not None:
-        st.write(
-            f"Provider model: `{backend_config.get('model', 'configured')}` "
-            f"({backend_config.get('provider', 'unknown')})"
+
+    model_catalog, catalog_error = _load_model_catalog()
+    model_entries, default_model_id = _parse_model_catalog(model_catalog)
+    selectable_entries = [
+        entry for entry in model_entries if entry.get("selectable") is not False
+    ]
+    selected_entry: dict[str, Any] | None = None
+
+    if selectable_entries:
+        entry_by_id = {entry["id"]: entry for entry in selectable_entries}
+        model_ids = list(entry_by_id)
+        default_index = (
+            model_ids.index(default_model_id)
+            if default_model_id in entry_by_id
+            else 0
         )
-        st.info(str(backend_config.get("privacy_disclosure", "Provider privacy details unavailable.")))
-        if not backend_config.get("is_local", False):
-            st.warning("The prompt will be transmitted to an external provider and may incur provider charges.")
-    with st.form("inference_form"):
-        prompt = st.text_area("Prompt", value="", height=120, key="playground_prompt")
-        max_new_tokens = st.number_input(
-            "Maximum new tokens", min_value=1, max_value=512, value=64
+        selected_model_id = st.selectbox(
+            "Model",
+            model_ids,
+            index=default_index,
+            format_func=lambda model_id: _model_label(
+                entry_by_id[model_id], default_model_id
+            ),
+            key="playground_model",
         )
-        temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=1.0, step=0.1)
-        confirm_remote = False
-        if backend_config is not None and not backend_config.get("is_local", False):
-            confirm_remote = st.checkbox(
-                "I approve sending this prompt to the configured remote provider",
-                value=False,
-                key="remote_data_transfer_confirm",
-            )
-        include_retrieval = False
-        if backend_config is None:
-            include_retrieval = st.checkbox(
-                "Include approved local retrieval sources",
-                value=False,
-                key="playground_use_retrieval",
-            )
-        generate = st.form_submit_button("Generate", key="playground_generate")
-    if generate:
-        if not prompt.strip():
-            st.warning("Enter a prompt before generating.")
-        elif (
-            backend_config is not None
-            and not backend_config.get("is_local", False)
-            and not confirm_remote
-        ):
-            st.error("Remote generation was not started because data-transfer consent was not given.")
+        selected_entry = entry_by_id[selected_model_id]
+        _render_model_details(selected_entry, default_model_id)
+    else:
+        if catalog_error:
+            _show_error(catalog_error)
         else:
+            st.info("The backend did not report any usable models.")
+        st.caption("Model catalog unavailable; falling back to the backend selector.")
+
+    if selected_entry is None:
+        backend_catalog, backend_error = _get_json("/v1/backends")
+        available_backends = (
+            backend_catalog.get("data", []) if backend_catalog is not None else []
+        )
+        if not isinstance(available_backends, list):
+            available_backends = []
+        backend_by_id = {
+            str(item["id"]): item
+            for item in available_backends
+            if isinstance(item, dict) and item.get("id")
+        }
+        if backend_error:
+            _show_error(backend_error)
+        backend_options = ["Veyra Prime"] + list(backend_by_id)
+        selected_backend = st.selectbox(
+            "Inference backend",
+            backend_options,
+            key="playground_backend",
+        )
+        backend_config = backend_by_id.get(selected_backend)
+        if backend_config is not None:
+            st.write(
+                f"Provider model: `{backend_config.get('model', 'configured')}` "
+                f"({backend_config.get('provider', 'unknown')})"
+            )
+            st.info(str(backend_config.get("privacy_disclosure", "Provider privacy details unavailable.")))
+            if not backend_config.get("is_local", False):
+                st.warning("The prompt will be transmitted to an external provider and may incur provider charges.")
+        with st.form("inference_form"):
+            prompt = st.text_area("Prompt", value="", height=120, key="playground_prompt")
+            max_new_tokens = st.number_input(
+                "Maximum new tokens", min_value=1, max_value=512, value=64
+            )
+            temperature = st.slider("Temperature", min_value=0.1, max_value=2.0, value=1.0, step=0.1)
+            confirm_remote = False
+            if backend_config is not None and not backend_config.get("is_local", False):
+                confirm_remote = st.checkbox(
+                    "I approve sending this prompt to the configured remote provider",
+                    value=False,
+                    key="remote_data_transfer_confirm",
+                )
+            include_retrieval = False
             if backend_config is None:
-                result, generation_error = _post_json(
-                    "/api/generate",
-                    {
-                        "prompt": prompt,
-                        "max_new_tokens": int(max_new_tokens),
-                        "temperature": float(temperature),
-                        "use_retrieval": include_retrieval,
-                    },
-                    timeout=60,
+                include_retrieval = st.checkbox(
+                    "Include approved local retrieval sources",
+                    value=False,
+                    key="playground_use_retrieval",
                 )
+            generate = st.form_submit_button("Generate", key="playground_generate")
+        if generate:
+            if not prompt.strip():
+                st.warning("Enter a prompt before generating.")
+            elif (
+                backend_config is not None
+                and not backend_config.get("is_local", False)
+                and not confirm_remote
+            ):
+                st.error("Remote generation was not started because data-transfer consent was not given.")
             else:
-                result, generation_error = _post_json(
-                    f"/v1/backends/{selected_backend}/completions",
-                    {
-                        "prompt": prompt,
-                        "max_tokens": int(max_new_tokens),
-                        "temperature": float(temperature),
-                        "confirm_remote_data_transfer": bool(confirm_remote),
-                    },
-                    timeout=120,
-                )
-            if result is not None:
-                st.subheader("Backend response")
-                external_backend = result.get("backend")
-                if isinstance(external_backend, dict):
-                    st.write(
-                        f"Model: `{result.get('model', 'unknown')}` "
-                        f"via `{external_backend.get('id', 'unknown')}` "
-                        f"({external_backend.get('provider', 'unknown')})"
-                    )
-                    st.caption(str(external_backend.get("privacy_disclosure", "")))
-                    text = result.get("choices", [{}])[0].get("text", "")
-                else:
-                    st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
-                    text = result.get("output", "")
-                st.write(text)
-                if "usage" in result or "context" in result:
-                    st.json(
+                if backend_config is None:
+                    result, generation_error = _post_json(
+                        "/api/generate",
                         {
-                            key: result[key]
-                            for key in ("usage", "context", "retrieval")
-                            if key in result
-                        }
+                            "prompt": prompt,
+                            "max_new_tokens": int(max_new_tokens),
+                            "temperature": float(temperature),
+                            "use_retrieval": include_retrieval,
+                        },
+                        timeout=60,
                     )
+                else:
+                    result, generation_error = _post_json(
+                        f"/v1/backends/{selected_backend}/completions",
+                        {
+                            "prompt": prompt,
+                            "max_tokens": int(max_new_tokens),
+                            "temperature": float(temperature),
+                            "confirm_remote_data_transfer": bool(confirm_remote),
+                        },
+                        timeout=120,
+                    )
+                if result is not None:
+                    st.subheader("Backend response")
+                    external_backend = result.get("backend")
+                    if isinstance(external_backend, dict):
+                        st.write(
+                            f"Model: `{result.get('model', 'unknown')}` "
+                            f"via `{external_backend.get('id', 'unknown')}` "
+                            f"({external_backend.get('provider', 'unknown')})"
+                        )
+                        st.caption(str(external_backend.get("privacy_disclosure", "")))
+                        choices = result.get("choices")
+                        first_choice = (
+                            choices[0]
+                            if isinstance(choices, list)
+                            and choices
+                            and isinstance(choices[0], dict)
+                            else {}
+                        )
+                        text = first_choice.get("text", "")
+                    else:
+                        st.write(f"Model: `{result.get('model', result.get('checkpoint', 'unknown'))}`")
+                        text = result.get("output", "")
+                    st.write(text)
+                    if "usage" in result or "context" in result:
+                        st.json(
+                            {
+                                key: result[key]
+                                for key in ("usage", "context", "retrieval")
+                                if key in result
+                            }
+                        )
+                else:
+                    st.error("Generation failed.")
+                    _show_error(generation_error)
+
+    else:
+        is_local = selected_entry.get("is_local") is True
+        consent = True
+        if not is_local:
+            consent = st.checkbox(
+                "I approve sending this conversation to the remote provider",
+                value=False,
+                key="playground_remote_consent",
+            )
+
+        with st.expander("Generation settings", expanded=False):
+            max_tokens = st.number_input(
+                "Maximum new tokens",
+                min_value=1,
+                max_value=8192,
+                value=256,
+                key="playground_max_tokens",
+                disabled=not _supports(
+                    selected_entry,
+                    "max_tokens",
+                    "max_new_tokens",
+                    "max_completion_tokens",
+                ),
+            )
+            temperature = st.slider(
+                "Temperature",
+                min_value=0.0,
+                max_value=2.0,
+                value=1.0,
+                step=0.1,
+                key="playground_temperature",
+                disabled=not _supports(selected_entry, "temperature"),
+            )
+            top_p: float | None = None
+            if _supports(selected_entry, "top_p"):
+                top_p = st.slider(
+                    "Top-p",
+                    min_value=0.0,
+                    max_value=1.0,
+                    value=1.0,
+                    step=0.05,
+                    key="playground_top_p",
+                )
+
+        if st.button("Reset conversation", key="playground_reset_chat"):
+            st.session_state["playground_messages"] = []
+            st.session_state.pop("playground_last_meta", None)
+
+        history = st.session_state.setdefault("playground_messages", [])
+        if not isinstance(history, list):
+            history = []
+            st.session_state["playground_messages"] = history
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            if role not in {"user", "assistant"}:
+                continue
+            with st.chat_message(role):
+                st.markdown(str(item.get("content", "")))
+
+        prompt = st.chat_input("Message the selected model", key="playground_chat_input")
+        if isinstance(prompt, str) and prompt.strip():
+            if not consent:
+                st.error(
+                    "The message was not sent because data-transfer consent was not given."
+                )
             else:
-                st.error("Generation failed.")
-                _show_error(generation_error)
+                history.append({"role": "user", "content": prompt})
+                with st.chat_message("user"):
+                    st.markdown(prompt)
+                payload: dict[str, Any] = {
+                    "model": selected_entry["id"],
+                    "messages": _conversation_messages(history),
+                }
+                if _supports(
+                    selected_entry,
+                    "max_tokens",
+                    "max_new_tokens",
+                    "max_completion_tokens",
+                ):
+                    payload["max_tokens"] = int(max_tokens)
+                if _supports(selected_entry, "temperature"):
+                    payload["temperature"] = float(temperature)
+                if top_p is not None:
+                    payload["top_p"] = float(top_p)
+                streaming = _supports_streaming(selected_entry)
+                meta: dict[str, Any] = {}
+                response_text = ""
+                with st.chat_message("assistant"):
+                    if streaming:
+                        try:
+                            response_text = st.write_stream(
+                                chat_completions_stream(
+                                    payload, timeout=120, meta=meta
+                                )
+                            )
+                        except requests.RequestException as exc:
+                            st.error("The backend did not complete the chat request.")
+                            _show_error(_request_error(exc))
+                        except ValueError as exc:
+                            st.error(f"Chat request failed: {exc}")
+                    else:
+                        result, chat_error = _post_json(
+                            "/v1/chat/completions", payload, timeout=120
+                        )
+                        if result is not None:
+                            response_text = _chat_message_text(result)
+                            usage = result.get("usage")
+                            if isinstance(usage, dict):
+                                meta["usage"] = usage
+                            timings = result.get("timings") or result.get("metrics")
+                            if isinstance(timings, dict):
+                                meta["timings"] = timings
+                            if response_text:
+                                st.markdown(response_text)
+                            else:
+                                st.error(
+                                    "The backend returned no assistant message content."
+                                )
+                        else:
+                            st.error("The backend did not complete the chat request.")
+                            _show_error(chat_error)
+                if response_text:
+                    history.append({"role": "assistant", "content": response_text})
+                    st.session_state["playground_last_meta"] = meta
+
+        last_meta = st.session_state.get("playground_last_meta")
+        if isinstance(last_meta, dict) and any(
+            key in last_meta for key in ("model", "usage", "timings", "finish_reason")
+        ):
+            with st.expander("Last response usage and timing", expanded=False):
+                st.json(
+                    {
+                        key: last_meta[key]
+                        for key in ("model", "usage", "timings", "finish_reason")
+                        if key in last_meta
+                    }
+                )
 
 elif section == "Agent Lab":
     st.header("Agent Lab")
