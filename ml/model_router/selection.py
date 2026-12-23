@@ -107,3 +107,88 @@ def select_measured_backend(intent: str, records: Iterable[Any], backends: Dict[
     # Sort descending score; stable model_id tie break, not publisher popularity.
     eligible.sort(key=lambda item: (-item[0], item[1]))
     return (eligible[0][1] if eligible else None), excluded
+
+
+# ---------------------------------------------------------------------------
+# Backend identity (shared by routed specialists and native Soren releases)
+# ---------------------------------------------------------------------------
+
+def backend_manifest(backend: Any) -> Dict[str, str]:
+    """Artifact manifest declared by a backend, without loading or downloading.
+
+    Accepts both shapes used in this repository: the registry-facing backend
+    (``artifact_hashes`` / ``inspect_artifacts``) and the serving protocol
+    (``metadata.artifact_manifest``). Returns an empty dict when the backend
+    declares no manifest.
+    """
+    metadata = getattr(backend, "metadata", None)
+    manifest = getattr(metadata, "artifact_manifest", None) if metadata is not None else None
+    if manifest:
+        return {str(name): str(digest) for name, digest in dict(manifest).items()}
+    hashes = getattr(backend, "artifact_hashes", None)
+    if isinstance(hashes, dict) and hashes:
+        return {str(name): str(digest) for name, digest in hashes.items()}
+    inspect_artifacts = getattr(backend, "inspect_artifacts", None)
+    if callable(inspect_artifacts):
+        inspected = inspect_artifacts()
+        if isinstance(inspected, dict):
+            return {str(name): str(digest) for name, digest in inspected.items()}
+    return {}
+
+
+def backend_model_id(backend: Any) -> str | None:
+    metadata = getattr(backend, "metadata", None)
+    model_id = getattr(metadata, "model_id", None) if metadata is not None else None
+    return model_id or getattr(backend, "source_model_id", None)
+
+
+def backend_revision(backend: Any) -> str | None:
+    metadata = getattr(backend, "metadata", None)
+    revision = getattr(metadata, "revision", None) if metadata is not None else None
+    return revision or getattr(backend, "revision", None)
+
+
+def tokenizer_sha256_from_manifest(manifest: Dict[str, str]) -> str | None:
+    for name, digest in sorted(manifest.items()):
+        if "tokenizer" in name.lower():
+            return digest
+    return None
+
+
+def backend_tokenizer_sha256(backend: Any) -> str | None:
+    return tokenizer_sha256_from_manifest(backend_manifest(backend))
+
+
+def verify_backend_identity(record: Any, backend: Any) -> str | None:
+    """Return a rejection reason when ``backend`` is not the registered artifact.
+
+    Checks the registry model ID and revision, the complete artifact-manifest
+    digest (against both the release record and any recorded approval), the
+    tokenizer hash and, when recorded, the weight SHA-256. ``None`` means the
+    candidate backend matches the registry record.
+    """
+    if backend_model_id(backend) != record.model_id:
+        return "backend model id does not match the registry record"
+    if backend_revision(backend) != record.revision:
+        return "backend revision does not match the registry record"
+    try:
+        manifest = backend_manifest(backend)
+        manifest_digest = artifact_manifest_sha256(manifest)
+    except ValueError:
+        return "backend artifact manifest is invalid"
+    except Exception as exc:  # an unreadable manifest is a rejection, not a crash
+        return f"backend artifact manifest could not be read ({type(exc).__name__})"
+    if record.artifact_manifest_sha256 and record.artifact_manifest_sha256.lower() != manifest_digest:
+        return "artifact manifest hash does not match the registry record"
+    evidence = record.evaluation_results if isinstance(record.evaluation_results, dict) else {}
+    approved_digest = evidence.get("artifact_manifest_sha256")
+    if approved_digest and str(approved_digest).lower() != manifest_digest:
+        return "artifact manifest hash does not match the recorded approval"
+    if not record.tokenizer_sha256:
+        return "registry record has no tokenizer hash"
+    tokenizer = tokenizer_sha256_from_manifest(manifest)
+    if tokenizer is None or tokenizer.lower() != record.tokenizer_sha256.lower():
+        return "tokenizer hash does not match the registry record"
+    if record.sha256 and record.sha256.lower() not in {value.lower() for value in manifest.values()}:
+        return "weight hash does not match the registry record"
+    return None
