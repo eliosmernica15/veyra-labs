@@ -38,26 +38,34 @@
 
 ## Sub-agent work packages
 
-| WP | Scope | Worktree | Branch | State |
-|---|---|---|---|---|
-| WP01 | Soren model family + 125M config + tests | `wt-model` | `feature/soren-wp01-model` | merged (`7eac7d1`), 5 tests pass |
-| WP02 | Registry schema/alias hardening | `wt-registry` | `feature/soren-wp02-registry` | merged (`d9058e1`), 19 tests pass |
-| WP03 | Unified `/v1` API + model service | `wt-api` | `feature/soren-wp03-api` | merged (`8d3e174`), 23 tests pass; integration fixture fix (`527e76e`) |
-| WP04 | Studio Playground Soren UI | `wt-studio` | `feature/soren-wp04-studio` | merged (`f741078`), 29 tests pass |
-| WP05 | HF artifact/checkpoint lifecycle | `wt-hf` | `feature/soren-wp05-hf-lifecycle` | merged (`c24eb2a`), 12 tests pass |
-| WP06 | Training loop Veyra-007 support + resume test | `wt-train` | `feature/soren-wp06-trainloop` | merged (`5eed46f`), 4 smoke tests pass |
-| WP07 | Remote training orchestrator scaffold | `wt-remote` | `feature/soren-wp07-remote-orchestrator` | merged (`6350e53`), conflict resolved in favor of WP06 train loop; 26 tests pass |
-| WP08 | Evaluation release gate | `wt-eval` | `feature/soren-wp08-eval-gate` | merged (`4bc9ee4`), 36 gate tests pass |
-| WP09 | Dataset/tokenizer manifests | `wt-data` | `feature/soren-wp09-data-manifests` | merged (`6582d77`), 37 tests pass |
-| WP10 | Baseline repair (7 collection errors + triage) | `wt-repair` | `feature/soren-wp10-baseline-repair` | merged (`851804b`), 0 collection errors, report `docs/SOREN_BASELINE_REPAIR_REPORT.md` |
-| WP11 | Model routing + native backend adapter | `wt-router` | `feature/soren-wp11-router` | merged (`58462cc`), 16 tests pass |
-| WP12 | SFT masking + verifiable-RL hardening | `wt-post` | `feature/soren-wp12-post-training` | merged (`cb39a34`), 22 tests pass |
-| WP13 | Serving backends + Dockerfile.serve | `wt-serve` | `feature/soren-wp13-serving` | merged (`5e31b58`), 17 tests pass |
-| WP14 | Teacher distillation pipeline | `wt-distill` | `feature/soren-wp14-distillation` | merged (`30ae97c`), 32 tests pass |
-| WP15 | Release packaging + artifact verification | `wt-pack` | `feature/soren-wp15-release-packaging` | merged (`243cfaf`), 16 tests pass |
-| WP16 | Remote workspace + CI automation | `wt-ci` | `feature/soren-wp16-remote-workspace` | merged (`8bafd6b`), 29 config tests pass |
-| WP17 | Scaling plan + tier estimator | `wt-scale` | `feature/soren-wp17-scaling-plan` | merged (`d4f51f8`), 7 tests pass |
-
+| WP | Scope | Branch | State |
+|---|---|---|---|
+| WP01 | Soren model family + 125M config + tests | `feature/soren-wp01-model` | merged, 5 tests |
+| WP02 | Registry schema/alias hardening | `feature/soren-wp02-registry` | merged, 19 tests |
+| WP03 | Unified `/v1` API + model service | `feature/soren-wp03-api` | merged, 23 tests |
+| WP04 | Studio Playground Soren UI | `feature/soren-wp04-studio` | merged, 29 tests |
+| WP05 | HF artifact/checkpoint lifecycle | `feature/soren-wp05-hf-lifecycle` | merged, 12 tests |
+| WP06 | Training loop Veyra-007 + resume | `feature/soren-wp06-trainloop` | merged, 4 tests |
+| WP07 | Remote orchestrator scaffold | `feature/soren-wp07-remote-orchestrator` | merged, 26 tests |
+| WP08 | Evaluation release gate | `feature/soren-wp08-eval-gate` | merged, 36 tests |
+| WP09 | Dataset/tokenizer manifests | `feature/soren-wp09-data-manifests` | merged, 37 tests |
+| WP10 | Baseline repair (collection) | `feature/soren-wp10-baseline-repair` | merged, 0 collection errors |
+| WP11 | Routing + native adapter | `feature/soren-wp11-router` | merged, 16 tests |
+| WP12 | SFT masking + verifiable RL | `feature/soren-wp12-post-training` | merged, 22 tests |
+| WP13 | Serving backends + Dockerfile.serve | `feature/soren-wp13-serving` | merged, 17 tests |
+| WP14 | Teacher distillation pipeline | `feature/soren-wp14-distillation` | merged, 32 tests |
+| WP15 | Release packaging + verification | `feature/soren-wp15-release-packaging` | merged, 16 tests |
+| WP16 | Remote workspace + CI automation | `feature/soren-wp16-remote-workspace` | merged, 29 config tests |
+| WP17 | Scaling plan + tier estimator | `feature/soren-wp17-scaling-plan` | merged, 7 tests |
+| WP18 | Legacy API repair + security invariants | `feature/soren-wp18-legacy-api` | merged, 13 stale `/v1` tests triaged |
+| WP19 | Config compatibility + V2 detection | `feature/soren-wp19-config-compat` | running |
+| WP20 | Tokenizer repair | `feature/soren-wp20-tokenizer-repair` | merged, 14/14 tokenizer tests |
+| WP21 | Protected admin/deploy API | `feature/soren-wp21-admin-api` | merged, 13 tests |
+| WP22 | Playground end-to-end test | `feature/soren-wp22-playground-e2e` | merged, 6 e2e tests |
+| WP23 | Evaluation runner | `feature/soren-wp23-eval-runner` | merged, 62 tests with gate |
+| WP24 | Docs consolidation + model card | `feature/soren-wp24-docs` | running |
+| WP25 | Distributed scaffold + CPU equivalence | `feature/soren-wp25-distributed` | running |
+| WP26 | Full-size 125M CPU smoke | `feature/soren-wp26-125m-cpu-smoke` | running |
 ## Full-suite integration checkpoints (feature branch, this environment)
 
 | Checkpoint | Failed | Passed | Skipped | Errors |
@@ -66,7 +74,8 @@
 | before WP10/WP08 merge | 86 | 479 | 15 | 7 collection |
 | after WP10/WP08 merge | 93 | 575 | 17 | 0 collection, 37 runtime (claude gateway) |
 | checkpoint 2 (WP11-WP15 merged) | 93 | 678 | 17 | 0 collection, 37 runtime (claude gateway) |
-| final (WP16/WP17 merged) | 93 | 714 | 17 | 0 collection, 37 runtime (claude gateway) |
+| WP16/WP17 merged | 93 | 714 | 17 | 0 collection, 37 runtime (claude gateway) |
+| checkpoint 3 (WP18-WP23 merged) | 68 | 784 | 17 | 0 collection, 37 runtime (claude gateway) |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
@@ -129,3 +138,5 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 2. **Dataset rights/license review**: required before corpus ingestion or teacher use; every teacher in the catalog is still unverified.
 3. **Evaluation thresholds**: the release-gate policy thresholds need owner sign-off.
 4. **Codespaces**: enabled but no Codespace created yet; machine choice/quota is an owner decision.
+
+
