@@ -1,0 +1,45 @@
+# Example config for scripts/build_soren_dataset_manifest.py
+#
+# Copy to configs/soren/dataset_manifest.yaml and fill in the real values.
+# The command is read-only on datasets: it hashes what is declared here and
+# writes only the --output file (or stdout).
+#
+# Report values may be inline mappings, JSON file paths, or existing sha256
+# digests. Sources need a sha256, or a local file path that can be hashed.
+
+dataset_id: soren-pretrain-v0.1
+# Immutable dataset revision: hub commit or git SHA. Placeholders are rejected.
+revision: 0123456789abcdef0123456789abcdef01234567
+
+sources:
+  # Directories cannot be hashed automatically - record their verified digest.
+  # The digest below is an example value; replace it with the verified one.
+  - uri: datasets/processed/veyra007_genesis_v1
+    license: PSF-2.0
+    sha256: 1111111111111111111111111111111111111111111111111111111111111111
+  # A local file is hashed when sha256 is omitted.
+  - uri: datasets/processed/tokenizer_veyra004.json
+    license: Public-Domain
+    path: datasets/processed/tokenizer_veyra004.json
+
+# Document counts per split. All four keys are required by schema v1.
+splits:
+  train: 429
+  validation: 54
+  test: 54
+  challenge: 0
+
+dedup_report: reports/ascend3_deduplication_report.json
+contamination_report:
+  clean: true
+  ngram_size: 13
+  overlaps: []
+license_matrix:
+  PSF-2.0: {allowed: true, attribution: retained}
+  Public-Domain: {allowed: true}
+
+token_counts:
+  general_language: 5049389
+  code: 438043
+
+# output: datasets/soren/dataset_manifest.json
