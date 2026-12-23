@@ -18,13 +18,13 @@
 | P7 Training-loop correctness | done (CPU) | WP06 merged; deterministic resume test |
 | P8 Remote orchestrator | scaffolded | WP07 merged; budget guard refuses with cap 0 |
 | P10 Teacher integration | partial | teacher catalog + rights gates merged; license review pending |
-| P11 Post-training | in progress | WP12 running |
-| P12 Routing | in progress | WP11 running |
+| P11 Post-training | done (scaffold) | WP12 merged; SFT masking + verifiable-RL hardening |
+| P12 Routing | done (scaffold) | WP11 merged; intent policies, identity gates, consent |
 | P13 Unified `/v1` API | done (scaffold) | WP03 merged; 23 contract tests |
 | P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
-| P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off |
+| P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off; WP15 packaging merged |
 | P9 Real training | blocked | GPU budget + HF auth + dataset rights |
-| P16 Scale beyond 3B | blocked | requires P9 evidence + owner compute plan |
+| P16 Scale beyond 3B | design in progress | WP17 running; no training |
 
 ## Verified numbers
 
@@ -50,8 +50,13 @@
 | WP08 | Evaluation release gate | `wt-eval` | `feature/soren-wp08-eval-gate` | merged (`4bc9ee4`), 36 gate tests pass |
 | WP09 | Dataset/tokenizer manifests | `wt-data` | `feature/soren-wp09-data-manifests` | merged (`6582d77`), 37 tests pass |
 | WP10 | Baseline repair (7 collection errors + triage) | `wt-repair` | `feature/soren-wp10-baseline-repair` | merged (`851804b`), 0 collection errors, report `docs/SOREN_BASELINE_REPAIR_REPORT.md` |
-| WP11 | Model routing + native backend adapter | `wt-router` | `feature/soren-wp11-router` | running |
-| WP12 | SFT masking + verifiable-RL hardening | `wt-post` | `feature/soren-wp12-post-training` | running |
+| WP11 | Model routing + native backend adapter | `wt-router` | `feature/soren-wp11-router` | merged (`58462cc`), 16 tests pass |
+| WP12 | SFT masking + verifiable-RL hardening | `wt-post` | `feature/soren-wp12-post-training` | merged (`cb39a34`), 22 tests pass |
+| WP13 | Serving backends + Dockerfile.serve | `wt-serve` | `feature/soren-wp13-serving` | merged (`5e31b58`), 17 tests pass |
+| WP14 | Teacher distillation pipeline | `wt-distill` | `feature/soren-wp14-distillation` | merged (`30ae97c`), 32 tests pass |
+| WP15 | Release packaging + artifact verification | `wt-pack` | `feature/soren-wp15-release-packaging` | merged (`243cfaf`), 16 tests pass |
+| WP16 | Remote workspace + CI automation | `wt-ci` | `feature/soren-wp16-remote-workspace` | running |
+| WP17 | Scaling plan + tier estimator | `wt-scale` | `feature/soren-wp17-scaling-plan` | running |
 
 ## Full-suite integration checkpoints (feature branch, this environment)
 
@@ -60,6 +65,7 @@
 | master baseline | 87 | 337 | 15 | 7 collection |
 | before WP10/WP08 merge | 86 | 479 | 15 | 7 collection |
 | after WP10/WP08 merge | 93 | 575 | 17 | 0 collection, 37 runtime (claude gateway) |
+| checkpoint 2 (WP11-WP15 merged) | 93 | 678 | 17 | 0 collection, 37 runtime (claude gateway) |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
@@ -79,10 +85,20 @@ The failure increase is the 7 previously uncollectable modules now executing; no
 - `8d3e174` Merge `feature/soren-wp03-api` (unified `/v1` catalog + chat completions). Follow-up `527e76e` fixes API test fixtures for the registry deploy guard.
 - `f741078` Merge `feature/soren-wp04-studio` (Playground Soren dropdown, streaming chat, consent).
 - `5eed46f` Merge `feature/soren-wp06-trainloop` (Veyra-007 training support + deterministic resume).
+- `3afda0c` docs: WP03/WP04/WP06 merges and CI billing blocker.
+- `6350e53` Merge `feature/soren-wp07-remote-orchestrator` (job launcher, budget guard, Dockerfile.train); train_loop conflict resolved in favor of WP06.
+- `4bc9ee4` Merge `feature/soren-wp08-eval-gate` (release gate + packaging policy).
+- `851804b` Merge `feature/soren-wp10-baseline-repair` (0 collection errors; report).
+- `36a5c00` docs: progress report.
+- `58462cc` Merge `feature/soren-wp11-router` (intent routing, identity gates, consent).
+- `cb39a34` Merge `feature/soren-wp12-post-training` (SFT masking, verifiable RL).
+- `5e31b58` Merge `feature/soren-wp13-serving` (serving backends, Dockerfile.serve).
+- `30ae97c` Merge `feature/soren-wp14-distillation` (teacher distillation pipeline).
+- `243cfaf` Merge `feature/soren-wp15-release-packaging` (release packaging + verification).
 
 ## Verified Soren test counts on the feature branch
 
-`test_soren_model.py` 5 passed, `test_soren_hf_lifecycle.py` 10 passed, `test_soren_registry.py` 14 passed (29 total, re-run after each merge).
+After all merges: `test_soren_model` 5, `test_soren_hf_lifecycle` 10, `test_soren_registry` 14, `test_soren_api` 23, `test_soren_studio` 15, `test_soren_train_smoke` 4, `test_soren_remote_orchestrator` 26, `test_soren_release_gate` 36, `test_soren_dataset_manifests` 37, `test_soren_teacher_catalog` 7, `test_soren_router` 16, `test_soren_post_training` 22, `test_soren_serving` 17, `test_soren_distillation` 32, `test_soren_release_packaging` 16 - all passing, each re-run by the integration agent before merge.
 
 ## Job IDs
 
