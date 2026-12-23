@@ -1,0 +1,89 @@
+# Soren-3B (hybrid) - Veyra-008 hybrid alternative SIZING SPEC
+# Veyra-008 hybrid: periodic full GQA attention + Gated Delta-Rule linear layers
+#
+# SIZING SPEC ONLY: never trained, no weights, no checkpoint, no capability
+# claim. Same width/depth/FFN as the dense 3B spec; only the attention pattern
+# changes (full_attn_interval=4), so the two specs are directly comparable.
+# Exact count is analytical from Veyra007Config.param_estimate(); the model is
+# deliberately never instantiated.
+
+model_id: Soren-3B-Hybrid
+model_version: v0.1-spec
+family: soren
+family_id: soren
+release_id: soren-3b-hybrid-v0.1
+parent_reference: Veyra-008 (native Veyra Labs hybrid architecture)
+
+architecture:
+  type: decoder-only-transformer
+  architecture_id: veyra-008-hybrid
+  implementation: ml/models/soren_scale.py::SOREN_3B_HYBRID_CONFIG
+  underlying_model: ml/models/veyra007_008.py::Veyra007ForCausalLM
+  vocab_size: 32768
+  context_length: 8192
+  embed_dim: 2048
+  num_layers: 48
+  num_heads: 16
+  num_kv_heads: 4
+  head_dim: 128
+  intermediate_dim: 8192
+  qk_norm: true
+  normalization: rmsnorm
+  activation: swiglu
+  positional_encoding: rope
+  rope_theta: 10000.0
+  tie_word_embeddings: true
+  mtp_num_heads: 2
+  mtp_loss_weight: 0.25
+  num_shared_experts: 0
+  num_routed_experts: 0
+  hybrid_linear_attention: true
+  full_attn_interval: 4
+  full_attention_layers: 12   # layers 3, 7, ..., 47 (last layer is always full attention)
+  gated_delta_layers: 36
+
+parameter_accounting:
+  note: Exact analytical count from Veyra007Config.param_estimate(); never instantiated at 3B
+  total_parameters: 3232252928
+  active_parameters_per_token: 3215471616  # MTP heads bypassed during standard decode
+  breakdown:
+    token_embeddings_tied_with_lm_head: 67108864  # 32768 x 2048
+    full_attention_layers: 729861120   # 12 x (GQA 10486016 + SwiGLU 50331648 + norms 4096)
+    gated_delta_layers: 2418499584     # 36 x (linear attn 16844800 + SwiGLU 50331648 + norms 4096)
+    final_norm: 2048
+    mtp_heads: 16781312
+  comparison_to_dense_3b:
+    dense_total_parameters: 3003336704
+    delta_parameters: 228916224
+    note: "+7.6% at equal depth because each Gated Delta layer carries four full D x D projections (q, k, v, o) while GQA layers use 4 KV heads; the hybrid pays a parameter premium for O(1) per-token state on 36 of 48 layers"
+
+context:
+  training_context_length: 8192
+  position_encoding: rope
+  ntk_aware_scaling: true
+  kv_cache: true
+  kv_cache_note: KV cache exists only on the 12 full-attention layers; linear layers keep a constant recurrent state per sequence
+
+mtp:
+  enabled: true
+  num_heads: 2
+  loss_weight: 0.25
+
+tokenizer:
+  vocab_size: 32768
+  path: null
+
+artifacts:
+  checkpoint: none
+  weights: none
+  note: sizing spec only
+
+intended_training_role:
+  - long-context/memory-efficiency alternative to the dense 3B, evaluated on the same tokens and evals
+  - requires an owner-approved compute budget before any run
+
+status: SIZING_SPEC_ONLY
+claims:
+  trained: false
+  capability_claim: false
+  weights_allocated: false

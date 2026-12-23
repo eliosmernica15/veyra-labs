@@ -1,0 +1,82 @@
+# Soren-3B (dense) - Veyra Labs' native mid-size dense decoder SIZING SPEC
+# Native Veyra-007-derived architecture (NOT a third-party model or re-export)
+#
+# SIZING SPEC ONLY: this configuration has never been trained, no weights or
+# checkpoint exist, and nothing here is a claim of capability. Exact parameter
+# count is analytical from Veyra007Config.param_estimate(); the 3B model is
+# deliberately never instantiated (allocating ~5.6 GiB BF16 weights is out of
+# scope for this spec).
+
+model_id: Soren-3B
+model_version: v0.1-spec
+family: soren
+family_id: soren
+release_id: soren-3b-v0.1
+parent_reference: Veyra-007 (native Veyra Labs architecture)
+
+architecture:
+  type: decoder-only-transformer
+  architecture_id: veyra-007
+  implementation: ml/models/soren.py::SOREN_3B_CONFIG
+  underlying_model: ml/models/veyra007_008.py::Veyra007ForCausalLM
+  vocab_size: 32768
+  context_length: 8192
+  embed_dim: 2048
+  num_layers: 48
+  num_heads: 16
+  num_kv_heads: 4        # GQA, 4 query heads per KV head
+  head_dim: 128
+  intermediate_dim: 8192  # SwiGLU (4x width)
+  qk_norm: true
+  normalization: rmsnorm
+  activation: swiglu
+  positional_encoding: rope  # NTK-aware rotary embedding
+  rope_theta: 10000.0
+  tie_word_embeddings: true
+  mtp_num_heads: 2
+  mtp_loss_weight: 0.25
+  num_shared_experts: 0
+  num_routed_experts: 0   # dense, no MoE
+  hybrid_linear_attention: false
+
+parameter_accounting:
+  note: Exact analytical count from Veyra007Config.param_estimate() (same formula verified against the 125M model); never instantiated at 3B
+  total_parameters: 3003336704
+  active_parameters_per_token: 2986555392  # MTP heads bypassed during standard decode
+  breakdown:
+    token_embeddings_tied_with_lm_head: 67108864  # 32768 x 2048, shared once
+    transformer_layers: 2919444480  # 48 x (attention 10486016 + SwiGLU 50331648 + norms 4096)
+    final_norm: 2048
+    mtp_heads: 16781312  # 2 x (2048 norm + 2048x4096 projection)
+
+context:
+  training_context_length: 8192
+  position_encoding: rope
+  ntk_aware_scaling: true
+  kv_cache: true
+
+mtp:
+  enabled: true
+  num_heads: 2
+  loss_weight: 0.25
+  purpose: denser training supervision + self-speculative decoding during training only
+
+tokenizer:
+  vocab_size: 32768
+  path: null  # tokenizer artifact assigned at training time
+
+artifacts:
+  checkpoint: none
+  weights: none
+  note: sizing spec only
+
+intended_training_role:
+  - first 3B-class target after the 125M learning tier passes its gates
+  - requires an owner-approved compute budget before any run
+  - architecture/scale reference for 7B+ roadmap tiers
+
+status: SIZING_SPEC_ONLY
+claims:
+  trained: false
+  capability_claim: false
+  weights_allocated: false
