@@ -2,23 +2,27 @@
 """FastAPI backend for Veyra Labs — real endpoints, no fake data."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
 import time
 import uuid
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Depends, Header, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ml.models.transformer import Config, VeyraPrime
 from ml.training.checkpoint import load_checkpoint
+from ml.tokenizer.schema import VeyraChatTemplate
 from ml.tokenizer.train_tokenizer import load_tokenizer
+from services.api import model_service
+from services.api.backend_routes import build_backend_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
@@ -60,6 +64,12 @@ _model_lifecycle = {
     "loaded_at": None,
     "is_loaded": False,
 }
+
+# Registry-backed /v1 model catalog. Backends are attached explicitly by the
+# process that owns them; none are attached by default, so an approved model
+# without a loaded backend returns 503 instead of falling back to arbitrary
+# weights or the newest checkpoint on disk.
+_model_service = model_service.ModelService()
 
 
 # Security Middleware
@@ -267,6 +277,61 @@ class UltraReasonRequest(BaseModel):
     mode: str = "auto"  # auto|tot|cove|reflexion|got|ltm|ensemble|lats|router
     max_depth: int = 2
     branches: int = 2
+
+
+class ChatMessage(BaseModel):
+    role: Literal["system", "developer", "user", "assistant", "tool"]
+    content: str = Field(default="", max_length=200_000)
+    name: Optional[str] = Field(default=None, max_length=128)
+
+
+class ChatCompletionRequest(BaseModel):
+    """OpenAI-compatible chat request with an explicit sampling surface."""
+    model: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    messages: List[ChatMessage] = Field(min_length=1, max_length=256)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=model_service.MAX_OUTPUT_TOKENS)
+    temperature: float = Field(default=1.0, ge=0.0, le=2.0)
+    top_p: float = Field(default=1.0, gt=0.0, le=1.0)
+    top_k: Optional[int] = Field(default=None, ge=1)
+    stop: List[str] = Field(default_factory=list)
+    stream: bool = False
+
+    @field_validator("stop", mode="before")
+    @classmethod
+    def _normalize_stop(cls, value):
+        if value is None:
+            return []
+        markers = [value] if isinstance(value, str) else list(value)
+        if len(markers) > model_service.MAX_STOP_SEQUENCES:
+            raise ValueError(
+                f"stop accepts at most {model_service.MAX_STOP_SEQUENCES} sequences"
+            )
+        for marker in markers:
+            if not isinstance(marker, str) or not 1 <= len(marker) <= model_service.MAX_STOP_LENGTH:
+                raise ValueError(
+                    "each stop sequence must be a string of "
+                    f"1-{model_service.MAX_STOP_LENGTH} characters"
+                )
+        return markers
+
+
+_CHAT_TEMPLATE = VeyraChatTemplate()
+
+
+def format_chat_prompt(messages: List[ChatMessage]) -> str:
+    """Render messages with the repository's canonical chat template."""
+    rendered: List[Dict[str, Any]] = []
+    for message in messages:
+        role = "system" if message.role == "developer" else message.role
+        entry: Dict[str, Any] = {"role": role, "content": message.content}
+        if message.name:
+            entry["name"] = message.name
+        rendered.append(entry)
+    return _CHAT_TEMPLATE.format_messages(rendered, add_generation_prompt=True)
+
+
+def _sse_event(payload: Dict[str, Any]) -> str:
+    return "data: " + json.dumps(payload, separators=(",", ":"), default=str) + "\n\n"
 
 
 @app.get("/api/health")
@@ -835,6 +900,164 @@ def frontier_smoke_eval():
     except Exception as exc:
         logger.error(f"Eval error: {exc}")
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Versioned /v1 surface: registry-backed catalog + OpenAI-compatible chat
+# ---------------------------------------------------------------------------
+# All legacy /api routes above are unchanged. These routes resolve model
+# identity only through _model_service (ml/registry/registry.py): there is no
+# checkpoint-directory scan and no implicit "newest .pt" fallback.
+
+app.include_router(build_backend_router(verify_api_key))
+
+
+@app.get("/v1/models")
+def list_v1_models(_request_id: str = Depends(verify_api_key)):
+    """OpenAI-style model list containing only selectable registry records."""
+    entries = _model_service.entries()
+    return {
+        "object": "list",
+        "data": [entry.to_openai_dict() for entry in entries],
+        "default_model_id": _model_service.default_model_id(),
+    }
+
+
+@app.get("/v1/models/{model_id:path}")
+def get_v1_model(model_id: str, _request_id: str = Depends(verify_api_key)):
+    """Release metadata and provenance for one selectable model."""
+    try:
+        entry = _model_service.entry(model_id)
+    except model_service.UnknownModelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return entry.to_provenance_dict()
+
+
+@app.post("/v1/chat/completions")
+def chat_completions(req: ChatCompletionRequest, _request_id: str = Depends(verify_api_key)):
+    """OpenAI-compatible chat completions (streaming and non-streaming)."""
+    model_id = req.model or _model_service.default_model_id()
+    if not model_id:
+        raise HTTPException(status_code=404, detail="No model is available in the approved catalog")
+
+    prompt = format_chat_prompt(req.messages)
+    try:
+        backend, prompt_tokens, max_tokens = _model_service.prepare_generation(
+            model_id, prompt, req.max_tokens
+        )
+    except model_service.UnknownModelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except model_service.BackendNotLoadedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except (
+        model_service.ContextLengthExceededError,
+        model_service.InvalidGenerationRequestError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    completion_id = "chatcmpl-" + uuid.uuid4().hex
+    created = int(time.time())
+    sampling = {
+        "max_tokens": max_tokens,
+        "temperature": req.temperature,
+        "top_p": req.top_p,
+        "top_k": req.top_k,
+        "stop": req.stop,
+    }
+
+    if req.stream:
+        def event_stream():
+            yield _sse_event({
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_id,
+                "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+            })
+            finish_reason = "stop"
+            completion_tokens = 0
+            try:
+                for chunk in backend.generate_stream(prompt, **sampling):
+                    completion_tokens += chunk.token_count
+                    if chunk.finish_reason:
+                        finish_reason = chunk.finish_reason
+                    if chunk.text:
+                        yield _sse_event({
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": model_id,
+                            "choices": [{
+                                "index": 0,
+                                "delta": {"content": chunk.text},
+                                "finish_reason": None,
+                            }],
+                        })
+            except Exception as exc:  # noqa: BLE001 - stream must stay well-formed
+                logger.error(f"[{_request_id}] Streaming generation failed: {exc}")
+                yield _sse_event({
+                    "error": {"message": "Generation failed", "type": "server_error"},
+                })
+            else:
+                yield _sse_event({
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model_id,
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    },
+                })
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    try:
+        result = backend.generate(prompt, **sampling)
+    except model_service.BackendNotLoadedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 - never expose internals to clients
+        logger.error(f"[{_request_id}] Chat generation failed: {exc}")
+        raise HTTPException(status_code=500, detail="Generation failed")
+
+    return {
+        "id": completion_id,
+        "object": "chat.completion",
+        "created": created,
+        "model": model_id,
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": result.text},
+            "finish_reason": result.finish_reason,
+        }],
+        "usage": {
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
+            "total_tokens": result.total_tokens,
+        },
+    }
+
+
+@app.get("/health/live")
+def health_live():
+    """Liveness: the process is up and serving HTTP."""
+    return {"status": "alive", "service": "veyra-api"}
+
+
+@app.get("/health/ready")
+def health_ready():
+    """Readiness: at least one approved model has a loaded, ready backend."""
+    payload = _model_service.health()
+    if not _model_service.ready():
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 if __name__ == "__main__":
