@@ -44,6 +44,11 @@ def _soren_125m_config() -> Veyra007Config:
     )
 
 
+def soren_125m_config() -> Veyra007Config:
+    """Return a fresh Soren-125M architecture config without allocating any weights."""
+    return _soren_125m_config()
+
+
 def build_soren_125m() -> tuple[Veyra007ForCausalLM, Veyra007Config]:
     """Instantiate Soren-125M and verify the config's parameter accounting against the real model.
 
@@ -54,7 +59,7 @@ def build_soren_125m() -> tuple[Veyra007ForCausalLM, Veyra007Config]:
         RuntimeError: if ``config.param_estimate()`` disagrees with
             ``model.num_parameters()`` (the config and the architecture drifted apart).
     """
-    config = _soren_125m_config()
+    config = soren_125m_config()
     model = Veyra007ForCausalLM(config)
     estimated = config.param_estimate()
     actual = model.num_parameters()
