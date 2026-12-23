@@ -56,7 +56,7 @@ def stream_chat_tokens(
 
     generated_ids: list[int] = []
     with torch.no_grad():
-        for next_token, full in model.generate_stream(
+        for chunk in model.generate_stream(
             input_ids,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
@@ -67,6 +67,9 @@ def stream_chat_tokens(
             pad_token_id=pad_token_id,
             use_cache=True,
         ):
+            # Legacy layouts stream token tensors; modern presets stream
+            # (next_token, full_sequence) pairs for cache-aware consumers.
+            next_token = chunk[0] if isinstance(chunk, tuple) else chunk
             token_id = int(next_token[0].item())
             generated_ids.append(token_id)
             piece = tokenizer.decode([token_id])
