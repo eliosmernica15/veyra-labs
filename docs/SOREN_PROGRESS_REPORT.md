@@ -10,7 +10,7 @@
 |---|---|---|
 | P0 Baseline audit | done | `docs/SOREN_BASELINE_AUDIT.md` (commit `f6181b6`) |
 | P1 Design/ADRs/schemas | done | `docs/soren/ADR-0001..0005`, `SOREN_SCHEMAS.md`, `SOREN_RELEASE_LIFECYCLE.md`, `SOREN_BUDGET_GUARDRAILS.md` |
-| P2 GitHub/remote workspace | partial | `gh` authenticated; `codespace` scope missing; GitHub Actions blocked by account billing |
+| P2 GitHub/remote workspace | scaffolded | devcontainer + Soren CI + GHCR workflows merged; `codespace` scope missing; Actions blocked by billing |
 | P3 HF artifact layout | scaffolded | WP05 merged (dry-run tooling); `hf` not authenticated |
 | P4 Soren-125M config | done | `ml/models/soren.py`; exact 124,278,528 verified |
 | P5 Registry hardening | done | WP02 merged; provenance fields, deploy guard, alias store |
@@ -24,7 +24,7 @@
 | P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
 | P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off; WP15 packaging merged |
 | P9 Real training | blocked | GPU budget + HF auth + dataset rights |
-| P16 Scale beyond 3B | design in progress | WP17 running; no training |
+| P16 Scale beyond 3B | design done | WP17 merged; scaling plan + tier estimator; no training |
 
 ## Verified numbers
 
@@ -55,8 +55,8 @@
 | WP13 | Serving backends + Dockerfile.serve | `wt-serve` | `feature/soren-wp13-serving` | merged (`5e31b58`), 17 tests pass |
 | WP14 | Teacher distillation pipeline | `wt-distill` | `feature/soren-wp14-distillation` | merged (`30ae97c`), 32 tests pass |
 | WP15 | Release packaging + artifact verification | `wt-pack` | `feature/soren-wp15-release-packaging` | merged (`243cfaf`), 16 tests pass |
-| WP16 | Remote workspace + CI automation | `wt-ci` | `feature/soren-wp16-remote-workspace` | running |
-| WP17 | Scaling plan + tier estimator | `wt-scale` | `feature/soren-wp17-scaling-plan` | running |
+| WP16 | Remote workspace + CI automation | `wt-ci` | `feature/soren-wp16-remote-workspace` | merged (`8bafd6b`), 29 config tests pass |
+| WP17 | Scaling plan + tier estimator | `wt-scale` | `feature/soren-wp17-scaling-plan` | merged (`d4f51f8`), 7 tests pass |
 
 ## Full-suite integration checkpoints (feature branch, this environment)
 
@@ -120,3 +120,4 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 3. Owner-approved GPU budget cap before any remote training.
 4. Dataset license review before any corpus ingestion or teacher use.
 5. **GitHub Actions billing**: workflow jobs do not start because of failed account payments / spending limit. Owner must fix billing settings before remote CI results exist. Local pinned-venv verification continues meanwhile.
+
