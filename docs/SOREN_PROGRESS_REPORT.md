@@ -34,15 +34,26 @@
 
 | WP | Scope | Worktree | Branch | State |
 |---|---|---|---|---|
-| WP01 | Soren model family + 125M config + tests | `wt-model` | `feature/soren-wp01-model` | running |
-| WP02 | Registry schema/alias hardening | `wt-registry` | `feature/soren-wp02-registry` | running |
+| WP01 | Soren model family + 125M config + tests | `wt-model` | `feature/soren-wp01-model` | merged (`7eac7d1`), 5 tests pass |
+| WP02 | Registry schema/alias hardening | `wt-registry` | `feature/soren-wp02-registry` | merged (`d9058e1`), 19 tests pass |
 | WP03 | Unified `/v1` API + model service | `wt-api` | `feature/soren-wp03-api` | running |
 | WP04 | Studio Playground Soren UI | `wt-studio` | `feature/soren-wp04-studio` | running |
-| WP05 | HF artifact/checkpoint lifecycle | `wt-hf` | `feature/soren-wp05-hf-lifecycle` | running |
+| WP05 | HF artifact/checkpoint lifecycle | `wt-hf` | `feature/soren-wp05-hf-lifecycle` | merged (`c24eb2a`), 12 tests pass |
+| WP06 | Training loop Veyra-007 support + resume test | `wt-train` | `feature/soren-wp06-trainloop` | running |
+| WP07 | Remote training orchestrator scaffold | `wt-remote` | `feature/soren-wp07-remote-orchestrator` | running |
+| WP10 | Baseline repair (7 collection errors + triage) | `wt-repair` | `feature/soren-wp10-baseline-repair` | running |
 
 ## Commits
 
-- `f6181b6` docs: Soren Phase 0 baseline audit (pushed to origin).
+- `f6181b6` docs: Soren Phase 0 baseline audit.
+- `772c2f1` docs(soren): Phase 1 ADRs, schemas, release lifecycle, budget guardrails, progress report.
+- `7eac7d1` Merge `feature/soren-wp01-model` (Soren-125M builder + tests).
+- `c24eb2a` Merge `feature/soren-wp05-hf-lifecycle` (checkpoint manifest/sync tooling).
+- `d9058e1` Merge `feature/soren-wp02-registry` (Soren provenance fields + alias store).
+
+## Verified Soren test counts on the feature branch
+
+`test_soren_model.py` 5 passed, `test_soren_hf_lifecycle.py` 10 passed, `test_soren_registry.py` 14 passed (29 total, re-run after each merge).
 
 ## Job IDs
 
