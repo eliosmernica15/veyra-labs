@@ -10,8 +10,8 @@
 |---|---|---|
 | P0 Baseline audit | done | `docs/SOREN_BASELINE_AUDIT.md` (commit `f6181b6`) |
 | P1 Design/ADRs/schemas | done | `docs/soren/ADR-0001..0005`, `SOREN_SCHEMAS.md`, `SOREN_RELEASE_LIFECYCLE.md`, `SOREN_BUDGET_GUARDRAILS.md` |
-| P2 GitHub/remote workspace | scaffolded | devcontainer + Soren CI + GHCR workflows merged; `codespace` scope missing; Actions blocked by billing |
-| P3 HF artifact layout | scaffolded | WP05 merged (dry-run tooling); `hf` not authenticated |
+| P2 GitHub/remote workspace | active | devcontainer + CI workflows merged; `codespace` scope granted; Actions billing unblocked (runs execute) |
+| P3 HF artifact layout | active | private repos + buckets created; upload/read-back checksum verified |
 | P4 Soren-125M config | done | `ml/models/soren.py`; exact 124,278,528 verified |
 | P5 Registry hardening | done | WP02 merged; provenance fields, deploy guard, alias store |
 | P6 Dataset/tokenizer reproducibility | scaffolded | WP09 merged; manifests/isolation/contamination tooling |
@@ -114,12 +114,18 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 - GPU spend to date: 0 USD.
 - Approved cap: 0 USD. Nothing paid may run until the owner approves (see `docs/soren/SOREN_BUDGET_GUARDRAILS.md`).
 
+## Hugging Face resources (created 2026-12-23)
+
+| Resource | Type | Visibility | State |
+|---|---|---|---|
+| `eliosmernica15/soren-models` | model repo | private | created; round-trip probe uploaded and read back with matching SHA-256 (`ce49a310...ab3fbb`) |
+| `eliosmernica15/soren-datasets` | dataset repo | private | created, empty |
+| `hf://buckets/eliosmernica15/soren-training` | bucket | private | created, 0 bytes |
+| `hf://buckets/eliosmernica15/soren-backups` | bucket | private | created, 0 bytes |
+
 ## Blockers
 
-1. `gh auth refresh -h github.com -s codespace` (owner action) for remote Codespace work.
-2. `hf auth login` with a fine-grained write token (owner action) for Hub storage.
-3. Owner-approved GPU budget cap before any remote training.
-4. Dataset license review before any corpus ingestion or teacher use.
-5. **GitHub Actions billing**: workflow jobs do not start because of failed account payments / spending limit. Owner must fix billing settings before remote CI results exist. Local pinned-venv verification continues meanwhile.
-
-
+1. **GPU budget**: no approved cap yet (0 USD). Owner must approve a per-job cap before any paid training job.
+2. **Dataset rights/license review**: required before corpus ingestion or teacher use; every teacher in the catalog is still unverified.
+3. **Evaluation thresholds**: the release-gate policy thresholds need owner sign-off.
+4. **Codespaces**: enabled but no Codespace created yet; machine choice/quota is an owner decision.
