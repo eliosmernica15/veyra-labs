@@ -7,6 +7,7 @@ import shlex
 import time
 import os
 import pathlib
+import re
 import shutil
 import sys
 from typing import List, Optional, Dict, Any, Tuple, Callable
@@ -19,9 +20,9 @@ from agent.core.prompt_injection import PromptInjectionFilter
 # Allowlisted commands for development/test inspection
 # These are read-only or safe development commands
 ALLOWED_COMMANDS = {
-    "python": {"max_args": 10, "allowed_flags": ["-m", "-c", "--version", "-V", "--help"], "allowed_subcommands": ["pytest", "python", "py"], "dangerous_patterns": ["rm ", "del ", "format", "mkfs", "dd if=", "eval(", "exec(", "__import__", "os.system", "subprocess.call", "subprocess.run"]},
+    "python": {"max_args": 10, "allowed_flags": ["-m", "--version", "-V", "--help"], "allowed_subcommands": ["pytest", "python", "py"], "dangerous_patterns": ["rm ", "del ", "format", "mkfs", "dd if=", "eval(", "exec(", "__import__", "os.system", "subprocess.call", "subprocess.run"]},
     "pytest": {"max_args": 15, "allowed_flags": ["-v", "-x", "--tb=short", "-q", "-k"], "dangerous_patterns": []},
-    "cat": {"max_args": 5, "allowed_flags": [], "dangerous_patterns": []},
+    "cat": {"max_args": 5, "allowed_flags": [], "dangerous_patterns": ["/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/sys/", "/proc/", ".env"]},
     "ls": {"max_args": 10, "allowed_flags": ["-l", "-a", "-h"], "dangerous_patterns": ["/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/sys/"]},
     "pwd": {"max_args": 1, "allowed_flags": [], "dangerous_patterns": []},
     "echo": {"max_args": 10, "allowed_flags": [], "dangerous_patterns": []},
@@ -29,6 +30,20 @@ ALLOWED_COMMANDS = {
     "head": {"max_args": 3, "allowed_flags": ["-n", "-c"], "dangerous_patterns": []},
     "git": {"max_args": 8, "allowed_flags": ["status", "log", "--oneline", "-n1", "branch", "rev-parse", "--short", "--abbrev-commit"], "dangerous_patterns": ["push", "pull", "remote", "add -A .", "reset --hard", "clean -f", "checkout -- .", "rebase"]},
 }
+
+# Python interpreter binaries on POSIX resolve to versioned names (python3.12, ...).
+_PYTHON_BINARY_RE = re.compile(r"^python(\d+(\.\d+)*)?$", re.IGNORECASE)
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+# Secret filenames that must never be exposed through terminal arguments,
+# regardless of which allowlisted command is used.
+_SECRET_BASENAMES = frozenset({
+    ".env", "credentials", "credentials.json", "credentials.yaml", "credentials.yml",
+    "secrets", "secrets.json", "secrets.yaml", "secrets.yml", "id_rsa", "id_ed25519",
+    ".netrc", ".npmrc", ".pypirc",
+})
+_SECRET_NAME_SUFFIXES = (".env", ".pem", ".p12", ".pfx", ".key")
+_SECRET_NAME_PREFIXES = (".env.", "id_rsa.", "id_ed25519.")
 
 
 class TerminalSecurityError(Exception):
@@ -92,6 +107,53 @@ class TerminalCommandEnforcer:
                 pathlib.Path(path) for path in ("/usr/bin", "/bin", "/usr/local/bin")
             )
 
+    @staticmethod
+    def _canonical_command_name(binary_name: str) -> str:
+        """Normalize platform/version-specific interpreter names to allowlist keys."""
+        name = binary_name.lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        if _PYTHON_BINARY_RE.match(name):
+            return "python"
+        return name
+
+    @staticmethod
+    def _forbidden_path_reason(arg: str, workspace_root: pathlib.Path) -> Optional[str]:
+        """Reject secret files and paths that resolve outside the workspace."""
+        if not arg or arg.startswith("-") or any(ch.isspace() for ch in arg):
+            return None
+        normalized = arg.replace("\\", "/")
+        base = normalized.rsplit("/", 1)[-1].lower()
+        if (
+            base in _SECRET_BASENAMES
+            or base.endswith(_SECRET_NAME_SUFFIXES)
+            or base.startswith(_SECRET_NAME_PREFIXES)
+        ):
+            return f"Secret file '{arg}' is not accessible from terminal commands."
+        is_absolute = (
+            normalized.startswith("/")
+            or normalized.startswith("~")
+            or bool(_WINDOWS_DRIVE_RE.match(arg))
+            or arg.startswith("\\\\")
+        )
+        has_escape = ".." in pathlib.PurePosixPath(normalized).parts
+        if not is_absolute and not has_escape:
+            return None
+        if os.name != "nt" and (_WINDOWS_DRIVE_RE.match(arg) or arg.startswith("\\\\")):
+            return f"Path '{arg}' resolves outside the allowed workspace."
+        try:
+            raw_path = os.path.expanduser(arg) if normalized.startswith("~") else arg
+            candidate = (
+                pathlib.Path(raw_path).resolve()
+                if is_absolute
+                else (workspace_root / raw_path).resolve()
+            )
+            if not candidate.is_relative_to(workspace_root):
+                return f"Path '{arg}' resolves outside the allowed workspace."
+        except (OSError, ValueError):
+            return f"Path '{arg}' could not be safely resolved within the workspace."
+        return None
+
     def validate_command(self, command_str: str) -> Dict[str, Any]:
         """Validate a command string against the security policy."""
         result = {
@@ -130,9 +192,7 @@ class TerminalCommandEnforcer:
             result["danger_detected"] = True
             return result
         else:
-            base_name = pathlib.Path(executable_path).name.lower()
-            if base_name.endswith(".exe"):
-                base_name = base_name[:-4]
+            base_name = self._canonical_command_name(pathlib.Path(executable_path).name)
             allowed_cmd = self.allowed_commands.get(base_name)
             if allowed_cmd is None:
                 result["danger_reason"] = f"Executable '{executable_path}' not in allowlist."
@@ -187,49 +247,41 @@ class TerminalCommandEnforcer:
                 result["danger_detected"] = True
                 return result
 
-        # Check subcommand restrictions (e.g., python -m)
-        allowed_subcommands = allowed_config.get("allowed_subcommands", [])
-        if allowed_subcommands:
-            # If first non-flag argument is a subcommand, it must be allowed
-            non_flags = [a for a in args if not a.startswith("-")]
-            if non_flags:
-                subcmd = non_flags[0]
-                if subcmd not in allowed_subcommands and not any(subcmd.startswith(sc) for sc in allowed_subcommands):
-                    # Strict check
-                    if subcmd not in allowed_subcommands:
-                        # For python, allow common safe subcommands
-                        pass  # We'll enforce via allowed_subcommands for strict cases; for python, we allow specific modules
+        # Path policy: secret files and paths outside the workspace are blocked
+        # even on POSIX where 'cat', 'head' and 'grep' exist in trusted roots.
+        workspace_root = pathlib.Path(self.workspace).resolve()
+        for arg in args:
+            reason = self._forbidden_path_reason(str(arg), workspace_root)
+            if reason is not None:
+                result["danger_reason"] = reason
+                result["danger_detected"] = True
+                return result
 
         # Additional Python-specific validation
-        if result["allowed_command_name"] == "python" and non_flags:
-            subcmd = non_flags[0]
-            # Only allow safe python invocations
+        if result["allowed_command_name"] == "python":
+            if "-c" in flags or any(flag.startswith("-c") for flag in flags):
+                result["danger_reason"] = "Python inline code execution (-c) is not allowed by policy."
+                result["danger_detected"] = True
+                return result
             safe_python_subs = ["-m", "pytest", "python", "py"]
             safe_modules = ["pytest", "tokenizers", "torch", "fastapi", "pydantic", "sqlite3", "json", "re"]
-            if subcmd == "-m" and len(non_flags) > 1:
-                module = non_flags[1]
-                if module not in safe_modules and not any(module.startswith(m) for m in safe_modules):
+            if "-m" in flags:
+                try:
+                    module = args[args.index("-m") + 1]
+                except (ValueError, IndexError):
+                    result["danger_reason"] = "Python -m requires a module name."
+                    result["danger_detected"] = True
+                    return result
+                if module not in safe_modules and not any(module.startswith(m + ".") for m in safe_modules):
                     result["danger_reason"] = f"Python module '{module}' not in safe module allowlist."
                     result["danger_detected"] = True
                     return result
-            elif subcmd == "-c":
-                # Strict check: -c must have a safe expression
-                if len(non_flags) < 2:
-                    result["danger_reason"] = "Python -c requires an expression."
+            if non_flags:
+                subcmd = non_flags[0]
+                if subcmd not in safe_python_subs:
+                    result["danger_reason"] = f"Python subcommand '{subcmd}' not allowed."
                     result["danger_detected"] = True
                     return result
-                code = non_flags[1]
-                # Block dangerous Python expressions
-                dangerous_python = ["rm", "del ", "os.system", "subprocess.run", "subprocess.call", "subprocess.Popen", "eval(", "exec(", "__import__", "open(", "os.remove", "shutil.rmtree"]
-                for dp in dangerous_python:
-                    if dp in code:
-                        result["danger_reason"] = f"Dangerous Python expression detected: '{dp}'."
-                        result["danger_detected"] = True
-                        return result
-            elif subcmd not in safe_python_subs:
-                result["danger_reason"] = f"Python subcommand '{subcmd}' not allowed."
-                result["danger_detected"] = True
-                return result
 
         # Final validation: no dangerous patterns in full command string for commands with specific restrictions
         result["valid"] = True
@@ -238,7 +290,10 @@ class TerminalCommandEnforcer:
 
     def _resolve_executable(self, executable_name: str) -> Optional[str]:
         requested = pathlib.Path(executable_name)
-        if requested.name.lower() in {"python", "python.exe"}:
+        requested_name = requested.name.lower()
+        if requested_name in {"python", "python.exe"} or _PYTHON_BINARY_RE.match(requested_name):
+            # On POSIX, sys.executable often resolves to a versioned binary such
+            # as python3.12; canonicalize it back to the allowlisted 'python'.
             interpreter = pathlib.Path(sys.executable).resolve()
             return str(interpreter) if interpreter.is_file() else None
         resolved = shutil.which(executable_name)
