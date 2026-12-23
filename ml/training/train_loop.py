@@ -275,15 +275,16 @@ def train(
         completed_steps = 0
     elif architecture_config is not None:
         logger.info("Initializing model from architecture_config.")
+        from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
         config = architecture_config
-        if isinstance(config, Veyra005Config):
+        if isinstance(config, (Veyra005Config, Veyra007Config)):
             from ml.training.hardware import HardwareInspector
             feasibility = HardwareInspector.check_training_feasibility(
                 config, batch_size=batch_size, precision=precision, requested_device=str(DEVICE)
             )
             if not feasibility["feasible"]:
                 raise RuntimeError(f"Hardware feasibility check rejected training config: {feasibility['reason']}")
-            model = Veyra005ForCausalLM(config)
+            model = Veyra007ForCausalLM(config) if isinstance(config, Veyra007Config) else Veyra005ForCausalLM(config)
             use_warmup_cosine = True
         else:
             model = VeyraPrime(config)
@@ -613,6 +614,16 @@ def _build_model_from_checkpoint_state(
         raise ValueError("Checkpoint has no model configuration")
     sd = state["model_state_dict"]
     explicit_arch = str(config_data.get("architecture_version", "")).lower()
+    if explicit_arch.startswith(("veyra-007", "veyra-008")):
+        from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
+        cfg7 = Veyra007Config.from_dict(config_data)
+        if cfg7.vocab_size != vocab_size:
+            raise ValueError("Checkpoint and dataset vocabularies do not match")
+        if cfg7.context_length != context_length:
+            raise ValueError("Checkpoint and dataset context lengths do not match")
+        m7 = Veyra007ForCausalLM(cfg7)
+        m7.load_state_dict(sd, strict=True)
+        return cfg7, m7
     if explicit_arch.startswith(("veyra-005", "veyra-006")):
         arch = explicit_arch
     elif explicit_arch:

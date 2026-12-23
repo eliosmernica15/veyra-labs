@@ -1,0 +1,10 @@
+# Soren remote compute budget (owner-approved cap).
+#
+# No GPU spend is approved: both caps are zero and ml.training.job_launcher
+# refuses to submit any paid job until the owner approves a budget in writing.
+# See docs/soren/SOREN_BUDGET_GUARDRAILS.md for the approval checklist and
+# docs/soren/SOREN_REMOTE_TRAINING.md for the submission flow.
+approved_cap_usd: 0
+per_job_cap_usd: 0
+currency: USD
+approval_ref: ""
