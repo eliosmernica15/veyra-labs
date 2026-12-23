@@ -18,11 +18,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from ml.models.transformer import Config, VeyraPrime
+from ml.serving.backends import (
+    SELECTABLE_STATUSES,
+    artifact_manifest_from_record,
+    manifest_sha256,
+)
 from ml.training.checkpoint import load_checkpoint
 from ml.tokenizer.schema import VeyraChatTemplate
 from ml.tokenizer.train_tokenizer import load_tokenizer
 from services.api import model_service
+from services.api.auth import Principal, principal_for_token
 from services.api.backend_routes import build_backend_router
+from services.api.training_jobs import TrainingJobManager
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("veyra.api")
@@ -70,6 +77,20 @@ _model_lifecycle = {
 # without a loaded backend returns 503 instead of falling back to arbitrary
 # weights or the newest checkpoint on disk.
 _model_service = model_service.ModelService()
+
+# Repository root, used by the persistent training-job store.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Protected admin/deployment surface. Mutations get their own, tighter bucket
+# on top of the regular per-client rate limit.
+ADMIN_RATE_LIMIT = int(os.getenv("VEYRA_ADMIN_RATE_LIMIT", "30"))
+
+# Persistent training-job store shared by the admin read-only routes. The
+# SQLite database is only created on first use.
+_training_jobs = TrainingJobManager(
+    _REPO_ROOT,
+    Path(os.getenv("VEYRA_STATE_DB", "runs/state.sqlite3")),
+)
 
 
 # Security Middleware
@@ -119,8 +140,15 @@ async def verify_api_key(request: Request, authorization: Optional[str] = Header
     return request_id
 
 
-async def check_rate_limit(client_ip: str, request_id: str) -> None:
+async def check_rate_limit(
+    client_ip: str,
+    request_id: str,
+    limit: Optional[int] = None,
+) -> None:
     """Simple in-memory rate limiting."""
+    # Read the module attribute at call time so tests can patch it.
+    if limit is None:
+        limit = RATE_LIMIT_REQUESTS
     now = time.time()
     minute_ago = now - 60
 
@@ -130,7 +158,7 @@ async def check_rate_limit(client_ip: str, request_id: str) -> None:
     # Clean old entries
     _rate_limit_store[client_ip] = [ts for ts in _rate_limit_store[client_ip] if ts > minute_ago]
 
-    if len(_rate_limit_store[client_ip]) >= RATE_LIMIT_REQUESTS:
+    if len(_rate_limit_store[client_ip]) >= limit:
         logger.warning(f"[{request_id}] Rate limit exceeded for {client_ip}")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -138,6 +166,86 @@ async def check_rate_limit(client_ip: str, request_id: str) -> None:
         )
 
     _rate_limit_store[client_ip].append(now)
+
+
+# ---------------------------------------------------------------------------
+# Admin authentication
+# ---------------------------------------------------------------------------
+
+# Values that never count as real release provenance.
+_PLACEHOLDER_VALUES = frozenset({
+    "", "unknown", "n/a", "na", "none", "null", "todo", "tbd",
+    "placeholder", "unpinned", "pending", "-",
+})
+
+
+def _is_placeholder(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in _PLACEHOLDER_VALUES
+    return False
+
+
+def _bearer_token(authorization: Optional[str]) -> Optional[str]:
+    if authorization and authorization.startswith("Bearer "):
+        return authorization[7:]
+    return None
+
+
+async def require_admin(
+    request: Request,
+    authorization: Optional[str] = Header(None),
+) -> Principal:
+    """Authenticate an admin request and require the admin role.
+
+    Reuses ``verify_api_key`` (rate limiting + API-key check) and then the
+    principal/role model from ``services.api.auth``. Admin routes fail closed:
+    when neither ``VEYRA_API_KEY`` nor ``VEYRA_API_PRINCIPALS`` is configured
+    the request is rejected instead of being treated as anonymous local dev.
+    """
+    request_id = await verify_api_key(request, authorization)
+    principal_config = os.getenv("VEYRA_API_PRINCIPALS")
+    if not API_KEY and not principal_config:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin API requires VEYRA_API_KEY or VEYRA_API_PRINCIPALS to be configured",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        principal = principal_for_token(
+            _bearer_token(authorization),
+            api_key=API_KEY,
+            principal_config=principal_config,
+            default_tenant=os.getenv("VEYRA_TENANT_ID", "local"),
+        )
+    except ValueError as exc:
+        logger.error(f"[{request_id}] Invalid API principal configuration: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="API principal configuration is invalid",
+        )
+    if principal is None:
+        logger.warning(f"[{request_id}] Unauthenticated admin request")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not principal.permits("admin:only"):
+        logger.warning(f"[{request_id}] Admin permission denied for {principal.principal_id}")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied",
+        )
+    request.state.principal = principal
+    return principal
+
+
+async def _enforce_admin_rate_limit(request: Request, request_id: str) -> None:
+    """Apply a tighter, separately tracked limit to admin mutations."""
+    client_ip = request.client.host if request.client else "unknown"
+    await check_rate_limit(f"admin:{client_ip}", request_id, limit=ADMIN_RATE_LIMIT)
 
 
 def get_model() -> tuple[VeyraPrime, Config, Any]:
@@ -1043,6 +1151,147 @@ def chat_completions(req: ChatCompletionRequest, _request_id: str = Depends(veri
             "total_tokens": result.total_tokens,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Protected admin / deployment surface
+# ---------------------------------------------------------------------------
+# Every route below depends on require_admin: authentication is mandatory
+# (no anonymous local-dev fallback) and only the admin role may use it.
+
+
+@app.post("/admin/models/{model_id:path}/activate")
+async def admin_activate_model(
+    model_id: str,
+    request: Request,
+    principal: Principal = Depends(require_admin),
+):
+    """Activate a verified registry release as the default serving model.
+
+    Only validated/deployed, licensed records whose pinned artifact manifest
+    and tokenizer hashes re-derive exactly are accepted. The default alias is
+    updated atomically through the registry ``AliasStore`` (audit-logged and
+    rollback-able) and the previous value is returned in the response.
+    """
+    request_id = getattr(request.state, "request_id", "unknown")
+    await _enforce_admin_rate_limit(request, request_id)
+
+    registry = _model_service.registry
+    record = registry.get(model_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Unknown model {model_id!r}")
+    if record.status not in SELECTABLE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Model {model_id!r} is {record.status!r}; "
+                "only validated or deployed releases can be activated"
+            ),
+        )
+    if _is_placeholder(record.license) and _is_placeholder(record.license_evidence):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Model {model_id!r} has no license or license evidence recorded",
+        )
+
+    manifest = artifact_manifest_from_record(record)
+    if set(manifest) != {"weights", "tokenizer"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Model record must pin both the weights and tokenizer hashes",
+        )
+    computed_manifest = manifest_sha256(manifest)
+    recorded_manifest = (record.artifact_manifest_sha256 or "").strip().lower()
+    if not recorded_manifest:
+        raise HTTPException(
+            status_code=409,
+            detail="Model record has no artifact manifest hash to verify",
+        )
+    if computed_manifest is None or not secrets.compare_digest(computed_manifest, recorded_manifest):
+        raise HTTPException(
+            status_code=409,
+            detail="Artifact manifest hash does not match the registry record",
+        )
+
+    # When a backend is already attached, its own manifest must agree too.
+    backend = _model_service.backend(model_id)
+    if backend is not None and backend.metadata.model_id == model_id:
+        backend_manifest = backend.metadata.artifact_manifest_sha256()
+        if backend_manifest is None or not secrets.compare_digest(
+            backend_manifest, computed_manifest
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Attached backend artifact manifest does not match the registry record",
+            )
+
+    alias_store = registry.aliases
+    previous = alias_store.get("default_release")
+    reason = f"admin activation by {principal.principal_id} (request {request_id})"
+    alias_store.set("default_release", model_id, reason=reason)
+    default_model_id = alias_store.get("default_release")
+
+    logger.info(
+        f"[{request_id}] Activated {model_id!r} as default release "
+        f"(previous: {previous!r}) by {principal.principal_id}"
+    )
+    return {
+        "object": "admin.model_activation",
+        "model_id": model_id,
+        "default_model_id": default_model_id,
+        "previous_default_model_id": previous,
+        "alias": "default_release",
+        "registry_status": record.status,
+        "provenance": {
+            "publisher": record.publisher,
+            "origin": record.origin,
+            "revision": record.revision,
+            "license": record.license,
+            "license_url": record.license_url,
+            "source_commit": record.source_commit,
+            "training_run_id": record.training_run_id,
+            "dataset_manifest_sha256": record.dataset_manifest_sha256,
+            "evaluation_report": record.evaluation_report,
+            "artifact_manifest": manifest,
+            "artifact_manifest_sha256": computed_manifest,
+            "tokenizer_sha256": record.tokenizer_sha256,
+        },
+        "audit": {
+            "action": "activate",
+            "alias": "default_release",
+            "from": previous,
+            "to": default_model_id,
+            "principal_id": principal.principal_id,
+            "tenant_id": principal.tenant_id,
+            "request_id": request_id,
+            "timestamp": time.time(),
+            "reason": reason,
+        },
+    }
+
+
+@app.get("/admin/training/jobs")
+def admin_list_training_jobs(principal: Principal = Depends(require_admin)):
+    """List the caller tenant's training jobs (read-only)."""
+    return {"jobs": _training_jobs.list(tenant_id=principal.tenant_id)}
+
+
+@app.get("/admin/training/jobs/{job_id}")
+def admin_get_training_job(job_id: str, principal: Principal = Depends(require_admin)):
+    """One training job's status record (read-only)."""
+    job = _training_jobs.get(job_id, tenant_id=principal.tenant_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
+    return job
+
+
+@app.get("/admin/training/jobs/{job_id}/logs")
+def admin_get_training_job_logs(job_id: str, principal: Principal = Depends(require_admin)):
+    """Bounded tail of one training job's log (read-only)."""
+    job, content, truncated = _training_jobs.logs(job_id, tenant_id=principal.tenant_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
+    return {"job": job, "logs": content, "truncated": truncated}
 
 
 @app.get("/health/live")
