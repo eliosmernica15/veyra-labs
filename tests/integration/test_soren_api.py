@@ -62,6 +62,14 @@ def deployed_record(registry) -> ModelRecord:
         context_length=16,
         origin="veyra-native",
         status="deployed",
+        # Deployment provenance required by the registry deploy guard (WP02).
+        artifact_manifest_sha256="d" * 64,
+        tokenizer_sha256="c" * 64,
+        source_commit="e" * 40,
+        training_run_id="run-test-001",
+        dataset_manifest_sha256="f" * 64,
+        license_evidence="https://example.invalid/soren/license-review",
+        evaluation_report="https://example.invalid/soren/eval-report",
     ))
 
 
