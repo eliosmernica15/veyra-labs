@@ -9,7 +9,6 @@ import math
 import time
 import logging
 from pathlib import Path
-import pickle
 import random
 from typing import Any, Optional
 
@@ -18,6 +17,7 @@ from tokenizers import Tokenizer
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 
+from ml.data.serialization import load_dataset
 from ml.models.loader import detect_architecture, save_safetensors_checkpoint
 from ml.models.transformer import VeyraPrime, Config
 from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
@@ -599,11 +599,12 @@ def train(
 
 
 def _read_dataset(path: Path) -> dict[str, Any]:
-    with path.open("rb") as data_file:
-        dataset = pickle.load(data_file)
-    if not isinstance(dataset, dict) or not isinstance(dataset.get("samples"), list):
-        raise ValueError(f"{path} must contain a dictionary with a samples list")
-    return dataset
+    """Load a repo-generated weights-only .pt dataset via the shared safe loader.
+
+    Legacy pickle.dump datasets are rejected by default (they can execute code);
+    convert trusted ones explicitly with scripts/convert_legacy_dataset.py first.
+    """
+    return load_dataset(path)
 
 
 def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_length: int) -> Config:
