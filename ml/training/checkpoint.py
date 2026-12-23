@@ -8,8 +8,11 @@ from typing import Any
 import torch
 from torch.serialization import safe_globals
 
+from ml.models.loader import detect_architecture, load_any_checkpoint
 from ml.models.transformer import Config, VeyraPrime
 from ml.models.transformer_v2 import ConfigV2, VeyraPrimeV2
+from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
+from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
 
 # Legacy Veyra checkpoints stored pathlib/device objects next to tensors.
 # Allow only those inert reconstructors; arbitrary pickled code is rejected.
@@ -32,8 +35,17 @@ def load_checkpoint_state(path: Path) -> dict[str, Any]:
     return state
 
 
-def _recorded_arch_version(config_data: dict[str, Any], state: dict[str, Any]) -> str:
-    return str(config_data.get("arch_version") or state.get("arch_version") or "").lower()
+def _tie_model_weights(model, config_out) -> None:
+    """Re-tie output embeddings after loading, mirroring ``ml.models.loader``."""
+    if isinstance(config_out, ConfigV2) and config_out.tie_weights:
+        model.lm_head.weight = model.tok_embed.weight
+    elif isinstance(config_out, (Veyra005Config, Veyra007Config)) and config_out.tie_word_embeddings:
+        if isinstance(model, Veyra005ForCausalLM):
+            model.tie_weights()
+        elif hasattr(model, "lm_head") and hasattr(model, "tok_embed"):
+            model.lm_head.weight = model.tok_embed.weight
+    elif isinstance(config_out, Config) and config_out.tie_embeddings:
+        model.lm_head.weight = model.tok_embed.weight
 
 
 def _looks_like_v2(state_dict: dict[str, Any] | None) -> bool:
@@ -63,33 +75,49 @@ def save_checkpoint(path: Path, model: VeyraPrime | VeyraPrimeV2, optimizer, ste
     return path
 
 
-def load_checkpoint(path: Path, model: VeyraPrime | VeyraPrimeV2 | None = None):
+def load_checkpoint(
+    path: Path,
+    model: VeyraPrime | VeyraPrimeV2 | Veyra005ForCausalLM | Veyra007ForCausalLM | None = None,
+):
+    path = Path(path)
+    # Safetensors checkpoint directories use a JSON sidecar rather than pickle;
+    # load_any_checkpoint validates their SHA-256 and reads train_state safely.
+    if path.is_dir() or path.suffix == ".safetensors":
+        return load_any_checkpoint(path)
+
     state = load_checkpoint_state(path)
     vocab_from_checkpoint = state.get("vocab_size", state.get("config", {}).get("vocab_size", 4096))
     config_data = dict(state.get("config") or {})
     config_data["vocab_size"] = vocab_from_checkpoint
     model_state = state.get("model_state_dict") or {}
+    model_keys = list(model_state.keys())
 
-    # V2 checkpoints are versioned in metadata; older ones are recognized by
-    # their parameter names. V1/legacy/005/007/008 dispatch is unchanged.
-    if _recorded_arch_version(config_data, state).startswith("veyra-v2") or _looks_like_v2(model_state):
-        config_v2 = ConfigV2.from_dict(config_data)
+    # Dispatch versioned checkpoints to their real architecture so state_dict
+    # shapes (e.g. intermediate_dim) match; V2 metadata predating arch_version
+    # is still recognized from parameter names.
+    arch = detect_architecture(config_data, model_keys)
+    if arch == "veyra-v2" or _looks_like_v2(model_state):
+        config_out = ConfigV2.from_dict(config_data)
         if not isinstance(model, VeyraPrimeV2):
-            model = VeyraPrimeV2(config_v2)
-        model.load_state_dict(model_state, strict=False)
-        if config_v2.tie_weights:
-            model.lm_head.weight = model.tok_embed.weight
-        config_v2.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model.to(config_v2.device)
-        return model, state, config_v2
+            model = VeyraPrimeV2(config_out)
+    elif arch.startswith(("veyra-007", "veyra-008")):
+        config_out = Veyra007Config.from_dict(config_data)
+        if not isinstance(model, Veyra007ForCausalLM):
+            model = Veyra007ForCausalLM(config_out)
+    elif arch.startswith(("veyra-005", "veyra-006")):
+        config_out = Veyra005Config.from_dict(config_data)
+        if not isinstance(model, Veyra005ForCausalLM):
+            model = Veyra005ForCausalLM(config_out)
+    else:
+        config_out = Config.from_checkpoint(config_data, model_keys)
+        if not isinstance(model, VeyraPrime):
+            model = VeyraPrime(config_out)
 
-    config = Config.from_checkpoint(config_data, list(model_state.keys()))
-    if model is None:
-        model = VeyraPrime(config)
     model.load_state_dict(model_state, strict=False)
+    _tie_model_weights(model, config_out)
     # Use portable device: prefer CUDA when available, else CPU
-    config.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model.to(config.device)
-    return model, state, config
+    config_out.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model.to(config_out.device)
+    return model, state, config_out
 # Phase 7 enhancement: save best-checkpoint metadata file alongside checkpoints
 # (best_checkpoint.json written when evaluation finds lower val_loss)

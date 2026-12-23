@@ -201,7 +201,8 @@ def evaluate_checkpoint(
         "checkpoint": str(checkpoint_path.name),
         "checkpoint_path": str(checkpoint_path),
         "step": state.get("step", 0),
-        "architecture": config.architecture,
+        "architecture": getattr(config, "architecture", None)
+        or getattr(config, "architecture_version", "unknown"),
         "split": split,
         "avg_loss": avg_loss,
         "perplexity": perplexity,
