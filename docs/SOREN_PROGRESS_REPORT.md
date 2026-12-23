@@ -10,15 +10,21 @@
 |---|---|---|
 | P0 Baseline audit | done | `docs/SOREN_BASELINE_AUDIT.md` (commit `f6181b6`) |
 | P1 Design/ADRs/schemas | done | `docs/soren/ADR-0001..0005`, `SOREN_SCHEMAS.md`, `SOREN_RELEASE_LIFECYCLE.md`, `SOREN_BUDGET_GUARDRAILS.md` |
-| P2 GitHub/remote workspace | partial | `gh` authenticated; `codespace` scope missing |
-| P3 HF artifact layout | scaffolded | WP05 in progress; `hf` not authenticated |
-| P4 Soren-125M config | in progress | WP01 sub-agent; verified 124,278,528 params |
-| P5 Registry hardening | in progress | WP02 sub-agent |
-| P13 Unified `/v1` API | in progress | WP03 sub-agent |
-| P14 Playground integration | in progress | WP04 sub-agent |
-| P7 Training-loop correctness | queued | after P4/P5 merge |
-| P8 Remote orchestrator | queued | blocked on budget approval for real jobs |
-| P9+ Real training / distillation / post-training | blocked | GPU budget + HF auth + dataset rights |
+| P2 GitHub/remote workspace | partial | `gh` authenticated; `codespace` scope missing; GitHub Actions blocked by account billing |
+| P3 HF artifact layout | scaffolded | WP05 merged (dry-run tooling); `hf` not authenticated |
+| P4 Soren-125M config | done | `ml/models/soren.py`; exact 124,278,528 verified |
+| P5 Registry hardening | done | WP02 merged; provenance fields, deploy guard, alias store |
+| P6 Dataset/tokenizer reproducibility | scaffolded | WP09 merged; manifests/isolation/contamination tooling |
+| P7 Training-loop correctness | done (CPU) | WP06 merged; deterministic resume test |
+| P8 Remote orchestrator | scaffolded | WP07 merged; budget guard refuses with cap 0 |
+| P10 Teacher integration | partial | teacher catalog + rights gates merged; license review pending |
+| P11 Post-training | in progress | WP12 running |
+| P12 Routing | in progress | WP11 running |
+| P13 Unified `/v1` API | done (scaffold) | WP03 merged; 23 contract tests |
+| P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
+| P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off |
+| P9 Real training | blocked | GPU budget + HF auth + dataset rights |
+| P16 Scale beyond 3B | blocked | requires P9 evidence + owner compute plan |
 
 ## Verified numbers
 
@@ -40,8 +46,22 @@
 | WP04 | Studio Playground Soren UI | `wt-studio` | `feature/soren-wp04-studio` | merged (`f741078`), 29 tests pass |
 | WP05 | HF artifact/checkpoint lifecycle | `wt-hf` | `feature/soren-wp05-hf-lifecycle` | merged (`c24eb2a`), 12 tests pass |
 | WP06 | Training loop Veyra-007 support + resume test | `wt-train` | `feature/soren-wp06-trainloop` | merged (`5eed46f`), 4 smoke tests pass |
-| WP07 | Remote training orchestrator scaffold | `wt-remote` | `feature/soren-wp07-remote-orchestrator` | running |
-| WP10 | Baseline repair (7 collection errors + triage) | `wt-repair` | `feature/soren-wp10-baseline-repair` | running |
+| WP07 | Remote training orchestrator scaffold | `wt-remote` | `feature/soren-wp07-remote-orchestrator` | merged (`6350e53`), conflict resolved in favor of WP06 train loop; 26 tests pass |
+| WP08 | Evaluation release gate | `wt-eval` | `feature/soren-wp08-eval-gate` | merged (`4bc9ee4`), 36 gate tests pass |
+| WP09 | Dataset/tokenizer manifests | `wt-data` | `feature/soren-wp09-data-manifests` | merged (`6582d77`), 37 tests pass |
+| WP10 | Baseline repair (7 collection errors + triage) | `wt-repair` | `feature/soren-wp10-baseline-repair` | merged (`851804b`), 0 collection errors, report `docs/SOREN_BASELINE_REPAIR_REPORT.md` |
+| WP11 | Model routing + native backend adapter | `wt-router` | `feature/soren-wp11-router` | running |
+| WP12 | SFT masking + verifiable-RL hardening | `wt-post` | `feature/soren-wp12-post-training` | running |
+
+## Full-suite integration checkpoints (feature branch, this environment)
+
+| Checkpoint | Failed | Passed | Skipped | Errors |
+|---|---:|---:|---:|---:|
+| master baseline | 87 | 337 | 15 | 7 collection |
+| before WP10/WP08 merge | 86 | 479 | 15 | 7 collection |
+| after WP10/WP08 merge | 93 | 575 | 17 | 0 collection, 37 runtime (claude gateway) |
+
+The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
 ## Pull request
 
