@@ -95,7 +95,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
+          python -m pip install pytest "tokenizers<1.0" safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
 
       - name: Run Soren unit tests
         run: |
@@ -120,7 +120,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
+          python -m pip install pytest "tokenizers<1.0" safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
 
       - name: Run API contract tests
         run: |
@@ -145,7 +145,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
+          python -m pip install pytest "tokenizers<1.0" safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
 
       - name: Run Studio UI tests
         run: |
@@ -170,7 +170,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install pytest tokenizers safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
+          python -m pip install pytest "tokenizers<1.0" safetensors numpy fastapi uvicorn httpx pydantic pyyaml python-dotenv psutil pypdf python-docx requests streamlit networkx sympy
 
       - name: Run bounded CPU training smoke test
         run: |
