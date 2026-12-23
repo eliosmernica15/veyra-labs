@@ -1,0 +1,20 @@
+# Declarative Hugging Face Jobs submission for Soren-125M pretraining.
+#
+# These are dry-run template values. The image digest is the all-zero
+# placeholder (deliberately rejected by the launcher for real execution) and
+# the namespace is a placeholder: replace every value before requesting budget
+# approval. See docs/soren/SOREN_REMOTE_TRAINING.md.
+provider: huggingface_jobs
+job_name: soren-125m-pretrain
+hardware_flavor: a100-large
+gpu_count: 1
+region: ""
+# Publish the training image (Dockerfile.train) and pin its real digest here:
+image: ghcr.io/veyra-labs/veyra-soren-train@sha256:0000000000000000000000000000000000000000000000000000000000000000
+entrypoint: scripts/run_soren_pretrain.py
+checkpoint_prefix: hf://buckets/<hf-namespace>/soren-training/runs/soren-125m-pretrain
+timeout: 4h
+# Fill these from the provider price sheet before requesting approval; the
+# launcher refuses to submit while the budget caps are zero regardless.
+estimated_hourly_usd: 0.0
+estimated_hours: 0.0

@@ -278,6 +278,7 @@ def train(
         completed_steps = 0
     elif architecture_config is not None:
         logger.info("Initializing model from architecture_config.")
+        from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
         config = architecture_config
         if isinstance(config, (Veyra005Config, Veyra007Config)):
             from ml.training.hardware import HardwareInspector
