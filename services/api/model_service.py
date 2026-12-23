@@ -82,6 +82,8 @@ class ModelEntry:
             "object": "model",
             "created": int(self.created_at),
             "owned_by": self.publisher or self.origin or "veyra",
+            "display_name": self.metadata.display_name,
+            "status": self.status,
             "capability_status": self.status,
             "context_length": self.metadata.context_length,
             "parameter_count": self.metadata.parameter_count,
