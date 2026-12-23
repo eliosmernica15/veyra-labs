@@ -66,6 +66,7 @@
 | before WP10/WP08 merge | 86 | 479 | 15 | 7 collection |
 | after WP10/WP08 merge | 93 | 575 | 17 | 0 collection, 37 runtime (claude gateway) |
 | checkpoint 2 (WP11-WP15 merged) | 93 | 678 | 17 | 0 collection, 37 runtime (claude gateway) |
+| final (WP16/WP17 merged) | 93 | 714 | 17 | 0 collection, 37 runtime (claude gateway) |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
@@ -120,4 +121,5 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 3. Owner-approved GPU budget cap before any remote training.
 4. Dataset license review before any corpus ingestion or teacher use.
 5. **GitHub Actions billing**: workflow jobs do not start because of failed account payments / spending limit. Owner must fix billing settings before remote CI results exist. Local pinned-venv verification continues meanwhile.
+
 
