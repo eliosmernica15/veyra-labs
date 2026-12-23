@@ -17,11 +17,21 @@ backends lazily (one large model at a time by default).
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ml.model_router.selection import (
+    BENCHMARKS,
+    MIN_SAMPLES,
+    MIN_SCORES,
+    artifact_manifest_sha256,
+    backend_manifest,
+    hardware_fingerprint,
+    verify_backend_identity,
+)
 from ml.tools.math_engine import MathEngine, is_math_query
 
 _INTENT_PATTERNS = [
@@ -44,6 +54,181 @@ def classify_intent(text: str) -> str:
         if pattern.search(text):
             return intent
     return "general"
+
+
+# ---------------------------------------------------------------------------
+# Soren routing policies (WP11)
+# ---------------------------------------------------------------------------
+
+INTENT_CATEGORIES = ("general", "coding", "math", "long_context", "tools", "vision", "retrieval")
+
+# At or above this prompt size a request is routed by the long-context policy
+# regardless of its topic; a backend that cannot hold the prompt is rejected.
+LONG_CONTEXT_TOKENS = 32768
+
+_INTENT_TO_CATEGORY = {
+    "general": "general",
+    "coding": "coding",
+    "mathematics": "math",
+    "science": "math",
+    "spatial_3d": "tools",
+    "audio": "tools",
+    "vision": "vision",
+    "research": "retrieval",
+    "memory": "retrieval",
+}
+
+_TOOL_USE_PATTERN = re.compile(
+    r"(tool[ _-]?call|function[ _-]?call|call the (?:tool|function)|use the (?:tool|api)|"
+    r"run this command|shell command|tool_use)", re.I)
+
+
+def classify_route_category(text: str, *, intent: Optional[str] = None,
+                            context_tokens: int = 0) -> str:
+    """Map free text onto one of ``INTENT_CATEGORIES``.
+
+    Long context is a capacity policy, not a topic: it wins when the prompt is
+    large. Existing ``classify_intent`` labels stay unchanged for callers that
+    depend on them.
+    """
+    if context_tokens >= LONG_CONTEXT_TOKENS:
+        return "long_context"
+    intent = intent if intent is not None else classify_intent(text)
+    category = _INTENT_TO_CATEGORY.get(intent, "general")
+    if category == "general" and is_math_query(text):
+        return "math"
+    if category == "general" and _TOOL_USE_PATTERN.search(text):
+        return "tools"
+    return category
+
+
+@dataclass(frozen=True)
+class IntentPolicy:
+    """Explicit routing policy for one intent category.
+
+    ``backend_preference`` is the ordered list of registration origins that may
+    serve the category. ``tool_fallback`` is the deterministic route used when
+    no registered backend passes the gates; it is never presented as a model.
+    """
+
+    category: str
+    description: str
+    backend_preference: Tuple[str, ...] = ()
+    min_context_tokens: int = 0
+    required_capability: Optional[str] = None
+    benchmark_intent: Optional[str] = None
+    tool_fallback: Optional[str] = None
+
+
+INTENT_POLICIES: Dict[str, IntentPolicy] = {
+    "general": IntentPolicy(
+        category="general",
+        description="General chat prefers native Soren, then a validated specialist.",
+        backend_preference=("native_soren", "routed_specialist"),
+        required_capability="general", benchmark_intent="general",
+        tool_fallback="veyra-native"),
+    "coding": IntentPolicy(
+        category="coding",
+        description="Coding prefers a measured specialist, then native Soren.",
+        backend_preference=("routed_specialist", "native_soren"),
+        required_capability="coding", benchmark_intent="coding",
+        tool_fallback="veyra-code-tool"),
+    "math": IntentPolicy(
+        category="math",
+        description="Math prefers the deterministic engine over sampled generation.",
+        benchmark_intent="mathematics", tool_fallback="veyra-math-tool"),
+    "long_context": IntentPolicy(
+        category="long_context",
+        description="Long prompts require enough context capacity; native Soren first.",
+        backend_preference=("native_soren", "routed_specialist"),
+        min_context_tokens=LONG_CONTEXT_TOKENS, tool_fallback="veyra-native"),
+    "tools": IntentPolicy(
+        category="tools",
+        description="Tool requests prefer tool-capable backends, then a deterministic tool.",
+        backend_preference=("routed_specialist", "native_soren"),
+        tool_fallback="veyra-spatial-tool"),
+    "vision": IntentPolicy(
+        category="vision",
+        description="Vision requires a validated multimodal specialist; text-only backends are rejected.",
+        backend_preference=("routed_specialist",),
+        required_capability="vision", benchmark_intent="vision",
+        tool_fallback="veyra-vision-inspector"),
+    "retrieval": IntentPolicy(
+        category="retrieval",
+        description="Retrieval prefers attributed evidence search over generation.",
+        backend_preference=("native_soren", "routed_specialist"),
+        tool_fallback="veyra-retrieval"),
+}
+
+_REMOTE_CONSENT_REASON = "remote backend requires explicit privacy consent"
+
+_MISSING_VALUES = frozenset({"", "unknown", "n/a", "na", "none", "null", "todo", "tbd",
+                             "placeholder", "unpinned", "pending", "-"})
+
+
+def _is_missing(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in _MISSING_VALUES
+    return False
+
+
+@dataclass
+class BackendRegistration:
+    """A backend bound to a registry model ID, with routing metadata."""
+
+    model_id: str
+    backend: Any
+    origin: str = "routed_specialist"   # routed_specialist | native_soren
+    is_remote: bool = False
+
+
+@dataclass(frozen=True)
+class RejectedCandidate:
+    model_id: str
+    reason: str
+
+
+@dataclass
+class RouteDecision:
+    """Explainable outcome of one routing decision.
+
+    ``origin`` and ``provenance`` state who would answer. A routed specialist
+    is never labelled as native Soren weights.
+    """
+
+    intent: str
+    category: str
+    policy: str
+    selected_backend: Optional[str]
+    origin: str                    # native_soren | routed_specialist | tool | retrieval | none
+    provenance: str
+    is_remote: bool
+    privacy_consent_required: bool
+    reasons: List[str] = field(default_factory=list)
+    rejected: List[RejectedCandidate] = field(default_factory=list)
+    benchmark_evidence: List[Dict[str, Any]] = field(default_factory=list)
+    fallback_primary: Optional[str] = None
+    requires_loading: bool = False
+    diagnostics: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def primary(self) -> Optional[str]:
+        return self.selected_backend or self.fallback_primary
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"intent": self.intent, "category": self.category, "policy": self.policy,
+                "selected_backend": self.selected_backend, "primary": self.primary,
+                "origin": self.origin, "provenance": self.provenance,
+                "is_remote": self.is_remote,
+                "privacy_consent_required": self.privacy_consent_required,
+                "reasons": list(self.reasons),
+                "rejected": [{"model_id": r.model_id, "reason": r.reason} for r in self.rejected],
+                "benchmark_evidence": list(self.benchmark_evidence),
+                "fallback_primary": self.fallback_primary,
+                "requires_loading": self.requires_loading,
+                "diagnostics": dict(self.diagnostics)}
 
 
 @dataclass
@@ -76,6 +261,7 @@ class ModelRouter:
         self.hardware = hardware
         self._foundation_diagnostics: Dict[str, str] = {}
         self._loaded_foundation: Optional[str] = None
+        self._registrations: Dict[str, BackendRegistration] = {}
         self.route_log: List[Dict[str, Any]] = []
 
     # -- planning -----------------------------------------------------------
@@ -151,8 +337,17 @@ class ModelRouter:
     def _local_foundation(self, intent: str = "general", *, required_context_tokens: int = 0) -> Optional[str]:
         from ml.model_router.selection import select_measured_backend
         records = self.registry.list_models() if self.registry is not None else []
-        selected, self._foundation_diagnostics = select_measured_backend(
-            intent, records, self.foundation_backends, self.hardware, required_context_tokens=required_context_tokens)
+        local_backends: Dict[str, Any] = {}
+        remote_excluded: Dict[str, str] = {}
+        for model_id, backend in self.foundation_backends.items():
+            if self._is_remote_backend(backend):
+                remote_excluded[model_id] = _REMOTE_CONSENT_REASON
+            else:
+                local_backends[model_id] = backend
+        selected, diagnostics = select_measured_backend(
+            intent, records, local_backends, self.hardware, required_context_tokens=required_context_tokens)
+        diagnostics.update(remote_excluded)  # never silently select a remote backend here
+        self._foundation_diagnostics = diagnostics
         return selected
 
     def load_foundation(self, model_id: str) -> Any:
@@ -202,13 +397,269 @@ class ModelRouter:
         self._loaded_foundation = model_id
         return backend
 
+    # -- Soren routing decisions (WP11) ---------------------------------------
+    def register_backend(self, model_id: str, backend: Any, *,
+                         origin: str = "routed_specialist",
+                         is_remote: Optional[bool] = None,
+                         replace: bool = False) -> BackendRegistration:
+        """Bind a backend to a registry model ID for ``route()``.
+
+        Registration is bookkeeping only; every route re-checks the registry
+        record, license evidence, hardware approval and artifact identity.
+        """
+        if not isinstance(model_id, str) or not model_id:
+            raise ValueError("model_id must be a non-empty string")
+        if origin not in {"native_soren", "routed_specialist"}:
+            raise ValueError("origin must be 'native_soren' or 'routed_specialist'")
+        if model_id in self._registrations and not replace:
+            raise ValueError(f"a backend is already registered for {model_id!r}")
+        remote = self._is_remote_backend(backend) if is_remote is None else bool(is_remote)
+        registration = BackendRegistration(model_id=model_id, backend=backend,
+                                            origin=origin, is_remote=remote)
+        self._registrations[model_id] = registration
+        return registration
+
+    def _candidate_registrations(self) -> Dict[str, BackendRegistration]:
+        candidates: Dict[str, BackendRegistration] = {}
+        for model_id, backend in self.foundation_backends.items():
+            candidates[model_id] = BackendRegistration(
+                model_id=model_id, backend=backend, origin="routed_specialist",
+                is_remote=self._is_remote_backend(backend))
+        candidates.update(self._registrations)
+        return candidates
+
+    def _backend_by_id(self, model_id: str) -> Any:
+        registration = self._registrations.get(model_id)
+        if registration is not None:
+            return registration.backend
+        return self.foundation_backends.get(model_id)
+
+    @staticmethod
+    def _is_remote_backend(backend: Any) -> bool:
+        declared = getattr(backend, "is_remote", None)
+        if isinstance(declared, bool):
+            return declared
+        metadata = getattr(backend, "metadata", None)
+        return metadata is not None and getattr(metadata, "is_local", None) is False
+
+    def route(self, text: str, *, context_tokens: int = 0, privacy_consent: bool = False,
+              load: bool = False) -> RouteDecision:
+        """Choose one backend under an explicit policy and explain the choice.
+
+        A candidate is only usable when its registry record is validated or
+        deployed, carries license evidence, is approved for the current
+        hardware, and its artifact manifest, tokenizer and identity match the
+        registry. Remote candidates additionally require ``privacy_consent``;
+        without it they are refused (or a local candidate is used instead).
+        """
+        if isinstance(context_tokens, bool) or not isinstance(context_tokens, int) or context_tokens < 0:
+            raise ValueError("context_tokens must be a non-negative integer")
+        intent = classify_intent(text)
+        category = classify_route_category(text, intent=intent, context_tokens=context_tokens)
+        policy = INTENT_POLICIES[category]
+        rejected: List[RejectedCandidate] = []
+        eligible: List[Tuple[BackendRegistration, Dict[str, Any]]] = []
+        consent_blocked: List[str] = []
+        for registration in sorted(self._candidate_registrations().values(), key=lambda r: r.model_id):
+            reason, evidence = self._evaluate_candidate(
+                registration, policy, context_tokens=context_tokens,
+                privacy_consent=privacy_consent)
+            if reason is not None:
+                rejected.append(RejectedCandidate(registration.model_id, reason))
+                if reason == _REMOTE_CONSENT_REASON:
+                    consent_blocked.append(registration.model_id)
+                continue
+            eligible.append((registration, evidence))
+        selected, settings_conflict = self._select_candidate(eligible, policy)
+        reasons: List[str] = [policy.description]
+        if settings_conflict:
+            reasons.append(settings_conflict)
+        evidence_used: List[Dict[str, Any]] = []
+        selected_registration: Optional[BackendRegistration] = None
+        if selected is not None:
+            selected_registration, selected_evidence = selected
+            if selected_evidence:
+                evidence_used.append(dict(selected_evidence))
+                reasons.append(
+                    f"selected {selected_registration.model_id}: benchmark "
+                    f"{selected_evidence['benchmark']} scored {selected_evidence['score']:.3f} "
+                    f"over {selected_evidence['sample_size']} samples")
+            else:
+                reasons.append(f"selected {selected_registration.model_id}: highest-priority "
+                               f"{selected_registration.origin} candidate that passed all gates")
+            if consent_blocked and not selected_registration.is_remote:
+                reasons.append("remote candidate(s) " + ", ".join(consent_blocked) +
+                               " were not used without privacy consent; routed locally instead")
+        else:
+            reasons.append("no registered backend passed the routing gates")
+            if rejected:
+                reasons.append(f"{len(rejected)} candidate(s) rejected; see rejected reasons")
+        fallback_primary: Optional[str] = None
+        origin: str
+        provenance: str
+        if selected_registration is not None:
+            origin = selected_registration.origin
+            if origin == "native_soren":
+                provenance = "soren-native (own weights)"
+            else:
+                provenance = f"routed-specialist (third-party foundation: {selected_registration.model_id})"
+                if selected_registration.is_remote:
+                    provenance += " via remote endpoint; privacy consent recorded"
+        else:
+            fallback_primary = policy.tool_fallback
+            if fallback_primary == "veyra-native":
+                if self.native_backend is not None:
+                    origin, provenance = "native_soren", "soren-native (own weights)"
+                    reasons.append("using the attached native Soren backend as the declared fallback")
+                else:
+                    fallback_primary = None
+                    origin, provenance = "none", "none"
+                    reasons.append("no native Soren backend is attached; no asset is invented")
+            elif fallback_primary == "veyra-retrieval":
+                origin = "retrieval"
+                provenance = "retrieved-evidence (attributed; retrieval engine required at execution)"
+                reasons.append("retrieval route requires an attached engine and returns no answer without evidence")
+            elif fallback_primary is not None:
+                origin, provenance = "tool", f"tool-assisted ({fallback_primary})"
+                reasons.append(f"deterministic route {fallback_primary} is used only when the operation is supported")
+            else:
+                origin, provenance = "none", "none"
+        is_remote = bool(selected_registration is not None and selected_registration.is_remote)
+        requires_loading = bool(selected_registration is not None
+                                and not getattr(selected_registration.backend, "loaded", False))
+        decision = RouteDecision(
+            intent=intent, category=category, policy=policy.category,
+            selected_backend=(selected_registration.model_id if selected_registration else None),
+            origin=origin, provenance=provenance, is_remote=is_remote,
+            privacy_consent_required=is_remote or bool(consent_blocked),
+            reasons=reasons, rejected=rejected, benchmark_evidence=evidence_used,
+            fallback_primary=fallback_primary, requires_loading=requires_loading,
+            diagnostics={"context_tokens": context_tokens, "privacy_consent": privacy_consent,
+                         "backend_preference": list(policy.backend_preference),
+                         "eligible": [reg.model_id for reg, _ in eligible]})
+        if load and selected_registration is not None:
+            self.load_backend(selected_registration.model_id)
+            decision.requires_loading = False
+        self.route_log.append({"ts": time.time(), "intent": intent, "category": category,
+                               "selected_backend": decision.selected_backend,
+                               "origin": decision.origin, "is_remote": decision.is_remote})
+        return decision
+
+    def _evaluate_candidate(self, registration: BackendRegistration, policy: IntentPolicy, *,
+                            context_tokens: int, privacy_consent: bool) -> Tuple[Optional[str], Dict[str, Any]]:
+        record = self.registry.get(registration.model_id) if self.registry is not None else None
+        if record is None:
+            return "model is not registered", {}
+        if record.status not in {"validated", "deployed"}:
+            return f"registry status {record.status!r} is not validated or deployed", {}
+        if registration.origin == "native_soren" and record.origin != "veyra-native":
+            return "native Soren registration points to a non-native registry record", {}
+        if registration.origin == "routed_specialist" and record.origin != "third-party":
+            return "specialist registration points to a non-third-party registry record", {}
+        if _is_missing(record.license_evidence):
+            return "license evidence is missing", {}
+        evidence = record.evaluation_results if isinstance(record.evaluation_results, dict) else {}
+        if evidence.get("hardware_approved") is not True:
+            return "hardware approval is missing", {}
+        if self.hardware is None:
+            return "current hardware profile is unknown; hardware approval cannot be verified", {}
+        if evidence.get("hardware_fingerprint") != hardware_fingerprint(self.hardware):
+            return "hardware approval does not match the current machine", {}
+        identity_reason = verify_backend_identity(record, registration.backend)
+        if identity_reason is not None:
+            return identity_reason, {}
+        required_context = max(context_tokens, policy.min_context_tokens)
+        if (isinstance(record.context_length, bool) or not isinstance(record.context_length, int)
+                or record.context_length <= 0 or record.context_length < required_context):
+            return f"context capacity is unknown or below the required {required_context} tokens", {}
+        if policy.required_capability and policy.required_capability not in (record.capabilities or []):
+            return f"capability {policy.required_capability!r} is not declared", {}
+        if registration.is_remote and not privacy_consent:
+            return _REMOTE_CONSENT_REASON, {}
+        if policy.benchmark_intent:
+            benchmark, problem = self._validated_benchmark(record, registration.backend,
+                                                           policy.benchmark_intent)
+            if problem is not None and registration.origin == "routed_specialist":
+                return problem, {}
+            return None, benchmark or {}
+        return None, {}
+
+    @staticmethod
+    def _validated_benchmark(record: Any, backend: Any, intent: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        evidence = record.evaluation_results if isinstance(record.evaluation_results, dict) else {}
+        capabilities = evidence.get("capabilities")
+        metric = capabilities.get(intent) if isinstance(capabilities, dict) else None
+        if not isinstance(metric, dict):
+            return None, "measured benchmark evidence is missing"
+        if metric.get("benchmark") != BENCHMARKS.get(intent):
+            return None, "benchmark id does not match the predeclared benchmark"
+        try:
+            manifest_digest = artifact_manifest_sha256(backend_manifest(backend))
+        except Exception:
+            return None, "benchmark evidence cannot be bound to an unreadable artifact manifest"
+        if (metric.get("artifact_sha256") != record.sha256 or metric.get("revision") != record.revision
+                or metric.get("artifact_manifest_sha256") != manifest_digest
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", str(metric.get("settings_sha256", "")))):
+            return None, "benchmark evidence is not bound to the registered artifacts"
+        score, count = metric.get("score"), metric.get("sample_size")
+        if (isinstance(score, bool) or not isinstance(score, (int, float))
+                or not math.isfinite(score) or not 0 <= score <= 1):
+            return None, "benchmark score is invalid"
+        if (isinstance(count, bool) or not isinstance(count, int) or count < MIN_SAMPLES
+                or score < MIN_SCORES[intent]):
+            return None, "benchmark is below the predeclared sample/score threshold"
+        return ({"model_id": record.model_id, "intent": intent, "benchmark": metric["benchmark"],
+                 "score": float(score), "sample_size": count,
+                 "settings_sha256": metric["settings_sha256"]}, None)
+
+    @staticmethod
+    def _select_candidate(eligible: List[Tuple[BackendRegistration, Dict[str, Any]]],
+                          policy: IntentPolicy) -> Tuple[Optional[Tuple[BackendRegistration, Dict[str, Any]]], Optional[str]]:
+        if not eligible:
+            return None, None
+        order = {origin: index for index, origin in enumerate(policy.backend_preference)}
+        settings = {ev["settings_sha256"] for _, ev in eligible if ev.get("settings_sha256")}
+        conflict = None
+        if len(settings) > 1:
+            conflict = ("benchmark settings differ between candidates; scores are not "
+                        "comparable, so policy order decides")
+        use_scores = len(settings) <= 1
+
+        def rank(item: Tuple[BackendRegistration, Dict[str, Any]]) -> Tuple[int, int, float, str]:
+            registration, evidence = item
+            score = evidence.get("score") if use_scores else None
+            return (order.get(registration.origin, len(order)),
+                    0 if score is not None else 1,
+                    -(score or 0.0),
+                    registration.model_id)
+
+        return min(eligible, key=rank), conflict
+
+    def load_backend(self, model_id: str) -> Any:
+        """Load one registered backend, unloading others first when configured."""
+        backend = self._backend_by_id(model_id)
+        if backend is None:
+            raise KeyError(f"no backend registered for {model_id!r}")
+        if self.lazy_unload_others and self._loaded_foundation and self._loaded_foundation != model_id:
+            other = self._backend_by_id(self._loaded_foundation)
+            if other is not None and hasattr(other, "unload"):
+                other.unload()
+            self._loaded_foundation = None
+        loader = getattr(backend, "load", None)
+        if not callable(loader):
+            raise TypeError(f"backend for {model_id!r} cannot be loaded")
+        loader()
+        self._loaded_foundation = model_id
+        return backend
+
     # -- execution ------------------------------------------------------------
     def answer(self, text: str, *, retrieval_engine: Any = None, memory_store: Any = None,
-               memory_owner: str = "default") -> Dict[str, Any]:
+               memory_owner: str = "default", privacy_consent: bool = False) -> Dict[str, Any]:
         """Execute the selected path, never attributing a fallback to a tool.
 
         No prompt alone authorizes code execution, image/audio inspection or an
         unspecified 3D primitive. Call the corresponding structured endpoint.
+        A remote foundation backend is never called without ``privacy_consent``.
         """
         start = time.time()
         plan = self.plan(text)
@@ -295,14 +746,17 @@ class ModelRouter:
                     route["provenance"] = "persistent-memory (user scope; caller-supplied owner is not tenant authorization)" if hits else "none (no memory found)"
             elif plan.primary.startswith("foundation:"):
                 backend = self.foundation_backends[plan.primary.split(":", 1)[1]]
-                try:
-                    result = backend.generate(text)
-                except Exception as exc:
-                    native_fallback(f"foundation generation failed: {type(exc).__name__}")
+                if self._is_remote_backend(backend) and not privacy_consent:
+                    native_fallback("remote foundation route requires explicit privacy consent; nothing was sent")
                 else:
-                    answer.update(result=result, answer=result.get("output", ""))
-                    route["executed_primary"] = plan.primary
-                    route["provenance"] = result.get("provenance", "third_party_foundation")
+                    try:
+                        result = backend.generate(text)
+                    except Exception as exc:
+                        native_fallback(f"foundation generation failed: {type(exc).__name__}")
+                    else:
+                        answer.update(result=result, answer=result.get("output", ""))
+                        route["executed_primary"] = plan.primary
+                        route["provenance"] = result.get("provenance", "third_party_foundation")
             elif plan.primary == "veyra-native":
                 native_fallback("no eligible foundation backend")
             else:
@@ -316,3 +770,53 @@ class ModelRouter:
         self.route_log.append({"ts": time.time(), "intent": plan.intent, "planned_primary": plan.primary,
                                "executed_primary": route["executed_primary"]})
         return answer
+
+
+# Structural members of services.api.model_service.ModelBackend. Duplicated as
+# a tuple so ml/ never imports the serving layer (and therefore never FastAPI).
+_MODEL_BACKEND_MEMBERS = ("metadata", "loaded", "load", "unload", "health", "ready",
+                          "count_tokens", "generate", "generate_stream")
+
+
+def register_native_soren(router: ModelRouter, registry: Any,
+                          backend_factory: Callable[[Any], Any], *,
+                          release_id: Optional[str] = None,
+                          alias: str = "default_release") -> str:
+    """Bind a native Soren registry release to a serving backend adapter.
+
+    ``backend_factory(record)`` must return an object implementing the
+    ``services.api.model_service.ModelBackend`` protocol (checked structurally,
+    so this module never imports the serving layer or FastAPI). The release is
+    resolved from ``release_id`` or, when omitted, from the registry alias
+    (``default_release`` by default). Returns the bound release ID.
+    """
+    if not isinstance(router, ModelRouter):
+        raise TypeError("router must be a ModelRouter")
+    if registry is None or not hasattr(registry, "get") or not hasattr(registry, "aliases"):
+        raise TypeError("registry must be a ModelRegistry")
+    if router.registry is None:
+        router.registry = registry
+    elif router.registry is not registry:
+        raise ValueError("router and registry must reference the same registry")
+    if release_id is None:
+        release_id = registry.aliases.get(alias)
+        if not release_id:
+            raise ValueError(f"no release id given and registry alias {alias!r} is unset")
+    record = registry.get(release_id)
+    if record is None:
+        raise KeyError(f"unknown registry release {release_id!r}")
+    if record.origin != "veyra-native":
+        raise ValueError("native Soren registration requires a veyra-native registry record")
+    if record.status not in {"validated", "deployed"}:
+        raise PermissionError(
+            f"release {release_id!r} is {record.status!r}; only validated/deployed releases may be registered")
+    backend = backend_factory(record)
+    missing = [name for name in _MODEL_BACKEND_MEMBERS if not hasattr(backend, name)]
+    if missing:
+        raise TypeError(f"backend does not implement the serving protocol; missing: {', '.join(missing)}")
+    metadata = backend.metadata
+    if getattr(metadata, "model_id", None) != release_id:
+        raise ValueError("backend metadata model_id does not match the registry release id")
+    router.register_backend(release_id, backend, origin="native_soren",
+                            is_remote=False, replace=True)
+    return release_id
