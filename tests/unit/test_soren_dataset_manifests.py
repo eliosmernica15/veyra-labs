@@ -340,21 +340,30 @@ def test_tokenizer_round_trip_with_versioned_tiny_tokenizer(tmp_path):
 
 
 def test_tokenizer_round_trip_reports_legacy_trainer_limits(tmp_path):
-    """The legacy trainer's ByteLevel(add_prefix_space=True) tokenizer is not lossless.
+    """A legacy ByteLevel(add_prefix_space=True) tokenizer is not lossless.
 
     Documented reason: it prefixes a space to text that does not start with one,
     so decoding returns that extra leading space. The check must report this,
-    never silently pass it.
+    never silently pass it. The legacy configuration is built explicitly here so
+    this test keeps guarding the checker even though ``train_tokenizer`` itself
+    was repaired to be lossless (see docs/SOREN_TOKENIZER_TRIAGE.md).
     """
     pytest.importorskip("tokenizers")
-    from ml.tokenizer.train_tokenizer import save_tokenizer, train_tokenizer
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
-    try:
-        tokenizer = train_tokenizer(_tiny_corpus(tmp_path), vocab_size=300)
-    except OSError as exc:  # e.g. no writable /tmp in the sandbox
-        pytest.skip(f"existing tokenizer trainer cannot run here: {exc}")
-    path = tmp_path / "tokenizer.json"
-    save_tokenizer(tokenizer, path)
+    tokenizer = Tokenizer(models.BPE())
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=True)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.train_from_iterator(
+        ["legacy corpus text " * 50],
+        trainer=trainers.BpeTrainer(
+            vocab_size=300,
+            special_tokens=["</s>", "<pad>", "<unk>"],
+            min_frequency=2,
+        ),
+    )
+    path = tmp_path / "legacy_tokenizer.json"
+    tokenizer.save(str(path))
 
     problems = tokenizer_round_trip(path, ["hello world"])
 
