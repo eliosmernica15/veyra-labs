@@ -1,0 +1,3 @@
+{"id": "math-sum-01", "suite": "math", "prompt": "What is 17 + 25? Reply with the number only.", "checker": {"type": "exact_match", "expected": "42"}}
+{"id": "math-product-02", "suite": "math", "prompt": "What is 6 * 7? Reply with the number only.", "checker": {"type": "numeric", "expected": 42, "tolerance": 1e-09}}
+{"id": "math-difference-03", "suite": "math", "prompt": "What is 100 - 58? Reply with the number only.", "checker": {"type": "regex", "pattern": "\\b42\\b"}}
