@@ -77,6 +77,7 @@
 | WP16/WP17 merged | 93 | 714 | 17 | 0 collection, 37 runtime (claude gateway) |
 | checkpoint 3 (WP18-WP23 merged) | 68 | 784 | 17 | 0 collection, 37 runtime (claude gateway) |
 | checkpoint 4 (WP19/WP24/WP25/WP26 merged) | 39 | 885 | 17 | 0 collection, 0 errors |
+| checkpoint 5 (WP27-WP29 merged) | 34 | 890 | 17 | 0 collection, 0 errors |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
@@ -142,8 +143,12 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 
 
 
-| WP27 | Dataset loader pickle compatibility | `feature/soren-wp27-dataset-loader` | running |
-| WP28 | Agent approval/terminal compat | `feature/soren-wp28-agent-auth` | running |
-| WP29 | DPO/post-training API compat | `feature/soren-wp29-dpo-compat` | running |
+| WP27 | Dataset loader pickle compatibility | `feature/soren-wp27-dataset-loader` | merged (`858fb2d`), safe weights-only dataset loading |
+| WP28 | Agent approval/terminal compat | `feature/soren-wp28-agent-auth` | merged (`cefcca2`), POSIX terminal security + strict approval denials |
+| WP29 | DPO/post-training API compat | `feature/soren-wp29-dpo-compat` | merged (`e10f4a7`), DPO adapter + architecture-aware checkpoints |
 
+
+
+| WP30 | Legacy ascend6 API drift | `feature/soren-wp30-ascend-api` | running |
+| WP31 | Training-validation compatibility | `feature/soren-wp31-validation-compat` | running |
 
