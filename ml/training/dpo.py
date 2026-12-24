@@ -46,19 +46,15 @@ def sequence_logprobs(
     return (token_logprobs * mask).sum(dim=-1)
 
 
-def dpo_loss(
-    policy: VeyraPrime,
-    reference: VeyraPrime,
-    batch: dict[str, torch.Tensor],
-    *,
-    beta: float = 0.1,
+def _dpo_loss_from_logprobs(
+    pi_chosen: torch.Tensor,
+    pi_rejected: torch.Tensor,
+    ref_chosen: torch.Tensor,
+    ref_rejected: torch.Tensor,
+    beta: float,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    chosen_logp = sequence_logprobs(policy, batch["chosen_ids"], batch["chosen_labels"])
-    rejected_logp = sequence_logprobs(policy, batch["rejected_ids"], batch["rejected_labels"])
-    with torch.no_grad():
-        ref_chosen = sequence_logprobs(reference, batch["chosen_ids"], batch["chosen_labels"])
-        ref_rejected = sequence_logprobs(reference, batch["rejected_ids"], batch["rejected_labels"])
-    pi_diff = chosen_logp - rejected_logp
+    """Shared DPO math for every input API: L = -log σ(β * (π_diff - ref_diff))."""
+    pi_diff = pi_chosen - pi_rejected
     ref_diff = ref_chosen - ref_rejected
     logits = beta * (pi_diff - ref_diff)
     loss = -F.logsigmoid(logits).mean()
@@ -70,6 +66,74 @@ def dpo_loss(
         "preference_accuracy": float(accuracy),
         "mean_logits": float(logits.mean().item()),
     }
+
+
+def _masked_sequence_logprobs(
+    model: VeyraPrime,
+    input_ids: torch.Tensor,
+    mask: torch.Tensor,
+) -> torch.Tensor:
+    """Sum of next-token log-probs for a legacy (B, T) token/mask pair.
+
+    ``logits[:, t]`` predicts ``input_ids[:, t + 1]``, matching
+    ``VeyraPrime.compute_loss``; ``mask[:, t + 1]`` selects supervised targets.
+    """
+    if input_ids.ndim != 2 or mask.shape != input_ids.shape:
+        raise ValueError("chosen/rejected and their masks must be matching 2D tensors")
+    logits = model(input_ids)
+    shift_logits = logits[:, :-1, :]
+    targets = input_ids[:, 1:]
+    shift_mask = mask[:, 1:].to(dtype=shift_logits.dtype)
+    log_probs = F.log_softmax(shift_logits.float(), dim=-1)
+    token_logprobs = log_probs.gather(-1, targets.unsqueeze(-1)).squeeze(-1)
+    return (token_logprobs * shift_mask).sum(dim=-1)
+
+
+def dpo_loss(
+    policy: VeyraPrime,
+    reference: VeyraPrime,
+    batch: dict[str, torch.Tensor] | torch.Tensor,
+    rejected: torch.Tensor | None = None,
+    chosen_mask: torch.Tensor | None = None,
+    rejected_mask: torch.Tensor | None = None,
+    beta: float = 0.1,
+) -> tuple[torch.Tensor, dict[str, float]] | dict[str, Any]:
+    """Compute DPO loss under both the current batch API and the legacy 6-arg API.
+
+    Current API (used by ``train_dpo``):
+        ``dpo_loss(policy, reference, batch, *, beta=0.1)`` -> ``(loss, metrics)``,
+        with ``batch`` keys ``chosen_ids``, ``chosen_labels``, ``rejected_ids``,
+        ``rejected_labels`` (-1 marks ignored positions).
+
+    Legacy API (ASCEND-5 V2 tests/callers):
+        ``dpo_loss(policy, reference, chosen, rejected, chosen_mask,
+        rejected_mask, beta=0.1)`` -> ``{"loss": ..., "accuracy": ...}``,
+        where ``chosen``/``rejected`` are (B, T) token IDs and the masks select
+        the supervised next-token positions.
+    """
+    if isinstance(batch, dict):
+        if rejected is not None or chosen_mask is not None or rejected_mask is not None:
+            raise TypeError("dpo_loss batch form does not accept extra positional tensors")
+        chosen_logp = sequence_logprobs(policy, batch["chosen_ids"], batch["chosen_labels"])
+        rejected_logp = sequence_logprobs(policy, batch["rejected_ids"], batch["rejected_labels"])
+        with torch.no_grad():
+            ref_chosen = sequence_logprobs(reference, batch["chosen_ids"], batch["chosen_labels"])
+            ref_rejected = sequence_logprobs(reference, batch["rejected_ids"], batch["rejected_labels"])
+        return _dpo_loss_from_logprobs(chosen_logp, rejected_logp, ref_chosen, ref_rejected, beta)
+
+    chosen = batch
+    if rejected is None or chosen_mask is None or rejected_mask is None:
+        raise TypeError(
+            "legacy dpo_loss requires (policy, reference, chosen, rejected, "
+            "chosen_mask, rejected_mask, beta=0.1)"
+        )
+    pi_chosen = _masked_sequence_logprobs(policy, chosen, chosen_mask)
+    pi_rejected = _masked_sequence_logprobs(policy, rejected, rejected_mask)
+    with torch.no_grad():
+        ref_chosen = _masked_sequence_logprobs(reference, chosen, chosen_mask)
+        ref_rejected = _masked_sequence_logprobs(reference, rejected, rejected_mask)
+    loss, metrics = _dpo_loss_from_logprobs(pi_chosen, pi_rejected, ref_chosen, ref_rejected, beta)
+    return {"loss": loss, "accuracy": metrics["preference_accuracy"], **metrics}
 
 
 def _load_preference_dataset(path: Path, *, vocab_size: int, context_length: int) -> dict[str, Any]:

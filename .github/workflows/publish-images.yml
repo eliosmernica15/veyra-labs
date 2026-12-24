@@ -1,0 +1,55 @@
+name: Publish Soren images
+
+# Builds and pushes the Soren training and serving images to GHCR, tagged by
+# commit SHA. Runs manually or for tags matching soren-*. No secret other than
+# the automatic GITHUB_TOKEN is used.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "soren-*"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-soren-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push ${{ matrix.image }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Dockerfile.train
+            image: soren-train
+          - dockerfile: Dockerfile.serve
+            image: soren-serve
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Resolve the SHA-tagged image reference
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.image }}:${GITHUB_SHA}"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "Publishing $image"
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Build image
+        run: |
+          docker build --file "${{ matrix.dockerfile }}" --tag "$IMAGE" .
+
+      - name: Push image
+        run: |
+          docker push "$IMAGE"

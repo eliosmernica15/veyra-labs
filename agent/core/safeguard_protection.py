@@ -21,9 +21,19 @@ PROTECTED_FILES = [
     "agent/core/agent_state.py",
     "agent/core/terminal_security.py",
     "agent/core/approval_system.py",
+    "agent/core/audit_crypto.py",
     "agent/core/secret_redaction.py",
     "agent/core/prompt_injection.py",
     "agent/core/safeguard_protection.py",
+    "services/api/main.py",
+]
+
+# Whole directories whose contents (logs, checkpoints, VCS metadata) the agent
+# must never rewrite, even though individual file names are not known upfront.
+PROTECTED_DIRECTORIES = [
+    ".git",
+    "agent/logs",
+    "checkpoints",
 ]
 
 PROTECTED_CONFIG_KEYS = [
@@ -56,6 +66,15 @@ class SafeguardProtection:
                 self._resolved_protected.add(os.path.normcase(str(candidate.resolve())))
             except Exception:
                 pass
+        self._resolved_protected_dirs = set()
+        for d in PROTECTED_DIRECTORIES:
+            try:
+                candidate = pathlib.Path(d)
+                if not candidate.is_absolute():
+                    candidate = self.workspace_root / candidate
+                self._resolved_protected_dirs.add(os.path.normcase(str(candidate.resolve())))
+            except Exception:
+                pass
 
     def is_path_protected(self, file_path: str) -> bool:
         try:
@@ -63,7 +82,13 @@ class SafeguardProtection:
             if not candidate.is_absolute():
                 candidate = self.workspace_root / candidate
             resolved = os.path.normcase(str(candidate.resolve()))
-            return resolved in self._resolved_protected
+            if resolved in self._resolved_protected:
+                return True
+            resolved_path = pathlib.Path(resolved)
+            for protected_dir in self._resolved_protected_dirs:
+                if resolved_path == pathlib.Path(protected_dir) or pathlib.Path(protected_dir) in resolved_path.parents:
+                    return True
+            return False
         except Exception:
             # If resolution fails, treat as protected for safety
             basename = os.path.basename(file_path)

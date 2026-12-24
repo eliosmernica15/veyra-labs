@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from tokenizers.decoders import DecodeStream
 
 from integrations.claude_desktop.config import GatewaySettings
 from integrations.claude_desktop.protocol import MessagesRequest, render_prompt
 from ml.path_utils import resolve_portable_path
+from ml.tokenizer.artifacts import sha256_file
 from ml.tokenizer.train_tokenizer import load_tokenizer, tokenizer_sha256
-from ml.training.checkpoint import load_checkpoint, sha256_file
+from ml.training.checkpoint import load_checkpoint
 
 logger = logging.getLogger("veyra.claude_gateway")
 
@@ -218,7 +218,6 @@ class Generation:
         self.request = request
         self.output_ids: list[int] = []  # excludes EOS, which is never rendered
         self.output_tokens = 0  # includes EOS and tokens containing stop strings
-        self.decoder = DecodeStream(skip_special_tokens=True)
         self.raw_stream = ""
         self.stop_filter = StopFilter(request.stops)
         self.finished = False
@@ -259,13 +258,19 @@ class Generation:
         text, stop = "", None
         if not eos:
             self.output_ids.append(token)
-            chunk = self.decoder.step(self.engine.tokenizer, token) or ""
-            self.raw_stream += chunk
+            # Decode the accepted prefix and emit only the delta. Decoding the
+            # full prefix (instead of tokenizers.DecodeStream) is exact for
+            # every tokenizer and avoids decoder-internal panics on repeated
+            # tokens; text is never retracted once streamed.
+            decoded = self.engine.tokenizer.decode(self.output_ids, skip_special_tokens=True)
+            if not decoded.startswith(self.raw_stream):
+                raise DecodeError("incremental decoder output is not a prefix of the final decode")
+            chunk = decoded[len(self.raw_stream):]
+            self.raw_stream = decoded
             text, stop = self.stop_filter.feed(chunk)
 
         reason = "stop_sequence" if stop is not None else None
         if reason is None and (eos or self.output_tokens >= self.request.budget):
-            # DecodeStream buffers an incomplete UTF-8 tail and has no flush.
             # Append only a verified prefix remainder; never retract SSE text.
             decoded = self.engine.tokenizer.decode(self.output_ids, skip_special_tokens=True)
             if not decoded.startswith(self.raw_stream):

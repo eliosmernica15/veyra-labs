@@ -63,7 +63,7 @@ def test_tokenizer_train_encode_decode():
     with tempfile.NamedTemporaryFile(suffix=".txt", delete=False, mode="w") as f:
         f.write("The quick brown fox jumps over the lazy dog. " * 10)
         raw_path = Path(f.name)
-    tok = train_tokenizer(raw_path, vocab_size=32, allow_synthetic=True)
+    tok = train_tokenizer(raw_path, vocab_size=512, allow_synthetic=True)
     encoding = tok.encode("The quick brown fox")
     assert len(encoding.ids) > 0
     decoded = tok.decode(encoding.ids)

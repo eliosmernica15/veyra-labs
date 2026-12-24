@@ -38,23 +38,41 @@ class Config:
         use_moe: bool = False,
         moe_num_experts: int = 4,
         moe_top_k: int = 2,
+        positional_encoding: str = "rope",
+        normalization: str = "rmsnorm",
+        feed_forward_type: str = "swiglu",
+        architecture_version: str | None = None,
     ):
         if architecture not in ("legacy", "veyra005", "veyra006"):
             raise ValueError(f"Unsupported architecture: {architecture!r}")
+        if positional_encoding not in ("rope", "rotary", "learned"):
+            raise ValueError(f"Unsupported positional_encoding: {positional_encoding!r}")
+        if normalization not in ("rmsnorm", "layernorm"):
+            raise ValueError(f"Unsupported normalization: {normalization!r}")
+        if feed_forward_type not in ("swiglu", "gelu"):
+            raise ValueError(f"Unsupported feed_forward_type: {feed_forward_type!r}")
+        if not 0.0 <= dropout < 1.0:
+            raise ValueError("dropout must be in [0, 1)")
         self.vocab_size = vocab_size
         self.context_length = context_length
         self.embed_dim = embed_dim
         self.num_layers = num_layers
         self.num_heads = num_heads
         self.hidden_dim = hidden_dim
+        if embed_dim % num_heads != 0:
+            raise ValueError(f"embed_dim ({embed_dim}) must be divisible by num_heads ({num_heads})")
         self.head_dim = embed_dim // num_heads
-        assert self.head_dim * num_heads == embed_dim, "embed_dim must divide evenly by num_heads"
+        if positional_encoding in ("rope", "rotary") and self.head_dim % 2 != 0:
+            raise ValueError("RoPE requires an even attention head dimension")
         self.dropout = dropout
         self.device = torch.device(device) if device != "cpu" else torch.device("cpu")
         self.architecture = architecture
         self.num_kv_heads = num_kv_heads if num_kv_heads is not None else num_heads
         if self.num_heads % self.num_kv_heads != 0:
-            raise ValueError("num_heads must be divisible by num_kv_heads")
+            raise ValueError(
+                f"num_heads ({self.num_heads}) must be a multiple of num_kv_heads "
+                f"({self.num_kv_heads}); num_kv_heads must be a divisor of num_heads"
+            )
         self.rope_base = rope_base
         if rope_scale <= 0:
             raise ValueError("rope_scale must be positive")
@@ -68,10 +86,28 @@ class Config:
                 raise ValueError("moe_num_experts must be >= 2 when MoE is enabled")
             if not 1 <= moe_top_k <= moe_num_experts:
                 raise ValueError("moe_top_k must be in [1, moe_num_experts]")
+        # Backward-compatible component fields from the original Veyra Prime API.
+        # For the legacy architecture they select the block layout; for the
+        # versioned presets they are retained as metadata.
+        self.positional_encoding = "rope" if positional_encoding == "rotary" else positional_encoding
+        self.normalization = normalization
+        self.feed_forward_type = feed_forward_type
+        if architecture_version is None:
+            architecture_version = {
+                "legacy": "veyra-prime-0.2",
+                "veyra005": "veyra-005",
+                "veyra006": "veyra-006-moe",
+            }[architecture]
+        self.architecture_version = architecture_version
 
     @property
     def is_modern(self) -> bool:
         return self.architecture in MODERN_ARCHITECTURES
+
+    @property
+    def arch_version(self) -> str:
+        """Alias used by V2 tooling that inspects ``config.arch_version``."""
+        return self.architecture_version
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -90,6 +126,10 @@ class Config:
             "use_moe": self.use_moe,
             "moe_num_experts": self.moe_num_experts,
             "moe_top_k": self.moe_top_k,
+            "positional_encoding": self.positional_encoding,
+            "normalization": self.normalization,
+            "feed_forward_type": self.feed_forward_type,
+            "architecture_version": self.architecture_version,
         }
 
     @classmethod
@@ -98,12 +138,28 @@ class Config:
             "vocab_size", "context_length", "embed_dim", "num_layers", "num_heads",
             "hidden_dim", "dropout", "device", "architecture", "num_kv_heads",
             "rope_base", "rope_scale", "tie_embeddings", "use_moe",
-            "moe_num_experts", "moe_top_k",
+            "moe_num_experts", "moe_top_k", "positional_encoding", "normalization",
+            "feed_forward_type", "architecture_version",
         }
         kwargs = {key: data[key] for key in known if key in data}
+        if "arch_version" in data and "architecture_version" not in kwargs:
+            kwargs["architecture_version"] = data["arch_version"]
         # Old checkpoints omit architecture → legacy path for Veyra-000…004
         kwargs.setdefault("architecture", "legacy")
         return cls(**kwargs)
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        data: dict[str, Any],
+        state_dict_keys: list[str] | None = None,
+    ) -> "Config":
+        """Rebuild a Config from checkpoint metadata, inferring the layout
+        of pre-refactor checkpoints from their parameter names."""
+        payload = dict(data)
+        if state_dict_keys:
+            payload.update(infer_component_config(state_dict_keys))
+        return cls.from_dict(payload)
 
     def param_estimate(self) -> int:
         if self.is_modern:
@@ -125,15 +181,45 @@ class Config:
             layer = attn + ffn + norms
             head = 0 if self.tie_embeddings else self.embed_dim * self.vocab_size
             return emb + self.num_layers * layer + self.embed_dim + head  # + final norm
-        emb = self.vocab_size * self.embed_dim
-        layer = (
-            4 * (self.embed_dim * self.embed_dim)
-            + self.embed_dim * self.hidden_dim
-            + self.hidden_dim * self.embed_dim
-            + 2 * self.embed_dim
-        )
-        head = self.embed_dim * self.vocab_size
-        return emb + self.num_layers * layer + head
+        # Legacy/component layout (mirrors VeyraPrime exactly).
+        embed = self.embed_dim
+        emb = self.vocab_size * embed
+        pos = self.context_length * embed if self.positional_encoding == "learned" else 0
+        norm = 2 * embed if self.normalization == "layernorm" else embed
+        attn = 4 * embed * embed  # fused qkv + output projection, no bias
+        if self.feed_forward_type == "gelu":
+            ffn = embed * self.hidden_dim + self.hidden_dim  # up + bias
+            ffn += self.hidden_dim * embed + embed  # down + bias
+        else:
+            ffn = 3 * embed * self.hidden_dim  # SwiGLU gate/up/down
+        layer = 2 * norm + attn + ffn
+        head = 0 if self.tie_embeddings else embed * self.vocab_size
+        return emb + pos + self.num_layers * layer + norm + head
+
+
+def infer_component_config(state_dict_keys: list[str]) -> dict[str, str]:
+    """Infer legacy component choices from saved parameter names.
+
+    Checkpoints written before ``positional_encoding`` / ``normalization`` /
+    ``feed_forward_type`` were stored in metadata still contain the module
+    names that identify the layout (``pos_embed`` vs ``attn.rope``,
+    ``ln1.bias`` vs a weight-only RMSNorm, ``ffn.net`` vs ``ffn.gate_proj``).
+    """
+    keys = [str(key) for key in state_dict_keys]
+    inferred: dict[str, str] = {}
+    if any(key == "pos_embed.weight" or key.endswith(".pos_embed.weight") for key in keys):
+        inferred["positional_encoding"] = "learned"
+    elif any(".rope." in key for key in keys):
+        inferred["positional_encoding"] = "rope"
+    if any(key.endswith(".ln1.bias") or key == "ln_final.bias" for key in keys):
+        inferred["normalization"] = "layernorm"
+    elif any(key.endswith(".ln1.weight") or key == "ln_final.weight" for key in keys):
+        inferred["normalization"] = "rmsnorm"
+    if any(".ffn.net." in key for key in keys):
+        inferred["feed_forward_type"] = "gelu"
+    elif any(".ffn.gate_proj" in key for key in keys):
+        inferred["feed_forward_type"] = "swiglu"
+    return inferred
 
 
 class RMSNorm(nn.Module):
@@ -157,6 +243,7 @@ class RotaryPositionalEmbedding(nn.Module):
         max_len: int = 2048,
         base: float = 10000.0,
         scale: float = 1.0,
+        persistent_inv_freq: bool = False,
     ):
         super().__init__()
         if head_dim % 2 != 0:
@@ -164,7 +251,9 @@ class RotaryPositionalEmbedding(nn.Module):
         if scale <= 0:
             raise ValueError("RoPE scale must be positive")
         inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
+        # Historical Veyra Prime checkpoints stored inv_freq; keep it
+        # persistent for the legacy layout so those checkpoints load strictly.
+        self.register_buffer("inv_freq", inv_freq, persistent=persistent_inv_freq)
         self.scale = float(scale)
         self.max_len = max_len
         self._build_cache(max_len)
@@ -199,7 +288,11 @@ def _apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.
 
 
 class CausalSelfAttention(nn.Module):
-    """Legacy multi-head attention (no RoPE; positions via learnable embeddings)."""
+    """Veyra Prime multi-head attention with fused QKV.
+
+    Supports both the original learned-position layout and the pre-refactor
+    RoPE variant, plus KV caching for incremental decoding.
+    """
 
     def __init__(self, config: Config):
         super().__init__()
@@ -210,8 +303,25 @@ class CausalSelfAttention(nn.Module):
         self.proj = nn.Linear(config.embed_dim, config.embed_dim, bias=False)
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
+        self.rope = (
+            RotaryPositionalEmbedding(
+                self.head_dim,
+                max_len=max(1024, config.context_length),
+                base=config.rope_base,
+                scale=config.rope_scale,
+                persistent_inv_freq=True,
+            )
+            if config.positional_encoding == "rope"
+            else None
+        )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         B, T, C = x.shape
         qkv = self.qkv(x)
         q, k, v = qkv.split(C, dim=-1)
@@ -219,9 +329,30 @@ class CausalSelfAttention(nn.Module):
         k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
         v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
 
-        mask = torch.triu(torch.ones(T, T, device=x.device), diagonal=1).bool()
+        if self.rope is not None:
+            offset = 0 if past_kv is None else past_kv[0].shape[-2]
+            q = self.rope(q, position_offset=offset)
+            k = self.rope(k, position_offset=offset)
+
+        if past_kv is not None:
+            k = torch.cat([past_kv[0], k], dim=-2)
+            v = torch.cat([past_kv[1], v], dim=-2)
+        present = (k, v) if use_cache else None
+
+        key_len = k.shape[-2]
+        mask: torch.Tensor | None
+        if T == key_len:
+            mask = torch.triu(torch.ones(T, key_len, device=x.device), diagonal=1).bool()
+        elif T == 1:
+            mask = None  # cached decode: one query attends to every past key
+        else:
+            q_pos = torch.arange(key_len - T, key_len, device=x.device)
+            k_pos = torch.arange(key_len, device=x.device)
+            mask = k_pos.unsqueeze(0) > q_pos.unsqueeze(1)
+
         scores = (q @ k.transpose(-2, -1)) * self.scale
-        scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
+        if mask is not None:
+            scores = scores.masked_fill(mask.unsqueeze(0).unsqueeze(0), float("-inf"))
         attn = F.softmax(scores, dim=-1)
         attn = self.attn_dropout(attn)
 
@@ -229,7 +360,7 @@ class CausalSelfAttention(nn.Module):
         out = out.transpose(1, 2).contiguous().view(B, T, C)
         out = self.proj(out)
         out = self.resid_dropout(out)
-        return out
+        return out, present
 
 
 class GroupedQueryAttention(nn.Module):
@@ -399,10 +530,14 @@ class TransformerBlock(nn.Module):
             else:
                 self.ffn = SwiGLU(config.embed_dim, config.hidden_dim, config.dropout)
         else:
-            self.ln1 = nn.LayerNorm(config.embed_dim)
+            norm_cls = nn.LayerNorm if config.normalization == "layernorm" else RMSNorm
+            self.ln1 = norm_cls(config.embed_dim)
             self.attn = CausalSelfAttention(config)
-            self.ln2 = nn.LayerNorm(config.embed_dim)
-            self.ffn = FeedForward(config.embed_dim, config.hidden_dim, config.dropout)
+            self.ln2 = norm_cls(config.embed_dim)
+            if config.feed_forward_type == "gelu":
+                self.ffn = FeedForward(config.embed_dim, config.hidden_dim, config.dropout)
+            else:
+                self.ffn = SwiGLU(config.embed_dim, config.hidden_dim, config.dropout)
 
     def forward(
         self,
@@ -411,14 +546,10 @@ class TransformerBlock(nn.Module):
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         use_cache: bool = False,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-        if self.is_modern:
-            attn_out, present = self.attn(self.ln1(x), past_kv=past_kv, use_cache=use_cache)
-            x = x + attn_out
-            x = x + self.ffn(self.ln2(x))
-            return x, present
-        x = x + self.attn(self.ln1(x))
+        attn_out, present = self.attn(self.ln1(x), past_kv=past_kv, use_cache=use_cache)
+        x = x + attn_out
         x = x + self.ffn(self.ln2(x))
-        return x, None
+        return x, present
 
 
 class VeyraPrime(nn.Module):
@@ -430,12 +561,12 @@ class VeyraPrime(nn.Module):
             config = Config()
         self.config = config
         self.tok_embed = nn.Embedding(config.vocab_size, config.embed_dim)
-        if config.architecture == "legacy":
+        if config.architecture == "legacy" and config.positional_encoding == "learned":
             self.pos_embed = nn.Embedding(config.context_length, config.embed_dim)
         else:
             self.pos_embed = None
         self.blocks = nn.ModuleList([TransformerBlock(config) for _ in range(config.num_layers)])
-        if config.is_modern:
+        if config.is_modern or config.normalization == "rmsnorm":
             self.ln_final = RMSNorm(config.embed_dim)
         else:
             self.ln_final = nn.LayerNorm(config.embed_dim)
@@ -456,8 +587,8 @@ class VeyraPrime(nn.Module):
     def forward(
         self,
         idx: torch.Tensor,
-        *,
         past_key_values: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        *,
         use_cache: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
         B, T = idx.shape
@@ -465,7 +596,7 @@ class VeyraPrime(nn.Module):
             f"Sequence length {T} exceeds max {self.config.context_length}"
         )
         tok_emb = self.tok_embed(idx)
-        if self.config.architecture == "legacy":
+        if self.pos_embed is not None:
             past_len = 0 if past_key_values is None else past_key_values[0][0].shape[-2]
             pos = torch.arange(past_len, past_len + T, device=idx.device).unsqueeze(0).expand(B, T)
             if past_len + T > self.config.context_length:
@@ -494,6 +625,7 @@ class VeyraPrime(nn.Module):
         temperature: float = 1.0,
         top_k: int | None = 50,
         top_p: float = 1.0,
+        repetition_penalty: float = 1.0,
         seed: int | None = None,
         eos_token_id: int | None = None,
         pad_token_id: int | None = None,
@@ -506,6 +638,7 @@ class VeyraPrime(nn.Module):
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             seed=seed,
             eos_token_id=eos_token_id,
             pad_token_id=pad_token_id,
@@ -521,23 +654,31 @@ class VeyraPrime(nn.Module):
         temperature: float = 1.0,
         top_k: int | None = 50,
         top_p: float = 1.0,
+        repetition_penalty: float = 1.0,
         seed: int | None = None,
         eos_token_id: int | None = None,
         pad_token_id: int | None = None,
         use_cache: bool = True,
-    ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
-        """Yield (next_token, full_sequence) after each decoding step."""
-        yield from self._generate_tokens(
+    ) -> Iterator[torch.Tensor] | Iterator[tuple[torch.Tensor, torch.Tensor]]:
+        """Yield decoding steps.
+
+        The legacy layout yields the sampled token; the modern presets keep
+        the historical ``(next_token, full_sequence)`` pairs used by cache
+        aware consumers.
+        """
+        for next_token, full in self._generate_tokens(
             idx,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
             top_k=top_k,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             seed=seed,
             eos_token_id=eos_token_id,
             pad_token_id=pad_token_id,
             use_cache=use_cache,
-        )
+        ):
+            yield (next_token, full) if self.config.is_modern else next_token
 
     def _generate_tokens(
         self,
@@ -547,13 +688,23 @@ class VeyraPrime(nn.Module):
         temperature: float,
         top_k: int | None,
         top_p: float,
+        repetition_penalty: float,
         seed: int | None,
         eos_token_id: int | None,
         pad_token_id: int | None,
         use_cache: bool,
     ) -> Iterator[tuple[torch.Tensor, torch.Tensor]]:
+        if not 0.0 < top_p <= 1.0:
+            raise ValueError("top_p must be in (0, 1]")
+        if repetition_penalty < 1.0:
+            raise ValueError("repetition_penalty must be >= 1.0")
         if temperature <= 0:
             raise ValueError("temperature must be greater than zero")
+        if idx.shape[1] + max_new_tokens > self.config.context_length:
+            raise ValueError(
+                f"Prompt length {idx.shape[1]} plus max_new_tokens {max_new_tokens} "
+                f"exceeds context length {self.config.context_length}"
+            )
         if eos_token_id is not None and not 0 <= eos_token_id < self.config.vocab_size:
             raise ValueError(f"eos_token_id must be in [0, {self.config.vocab_size})")
         if pad_token_id is not None and not 0 <= pad_token_id < self.config.vocab_size:
@@ -581,6 +732,13 @@ class VeyraPrime(nn.Module):
             else:
                 logits = self.forward(idx_cond)
             logits = logits[:, -1, :] / temperature
+            if repetition_penalty != 1.0:
+                for b in range(idx.size(0)):
+                    seen = torch.unique(idx[b])
+                    values = logits[b, seen]
+                    logits[b, seen] = torch.where(
+                        values > 0, values / repetition_penalty, values * repetition_penalty
+                    )
             if top_k is not None and top_k > 0:
                 v = logits.size(-1)
                 k_actual = min(top_k, v)

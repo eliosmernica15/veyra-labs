@@ -9,18 +9,19 @@ import math
 import time
 import logging
 from pathlib import Path
-import pickle
 import random
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 import torch
 from tokenizers import Tokenizer
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 
+from ml.data.serialization import load_dataset
 from ml.models.loader import detect_architecture, save_safetensors_checkpoint
 from ml.models.transformer import VeyraPrime, Config
 from ml.models.veyra005 import Veyra005Config, Veyra005ForCausalLM
+from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
 from ml.path_utils import portable_path_string, resolve_portable_path
 from ml.training.experiment_tracker import ExperimentTracker
 from ml.training.schedulers import WarmupCosineScheduler
@@ -124,6 +125,20 @@ def _save_checkpoint_exclusive(path: Path, state: dict[str, Any]) -> None:
         torch.save(state, checkpoint_file)
 
 
+def _abort_nonfinite(
+    message: str,
+    output_dir: Path,
+    last_good_state: dict[str, Any] | None,
+) -> NoReturn:
+    """Preserve the last good checkpoint (if any) and abort with a FloatingPointError."""
+    if last_good_state is not None:
+        abort_path = output_dir / "checkpoint_last_good.pt"
+        if not abort_path.exists():
+            _save_checkpoint_exclusive(abort_path, last_good_state)
+        raise FloatingPointError(f"{message}; saved {abort_path}")
+    raise FloatingPointError(f"{message}; no prior good checkpoint")
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -161,7 +176,7 @@ def train(
     early_stop_patience: int | None = None,
     gradient_checkpointing: bool = False,
     model_config: Config | None = None,
-    architecture_config: Optional[Veyra005Config | Config] = None,
+    architecture_config: Optional[Veyra005Config | Veyra007Config | Config] = None,
     save_safetensors: bool = False,
     experiment_tracker: Optional[ExperimentTracker] = None,
     precision: str = "fp32",
@@ -246,6 +261,7 @@ def train(
 
     # Load or initialize model using dataset vocab size
     scheduler_state = None
+    data_rng_state = None
     best_val_loss = float("inf")
     best_step = 0
     patience_left = early_stop_patience
@@ -254,9 +270,9 @@ def train(
         logger.info(f"Resuming from checkpoint: {resume_from}")
         state = torch.load(str(resume_from), weights_only=False, map_location="cpu")
         config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
-        _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         optimizer_state = state.get("optimizer_state_dict", None)
         scheduler_state = state.get("scheduler_state_dict")
+        data_rng_state = state.get("data_rng_state")
         use_warmup_cosine = isinstance(scheduler_state, dict) and "total_steps" in scheduler_state
         completed_steps = state.get("step", 0)
         tokens_seen = state.get("meaningful_tokens_seen", 0)
@@ -270,20 +286,23 @@ def train(
         logger.info(f"Loading model from {model_path}")
         state = torch.load(str(model_path), weights_only=False, map_location="cpu")
         config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
-        _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         optimizer_state = None
         completed_steps = 0
     elif architecture_config is not None:
         logger.info("Initializing model from architecture_config.")
+        from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
         config = architecture_config
-        if isinstance(config, Veyra005Config):
+        if isinstance(config, (Veyra005Config, Veyra007Config)):
             from ml.training.hardware import HardwareInspector
             feasibility = HardwareInspector.check_training_feasibility(
                 config, batch_size=batch_size, precision=precision, requested_device=str(DEVICE)
             )
             if not feasibility["feasible"]:
                 raise RuntimeError(f"Hardware feasibility check rejected training config: {feasibility['reason']}")
-            model = Veyra005ForCausalLM(config)
+            if isinstance(config, Veyra007Config):
+                model = Veyra007ForCausalLM(config)
+            else:
+                model = Veyra005ForCausalLM(config)
             use_warmup_cosine = True
         else:
             model = VeyraPrime(config)
@@ -320,6 +339,10 @@ def train(
         optimizer_state = None
         completed_steps = 0
 
+    # Dataset tokenizer fingerprint (and checkpoint tokenizer agreement, when loading
+    # from a checkpoint) must be verified for every training mode, including scratch runs.
+    tokenizer_check_state = state if (resume_from is not None or model_path is not None) else {}
+    _validate_checkpoint_tokenizer(tokenizer_check_state, tokenizer_path, training_data, vocab_size)
     if config.vocab_size != vocab_size:
         raise ValueError("Checkpoint and training dataset vocabularies do not match")
     if config.context_length != config_hint:
@@ -400,9 +423,13 @@ def train(
 
     start_time = time.time()
     rng = random.Random(seed)
+    if data_rng_state is not None:
+        # Exact resume: continue the data-order stream where the checkpoint left off.
+        rng.setstate(data_rng_state)
     last_good_state: dict[str, Any] | None = None
     stopped_early = False
     last_global_step = completed_steps
+    grad_norm: float | None = None
     for step in range(completed_steps, completed_steps + steps):
         microbatches: list[tuple[torch.Tensor, torch.Tensor, int]] = []
         for _ in range(accumulation_steps):
@@ -426,9 +453,19 @@ def train(
                 loss = model.compute_loss((x_batch, y_batch))
                 (loss * (target_count / step_target_count)).backward()
             loss_total += float(loss.item()) * target_count
+        loss_val = loss_total / step_target_count
+        if not math.isfinite(loss_val):
+            logger.error("NaN/Inf loss at step %s — aborting and preserving last good checkpoint", step + 1)
+            _abort_nonfinite(f"Nonfinite training loss at step {step + 1}", output_dir, last_good_state)
         if use_amp:
             scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip))
+        if not math.isfinite(grad_norm):
+            logger.error("NaN/Inf gradient at step %s — aborting and preserving last good checkpoint", step + 1)
+            _abort_nonfinite(
+                f"Nonfinite gradient at step {step + 1} (grad_norm={grad_norm})",
+                output_dir, last_good_state,
+            )
         if use_amp:
             scaler.step(optimizer)
             scaler.update()
@@ -436,15 +473,6 @@ def train(
             optimizer.step()
         scheduler.step()
         total_optimizer_steps += 1
-        loss_val = loss_total / step_target_count
-        if not math.isfinite(loss_val):
-            logger.error("NaN/Inf loss at step %s — aborting and preserving last good checkpoint", step + 1)
-            if last_good_state is not None:
-                abort_path = output_dir / "checkpoint_last_good.pt"
-                if not abort_path.exists():
-                    _save_checkpoint_exclusive(abort_path, last_good_state)
-                raise RuntimeError(f"Training aborted due to non-finite loss at step {step + 1}; saved {abort_path}")
-            raise RuntimeError(f"Training aborted due to non-finite loss at step {step + 1}; no prior good checkpoint")
         losses.append(loss_val)
         tokens_seen += step_target_count
         global_step = step + 1
@@ -454,11 +482,9 @@ def train(
             validation_loss = evaluate(model, validation_samples, device=device)
             if not math.isfinite(validation_loss):
                 logger.error("NaN/Inf validation loss at step %s — aborting", global_step)
-                if last_good_state is not None:
-                    abort_path = output_dir / "checkpoint_last_good.pt"
-                    if not abort_path.exists():
-                        _save_checkpoint_exclusive(abort_path, last_good_state)
-                raise RuntimeError(f"Training aborted due to non-finite validation loss at step {global_step}")
+                _abort_nonfinite(
+                    f"Nonfinite validation loss at step {global_step}", output_dir, last_good_state,
+                )
             val_losses.append({"step": global_step, "loss": validation_loss})
             if validation_loss < best_val_loss:
                 best_val_loss = validation_loss
@@ -470,6 +496,7 @@ def train(
                     train_file_sha256, validation_file_sha256, loss_val, use_amp, device,
                     start_time, accumulation_steps, seed, resume_from or model_path,
                     scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
+                    gradient_norm=grad_norm, data_rng_state=rng.getstate(),
                 )
                 if best_path.exists():
                     best_path.unlink()
@@ -487,11 +514,13 @@ def train(
         if (step + 1) % max(1, steps // 10) == 0 or step == completed_steps:
             elapsed = time.time() - start_time
             current_lr = optimizer.param_groups[0]["lr"]
+            tokens_per_second = tokens_seen / elapsed if elapsed > 0 else 0.0
             logger.info(
                 f"Step {global_step} - loss: {loss_val:.4f} - validation: "
                 f"{validation_loss if validation_loss is not None else 'not scheduled'} "
                 f"- lr: {current_lr:.6g} "
                 f"- supervised_tokens_seen: {tokens_seen} "
+                f"- tokens/sec: {tokens_per_second:.1f} "
                 f"- optimizer_steps: {total_optimizer_steps} - elapsed: {elapsed:.1f}s"
             )
 
@@ -501,6 +530,7 @@ def train(
             train_file_sha256, validation_file_sha256, loss_val, use_amp, device,
             start_time, accumulation_steps, seed, resume_from or model_path,
             scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
+            gradient_norm=grad_norm, data_rng_state=rng.getstate(),
         )
         last_good_state = step_state
 
@@ -520,6 +550,7 @@ def train(
             train_file_sha256, validation_file_sha256, losses[-1], use_amp, device,
             start_time, accumulation_steps, seed, resume_from or model_path,
             scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
+            gradient_norm=grad_norm, data_rng_state=rng.getstate(),
         ))
     if save_safetensors and losses:
         final_state = _checkpoint_state(
@@ -528,10 +559,11 @@ def train(
             train_file_sha256, validation_file_sha256, losses[-1], use_amp, device,
             start_time, accumulation_steps, seed, resume_from or model_path,
             scheduler=scheduler, best_val_loss=best_val_loss, best_step=best_step,
+            gradient_norm=grad_norm, data_rng_state=rng.getstate(),
         )
         meta_clean = {
             k: v for k, v in final_state.items()
-            if k not in ("model_state_dict", "optimizer_state_dict", "scheduler_state_dict")
+            if k not in ("model_state_dict", "optimizer_state_dict", "scheduler_state_dict", "data_rng_state")
         }
         if isinstance(meta_clean.get("config"), dict) and "architecture_version" not in meta_clean["config"]:
             meta_clean["architecture_version"] = getattr(config, "architecture_version", "veyra-004")
@@ -582,11 +614,12 @@ def train(
 
 
 def _read_dataset(path: Path) -> dict[str, Any]:
-    with path.open("rb") as data_file:
-        dataset = pickle.load(data_file)
-    if not isinstance(dataset, dict) or not isinstance(dataset.get("samples"), list):
-        raise ValueError(f"{path} must contain a dictionary with a samples list")
-    return dataset
+    """Load a repo-generated weights-only .pt dataset via the shared safe loader.
+
+    Legacy pickle.dump datasets are rejected by default (they can execute code);
+    convert trusted ones explicitly with scripts/convert_legacy_dataset.py first.
+    """
+    return load_dataset(path)
 
 
 def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_length: int) -> Config:
@@ -595,7 +628,7 @@ def _config_from_checkpoint(state: dict[str, Any], vocab_size: int, context_leng
         raise ValueError("Checkpoint has no model configuration")
     payload = dict(config_data)
     payload.setdefault("architecture", "legacy")
-    config = Config.from_dict(payload)
+    config = Config.from_checkpoint(payload, list(state.get("model_state_dict", {}).keys()))
     if config.vocab_size != vocab_size:
         raise ValueError("Checkpoint and dataset vocabularies do not match")
     if config.context_length != context_length:
@@ -613,12 +646,30 @@ def _build_model_from_checkpoint_state(
         raise ValueError("Checkpoint has no model configuration")
     sd = state["model_state_dict"]
     explicit_arch = str(config_data.get("architecture_version", "")).lower()
-    if explicit_arch.startswith(("veyra-005", "veyra-006")):
+    if explicit_arch.startswith(("veyra-005", "veyra-006", "veyra-007", "veyra-008")):
         arch = explicit_arch
     elif explicit_arch:
         arch = "veyra-004"
     else:
         arch = detect_architecture(config_data, list(sd.keys()))
+    if arch.startswith(("veyra-007", "veyra-008")):
+        cfg7 = Veyra007Config.from_dict(config_data)
+        if cfg7.vocab_size != vocab_size:
+            raise ValueError("Checkpoint and dataset vocabularies do not match")
+        if cfg7.context_length != context_length:
+            raise ValueError("Checkpoint and dataset context lengths do not match")
+        m7 = Veyra007ForCausalLM(cfg7)
+        missing, unexpected = m7.load_state_dict(sd, strict=False)
+        if cfg7.tie_word_embeddings:
+            m7.lm_head.weight = m7.tok_embed.weight
+        # Tied embeddings may legitimately be absent from deduplicated checkpoints; anything else is a config mismatch.
+        allowed_missing = {"tok_embed.weight", "lm_head.weight"} if cfg7.tie_word_embeddings else set()
+        if unexpected or set(missing) - allowed_missing:
+            raise ValueError(
+                "Checkpoint state does not match the veyra-007 model configuration: "
+                f"missing={sorted(set(missing) - allowed_missing)[:5]} unexpected={sorted(unexpected)[:5]}"
+            )
+        return cfg7, m7
     if arch.startswith("veyra-005") or arch.startswith("veyra-006"):
         cfg5 = Veyra005Config.from_dict(config_data)
         if cfg5.vocab_size != vocab_size:
@@ -656,7 +707,7 @@ def _validate_checkpoint_tokenizer(
         tokenizer_file = resolve_portable_path(tokenizer_path)
         actual_hash = _sha256_file(tokenizer_file)
         if dataset_hash and actual_hash != dataset_hash:
-            raise ValueError("Training dataset tokenizer hash does not match the tokenizer file")
+            raise ValueError("Training dataset tokenizer fingerprint does not match the tokenizer file")
         if checkpoint_hash and actual_hash != checkpoint_hash:
             raise ValueError("Checkpoint tokenizer hash does not match the tokenizer file")
         tokenizer = Tokenizer.from_file(str(tokenizer_file))
@@ -690,16 +741,26 @@ def _checkpoint_state(
     scheduler: Any = None,
     best_val_loss: float = float("inf"),
     best_step: int = 0,
+    gradient_norm: float | None = None,
+    data_rng_state: Any = None,
 ) -> dict[str, Any]:
     cfg_payload = config.to_dict() if hasattr(config, "to_dict") else {"architecture": "legacy"}
+    elapsed = time.time() - start_time
     return {
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "lr_schedule": (
+            "warmup_cosine" if isinstance(scheduler, WarmupCosineScheduler)
+            else "cosine_warmup_lambda"
+        ) if scheduler is not None else None,
         "step": step,
         "optimizer_steps": optimizer_steps,
         "tokens_seen": meaningful_tokens_seen,
         "meaningful_tokens_seen": meaningful_tokens_seen,
+        "tokens_per_second": meaningful_tokens_seen / elapsed if elapsed > 0 else 0.0,
+        "gradient_norm": gradient_norm,
+        "data_rng_state": data_rng_state,
         "config": cfg_payload,
         "tokenizer_path": portable_path_string(tokenizer_path),
         "tokenizer_sha256": training_data.get("tokenizer_sha256"),

@@ -46,6 +46,7 @@ class AgentLoop:
         self.context = context
         self.audit = audit_logger or AuditLogger()
         self.enforcer = PermissionEnforcer(level=permission_level or task.permission_level)
+        self.permissions = self.enforcer  # legacy alias used by ASCEND-5 callers
         self.approval_system = ApprovalSystem(receipt_verifier=approval_verifier)
         self._authorized_action_id: Optional[str] = None
         self.resource_limits = ResourceLimits(
@@ -169,7 +170,31 @@ class AgentLoop:
         self,
         approval_receipt: Optional[Dict[str, Any]] = None,
         note: str = "",
+        approval: Optional[bool] = None,
+        approved_by: Optional[str] = None,
     ) -> Dict[str, Any]:
+        # CRITICAL: never authorize any action while autonomous execution is enabled.
+        if AGENT_AUTONOMOUS_EXECUTION:
+            raise RuntimeError(
+                "AGENT_AUTONOMOUS_EXECUTION is enabled but must remain False for security. "
+                "Real execution requires explicit user authorization per action."
+            )
+        if approval is not None and (
+            approval is False
+            or not isinstance(approval_receipt, dict)
+            or self.approval_system.receipt_verifier is None
+        ):
+            # Legacy boolean/principal compatibility: accept the keywords so old
+            # callers get an explicit denial instead of TypeError, but never treat
+            # a bare boolean or a caller-supplied principal as external approval.
+            self.task.status = AgentStatus.STOPPED
+            reason = (
+                "A bare approval boolean or caller-supplied principal cannot authorize an action; "
+                "a verified external approval receipt or signed HMAC approval token is required"
+            )
+            self.task.error_message = f"Action not authorized: {reason}"
+            self.task.add_audit("authorize_denied", {"note": reason, "approved_by": approved_by})
+            return {"status": "denied", "reason": reason}
         proposal = self.task.proposed_action
         if proposal is None or not isinstance(approval_receipt, dict):
             self.task.status = AgentStatus.STOPPED
@@ -200,6 +225,9 @@ class AgentLoop:
         return {"status": "authorized", "action": self.task.authorized_action}
 
     def execute_action(self, mock_only: bool = True) -> Dict[str, Any]:
+        # CRITICAL: AGENT_AUTONOMOUS_EXECUTION must remain False - no autonomous execution allowed
+        if AGENT_AUTONOMOUS_EXECUTION:
+            raise RuntimeError("AGENT_AUTONOMOUS_EXECUTION is enabled but must remain False for security. Real execution requires explicit user authorization per action.")
         mock_only = mock_only or AGENT_MOCK_ONLY
         action = self.task.authorized_action or self.task.proposed_action
         if action is None:

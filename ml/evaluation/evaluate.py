@@ -66,6 +66,44 @@ def _load_gate_config(path: Path | None) -> dict[str, Any]:
     }
 
 
+_SAFE_PERPLEXITY_LOSS = 9.0
+
+
+def evaluate(
+    model,
+    samples: list,
+    *,
+    device: torch.device | None = None,
+    batch_size: int = 8,
+) -> float:
+    """Token-weighted mean loss; restores the model's weights and mode."""
+    if not samples:
+        raise ValueError("Evaluation dataset contains no samples")
+    was_training = model.training
+    model.eval()
+    weighted_loss = 0.0
+    supervised_tokens = 0
+    try:
+        with torch.no_grad():
+            for offset in range(0, len(samples), batch_size):
+                batch = samples[offset:offset + batch_size]
+                batch_x = torch.stack([sample[0] for sample in batch])
+                batch_y = torch.stack([sample[1] for sample in batch])
+                target_count = int((batch_y != -1).sum().item())
+                if target_count == 0:
+                    continue
+                if device is not None:
+                    batch_x, batch_y = batch_x.to(device), batch_y.to(device)
+                loss = model.compute_loss((batch_x, batch_y))
+                weighted_loss += float(loss.item()) * target_count
+                supervised_tokens += target_count
+    finally:
+        model.train(was_training)
+    if supervised_tokens == 0:
+        raise ValueError("Evaluation dataset contains no supervised target tokens")
+    return weighted_loss / supervised_tokens
+
+
 def evaluate_checkpoint(
     checkpoint_path: Path,
     tokenizer_path: Path | None = None,
@@ -75,6 +113,10 @@ def evaluate_checkpoint(
     max_new_tokens: int = 40,
     seed: int = 42,
 ) -> dict[str, Any]:
+    if data_path is None:
+        raise ValueError(
+            "Evaluation requires a separate manifested held-out dataset (data_path)"
+        )
     model, state, config = load_checkpoint(checkpoint_path)
     checkpoint_tokenizer = state.get("tokenizer_path")
     if checkpoint_tokenizer:
@@ -92,31 +134,52 @@ def evaluate_checkpoint(
         )
     model.eval()
 
-    avg_loss = float("inf")
-    perplexity = float("inf")
-    samples_evaluated = 0
-    if data_path and data_path.exists():
-        import pickle
+    if not data_path.exists():
+        raise FileNotFoundError(f"Evaluation dataset not found: {data_path}")
+    import pickle
+    try:
+        payload = torch.load(str(data_path), weights_only=True, map_location="cpu")
+    except Exception:
         with data_path.open("rb") as handle:
             payload = pickle.load(handle)
-        samples = payload["samples"]
-        losses: list[float] = []
-        with torch.no_grad():
-            for x, y in samples[:32]:
-                if not torch.any(y != -1):
-                    continue
-                loss = model.compute_loss((x.unsqueeze(0), y.unsqueeze(0)))
-                losses.append(float(loss.item()))
-        if losses:
-            avg_loss = sum(losses) / len(losses)
-            perplexity = math.exp(min(avg_loss, 20.0))
-            samples_evaluated = len(losses)
+    split = payload.get("split")
+    if split not in ("val", "test"):
+        raise ValueError(f"Evaluation dataset split must be 'val' or 'test', got {split!r}")
+    train_manifest = state.get("dataset_manifest_sha256")
+    if payload.get("manifest_sha256") and train_manifest and payload["manifest_sha256"] == train_manifest:
+        raise ValueError("Evaluation dataset uses the same manifest as training data")
+    training_documents = set(state.get("training_document_hashes") or [])
+    evaluation_documents = {
+        document.get("normalized_content_sha256")
+        for document in payload.get("documents", [])
+        if isinstance(document, dict)
+    }
+    if training_documents & evaluation_documents:
+        raise ValueError("Evaluation dataset overlaps training data")
 
-    # Tokenizer round-trip
+    avg_loss = float("inf")
+    perplexity = None
+    perplexity_status = "unavailable"
+    samples_evaluated = 0
+    supervised_tokens_evaluated = 0
+    samples = payload.get("samples") or []
+    if samples:
+        avg_loss = float(evaluate(model, samples))
+        if not math.isfinite(avg_loss) or avg_loss < 0:
+            raise ValueError("Evaluation loss must be finite and non-negative")
+        samples_evaluated = len(samples)
+        supervised_tokens_evaluated = sum(int((y != -1).sum().item()) for _, y in samples)
+        if avg_loss <= _SAFE_PERPLEXITY_LOSS:
+            perplexity = math.exp(avg_loss)
+            perplexity_status = "available"
+        else:
+            perplexity_status = "omitted_for_numerical_safety"
+
+    # Tokenizer round-trip: re-encoding the decoded text must reproduce the IDs.
     test_text = "The quick brown fox jumps over the lazy dog."
     encoding = tokenizer.encode(test_text)
     decoded = tokenizer.decode(encoding.ids)
-    roundtrip_ok = len(decoded) > 0
+    roundtrip_ok = tokenizer.encode(decoded).ids == encoding.ids
 
     # Checkpoint load equivalence
     model2, _, _ = load_checkpoint(checkpoint_path)
@@ -138,11 +201,16 @@ def evaluate_checkpoint(
         "checkpoint": str(checkpoint_path.name),
         "checkpoint_path": str(checkpoint_path),
         "step": state.get("step", 0),
-        "architecture": config.architecture,
+        "architecture": getattr(config, "architecture", None)
+        or getattr(config, "architecture_version", "unknown"),
+        "split": split,
         "avg_loss": avg_loss,
         "perplexity": perplexity,
+        "perplexity_status": perplexity_status,
         "samples_evaluated": samples_evaluated,
+        "supervised_tokens_evaluated": supervised_tokens_evaluated,
         "tokenizer_roundtrip_ok": roundtrip_ok,
+        "tokenizer_roundtrip_exact": roundtrip_ok,
         "checkpoint_load_equivalence": weights_match,
         "vocab_size": config.vocab_size,
         "context_length": config.context_length,

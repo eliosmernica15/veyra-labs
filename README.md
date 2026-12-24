@@ -31,6 +31,48 @@ Veyra Labs is an open, auditable, $0-local-cost foundation-model engineering and
 - API: `POST /api/v2/assistant`, `POST /api/v2/eval/smoke`, expanded `GET /api/v2/capabilities`
 - **Not a claim of Opus/Fable weight parity** — capability contracts + orchestration around own weights.
 
+## Soren (native model family)
+
+Soren is Veyra Labs' native model family, built directly on the Veyra-007 decoder
+(`architecture_version="veyra-007"`: QK-RMSNorm grouped-query attention, NTK-aware
+RoPE, SwiGLU feed-forward blocks and Multi-Token Prediction lookahead heads). It is
+a first-party Veyra architecture — not a third-party model, wrapper or renamed
+checkpoint.
+
+- **Soren-125M** — verified exact count **124,278,528** parameters
+  (`121,917,696` active per token): D=768, L=12, H=12, KV=4, FFN=2816, vocab 32768,
+  context 2048, MTP=2, tied embeddings. `param_estimate()` is checked against an
+  instantiated model.
+- **Soren-3B** — sizing specification only: **3,003,336,704** parameters
+  (estimate from `param_estimate()`, `2,986,555,392` active per token). No 3B
+  weights have been allocated and no 3B model has been trained.
+
+| Status | Current state (2026-12-23) |
+|---|---|
+| Implemented and tested | Model/config, registry, router, serving runtime, `/v1` API, Studio Playground, training loop, release gate, dataset manifests, distillation, post-training and release packaging all have CPU unit/integration tests |
+| Trained | **No** — NOT trained beyond tiny CPU smoke runs of the training loop; no Soren pretraining run has happened |
+| Released | **No** — no Soren checkpoint or tokenizer is published and no registry release is qualified |
+| Benchmarks | **None** — no benchmark scores exist for Soren |
+| Frontier claim | **Gated** — a `Frontier` label requires the release gate on hidden held-out data with predeclared thresholds plus independent review |
+
+**Where things live**
+- Model: `ml/models/soren.py` (Soren-125M builder, Soren-3B sizing spec), `ml/models/soren_scale.py`, architecture in `ml/models/veyra007_008.py`
+- Serving: `ml/serving/soren_runtime.py` (with `ml/serving/native_veyra.py` and `ml/serving/backends.py`)
+- API: `services/api/main.py` (`GET /v1/models`, `POST /v1/chat/completions`) and `services/api/model_service.py`
+- Studio: `apps/studio/app.py` (Playground reads the live `/v1/models` catalog; the Soren entry appears only when a release is actually served)
+- Training, artifacts and evaluation: `ml/training/`, `configs/soren/`, `scripts/`, `ml/evaluation/soren_release_gate.py`
+- Docs: `docs/soren/` (ADRs, schemas, lifecycle, data, distillation, post-training, evaluation, scaling, remote development, model card)
+
+**Run the Soren test suites**
+```bash
+PYTHONPATH=. python -m pytest tests/unit -k soren -q
+PYTHONPATH=. python -m pytest tests/integration -k soren -q
+```
+(Set `OMP_NUM_THREADS=2` and `MKL_NUM_THREADS=2` on CPU-only machines.)
+
+**No real Soren pretraining has happened yet, and no benchmark scores exist.**
+Do not quote capability numbers for Soren: there are none.
+
 ## Project Structure
 - `ml/` — model (`transformer.py`), training loop (`train_loop.py`), tokenizer (`train_tokenizer.py`), data prep (`prepare_expanded.py`)
 - `agent/` — agent framework (`core/`, tests, security/prerequisites)

@@ -1,0 +1,1 @@
+{"id": "json-status-01", "suite": "structured_output", "prompt": "Return a JSON object with a string field \"status\" set to \"ok\" and an integer field \"count\" set to 3.", "checker": {"type": "json_schema", "schema": {"type": "object", "required": ["status", "count"], "properties": {"status": {"type": "string"}, "count": {"type": "integer"}}, "additionalProperties": false}}}

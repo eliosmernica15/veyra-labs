@@ -118,27 +118,14 @@ def inspect_model(args):
         print(f"ERROR: Checkpoint not found: {checkpoint_path}")
         return
     try:
-        import torch
         from ml.training.checkpoint import load_checkpoint
-        from ml.models.transformer import Config
-        import sys
-        sys.path.insert(0, ".")
-        # Load with known vocab from dataset or file metadata if available
-        # For simplicity, load using the file's own vocab size
-        state = torch.load(str(checkpoint_path), weights_only=True, map_location="cpu")
-        vocab_size = state.get("vocab_size", state.get("config", {}).get("vocab_size", 4096))
-        config = Config(vocab_size=vocab_size)
-        # Apply saved config if present
-        if "config" in state:
-            for k, v in state["config"].items():
-                if hasattr(config, k):
-                    setattr(config, k, v)
-        config.vocab_size = vocab_size
-        import torch.nn as nn
-        from ml.models.transformer import VeyraPrime
-        model = VeyraPrime(config)
-        model.load_state_dict(state["model_state_dict"])
-        print(f"Architecture: decoder-only Transformer")
+        model, state, config = load_checkpoint(checkpoint_path)
+        arch_label = (
+            getattr(config, "arch_version", None)
+            or getattr(config, "architecture_version", None)
+            or "decoder-only Transformer"
+        )
+        print(f"Architecture: {arch_label}")
         print(f"Parameters (est.): {model.param_estimate_:,}")
         print(f"Vocab size: {config.vocab_size}")
         print(f"Context length: {config.context_length}")

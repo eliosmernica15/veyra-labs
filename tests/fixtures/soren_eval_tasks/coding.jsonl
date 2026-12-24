@@ -1,0 +1,1 @@
+{"id": "code-add-01", "suite": "coding", "prompt": "Write a Python function add(a, b) that returns the sum of a and b. Reply with code only.", "checker": {"type": "python_test", "test_code": "def test_add():\n    assert add(2, 3) == 5\n    assert add(-1, 1) == 0\n"}}

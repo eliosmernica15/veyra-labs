@@ -1,0 +1,72 @@
+# Soren-125M - Veyra Labs' native small dense decoder
+# Native Veyra-007-derived architecture (NOT a third-party model or re-export)
+# First-party base/small model for the Soren family
+
+model_id: Soren-125M
+model_version: v0.1
+family: soren
+family_id: soren
+release_id: soren-125m-v0.1
+parent_reference: Veyra-007 (native Veyra Labs architecture)
+
+architecture:
+  type: decoder-only-transformer
+  architecture_id: veyra-007
+  implementation: ml/models/soren.py::build_soren_125m
+  underlying_model: ml/models/veyra007_008.py::Veyra007ForCausalLM
+  vocab_size: 32768
+  context_length: 2048
+  embed_dim: 768
+  num_layers: 12
+  num_heads: 12
+  num_kv_heads: 4        # GQA, 3 query heads per KV head
+  head_dim: 64
+  intermediate_dim: 2816  # SwiGLU (~3.67x width)
+  qk_norm: true
+  normalization: rmsnorm
+  activation: swiglu
+  positional_encoding: rope  # NTK-aware rotary embedding
+  rope_theta: 10000.0
+  tie_word_embeddings: true
+  mtp_num_heads: 2
+  mtp_loss_weight: 0.25
+  num_shared_experts: 0
+  num_routed_experts: 0   # dense, no MoE
+  hybrid_linear_attention: false
+
+parameter_accounting:
+  note: Exact count from Veyra007Config.param_estimate(), asserted against model.num_parameters() at build time
+  total_parameters: 124278528
+  active_parameters_per_token: 121917696  # MTP heads bypassed during standard decode
+  breakdown:
+    token_embeddings_tied_with_lm_head: 25165824  # 32768 x 768, shared once
+    transformer_layers: 96751104  # 12 x (attention 1572992 + SwiGLU 6488064 + norms 1536)
+    final_norm: 768
+    mtp_heads: 2360832  # 2 x (768 norm + 768x1536 projection)
+
+context:
+  training_context_length: 2048
+  position_encoding: rope
+  ntk_aware_scaling: true
+  kv_cache: true
+
+mtp:
+  enabled: true
+  num_heads: 2
+  loss_weight: 0.25
+  purpose: denser training supervision + self-speculative decoding during training only
+
+tokenizer:
+  vocab_size: 32768
+  path: null  # tokenizer artifact assigned at training time
+
+checkpoint_policy:
+  output_dir_prefix: checkpoints/soren_125m_
+  format: safetensors
+
+intended_training_role:
+  - first-party base model for the Soren family
+  - pretraining, SFT and alignment research at small compute scale
+  - architecture validation and smoke testing for larger Soren sizes (e.g. Soren-3B)
+
+status: ARCHITECTURE_READY

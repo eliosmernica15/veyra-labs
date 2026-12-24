@@ -32,3 +32,19 @@ Both `Config.param_estimate()` (`VeyraPrime`) and `Veyra005Config.exact_paramete
 4. **Intelligence Runtime, Veyra Code & Hybrid RAG**: `agent/core/{memory_layers,orchestrator,veyra_code}.py`, `ml/rag/engine.py`
 5. **Multimodal Encoders**: `ml/multimodal/encoders.py` (Vision ViT, Voice STFT/Conformer-lite + VAD, Spatial 3D PointNet + 6-DoF Kinematics)
 6. **Serving & 3D Studio**: `services/api/main.py` (FastAPI + SSE + WebSocket) and `apps/studio-3d/` (React + TypeScript + Three.js)
+
+## 5. Soren platform
+
+Soren is the native model family built on the Veyra-007 decoder. It adds no forked architecture code: `ml/models/soren.py` assembles `Veyra007Config` / `Veyra007ForCausalLM` into the Soren-125M configuration (verified 124,278,528 parameters) and holds the Soren-3B sizing spec (3,003,336,704, estimate only). Full documentation lives in `docs/soren/`; `docs/soren/SOREN_MODEL_CARD.md` is the candidate model card.
+
+| Component | Implementation |
+|---|---|
+| Model | `ml/models/soren.py`, `ml/models/soren_scale.py` on `ml/models/veyra007_008.py` |
+| Registry | `ml/registry/registry.py` (release records, lifecycle, alias store) |
+| Router | `ml/model_router/router.py` (intent policy, identity gates, consent) |
+| Serving | `ml/serving/soren_runtime.py`, `ml/serving/native_veyra.py`, `ml/serving/backends.py` |
+| API | `services/api/main.py` (`/v1` catalog and chat completions) and `services/api/model_service.py` |
+| Studio | `apps/studio/app.py` (Playground model dropdown, streaming chat, consent) |
+| Training | `ml/training/train_loop.py`, `ml/training/job_launcher.py`, `scripts/run_soren_pretrain.py` |
+| Artifacts | `ml/training/checkpoint_hub.py`, `scripts/package_soren_release.py`, `scripts/verify_soren_artifacts.py` |
+| Evaluation | `ml/evaluation/soren_release_gate.py`, `scripts/run_soren_eval.py`, `scripts/evaluate_soren_release.py` |

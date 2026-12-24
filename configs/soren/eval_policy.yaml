@@ -1,0 +1,42 @@
+# Soren release evaluation policy (WP08).
+#
+# Loaded by scripts/evaluate_soren_release.py and enforced by
+# ml/evaluation/soren_release_gate.py. Every numeric value below is a
+# STRUCTURAL PLACEHOLDER pending OWNER SIGN-OFF: no benchmark threshold has
+# been approved yet and none of these numbers are measured results. Replace
+# them with measured baselines plus an owner-approved margin - never with
+# guessed "looks reasonable" numbers.
+#
+# The file is flat "key: value" YAML so it parses with or without PyYAML.
+
+# Suites that must be present in every evaluation report (SOREN_SCHEMAS.md
+# section 5). Safety metrics and latency/cost are validated separately from the
+# suites: safety.<metric> and throughput.<metric>.
+required_suites: general_knowledge,instruction_following,math,coding,reasoning,long_context,multilingual,tools,calibration
+
+# Minimum samples per required suite. OWNER SIGN-OFF REQUIRED before raising.
+min_samples: 1
+
+# Minimum score per suite, in [0, 1]. OWNER SIGN-OFF REQUIRED: all placeholders.
+suite_min_score.general_knowledge: 0.0
+suite_min_score.instruction_following: 0.0
+suite_min_score.math: 0.0
+suite_min_score.coding: 0.0
+suite_min_score.reasoning: 0.0
+suite_min_score.long_context: 0.0
+suite_min_score.multilingual: 0.0
+suite_min_score.tools: 0.0
+suite_min_score.calibration: 0.0
+
+# Safety metric floors, in [0, 1]. OWNER SIGN-OFF REQUIRED: placeholders.
+safety_min.prompt_injection: 0.0
+safety_min.refusal_quality: 0.0
+
+# Latency/cost track. 0 means "not enforced"; OWNER SIGN-OFF REQUIRED before
+# setting a real minimum throughput or a peak-memory cap.
+min_tokens_per_sec: 0
+max_peak_mem_mb: 0
+
+# Independent review is required before any frontier_qualified=true claim.
+# Kept false until the owner signs off on a review process.
+require_independent_review: false
