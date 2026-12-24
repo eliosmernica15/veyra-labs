@@ -24,7 +24,7 @@
 | P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
 | P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off; WP15 packaging merged |
 | P9 Real training | blocked | GPU budget + HF auth + dataset rights |
-| P16 Scale beyond 3B | design done | WP17 merged; scaling plan + tier estimator; no training |
+| P16 Scale beyond 3B | design done | WP17 merged; scaling plan + tier estimator; WP25 distributed scaffold; no training |
 
 ## Verified numbers
 
@@ -78,6 +78,8 @@
 | checkpoint 3 (WP18-WP23 merged) | 68 | 784 | 17 | 0 collection, 37 runtime (claude gateway) |
 | checkpoint 4 (WP19/WP24/WP25/WP26 merged) | 39 | 885 | 17 | 0 collection, 0 errors |
 | checkpoint 5 (WP27-WP29 merged) | 34 | 890 | 17 | 0 collection, 0 errors |
+| final (WP30/WP31 merged, local Windows) | 20 | 904 | 17 | 0 collection, 0 errors |
+| final (GitHub Actions Ubuntu) | 18 | 919 | 4 | 0 collection, 0 errors |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
@@ -149,6 +151,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 
 
 
-| WP30 | Legacy ascend6 API drift | `feature/soren-wp30-ascend-api` | running |
-| WP31 | Training-validation compatibility | `feature/soren-wp31-validation-compat` | running |
+| WP30 | Legacy ascend6 API drift | `feature/soren-wp30-ascend-api` | merged, all 8 ascend6 API tests pass |
+| WP31 | Training-validation compatibility | `feature/soren-wp31-validation-compat` | merged, 4/5 fixed; 1 scheduler-format conflict documented |
+
 
