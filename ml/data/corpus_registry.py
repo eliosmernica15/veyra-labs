@@ -8,7 +8,6 @@ from datetime import date
 import hashlib
 import json
 from pathlib import Path
-import pickle
 import random
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -21,6 +20,7 @@ from ml.data.filters import (
     identify_language,
     scan_and_redact_pii,
 )
+from ml.data.serialization import load_dataset, save_dataset
 from ml.path_utils import portable_path_string, resolve_portable_path
 
 
@@ -273,14 +273,21 @@ class ModularCorpusRegistry:
                 "vocab_size": tokenizer.get_vocab_size(),
                 "tokenizer_path": portable_path_string(tok_file),
                 "tokenizer_sha256": tok_sha256,
-                "manifest_sha256": hashlib.sha256(corpus_id.encode("utf-8")).hexdigest(),
+                # Each split gets its own content-addressed manifest so held-out
+                # evaluation cannot be confused with the training split (while
+                # reusing the exact same split as evaluation still fails the guard).
+                "manifest_sha256": hashlib.sha256(json.dumps({
+                    "corpus_id": corpus_id,
+                    "split": split_name,
+                    "tokenizer_sha256": tok_sha256,
+                    "documents": [d["normalized_content_sha256"] for d in docs],
+                }, sort_keys=True).encode("utf-8")).hexdigest(),
                 "documents": [{k: v for k, v in d.items() if k != "text"} for d in docs],
                 "token_count": sum(len(s) + 1 for s in encoded_streams),
                 "supervised_token_count": sum(int((y != -1).sum().item()) for _, y in samples),
             }
-            out_file = output_dir / f"{split_name}.pkl"
-            with out_file.open("xb") as f:
-                pickle.dump(payload, f)
+            out_file = output_dir / f"{split_name}.pt"
+            save_dataset(payload, out_file, exclusive=True)
             split_paths[split_name] = portable_path_string(out_file)
             split_digests[split_name] = hashlib.sha256(out_file.read_bytes()).hexdigest()
 
@@ -349,8 +356,7 @@ class ModularCorpusRegistry:
                 raise KeyError(f"Corpus {cid!r} is not registered")
             entry = self.corpora[cid]
             split_path = resolve_portable_path(getattr(entry, f"{split}_path"))
-            with split_path.open("rb") as f:
-                data = pickle.load(f)
+            data = load_dataset(split_path)
             if reference_tok_sha is None:
                 reference_tok_sha = data["tokenizer_sha256"]
                 reference_ctx = data["context_length"]
