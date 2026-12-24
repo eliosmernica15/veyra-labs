@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-import pickle
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -45,9 +44,8 @@ def _make_tok_and_splits(tmp_path: Path) -> tuple[Path, Path, Path]:
             "manifest_sha256": f"{name}-m",
             "documents": [{"normalized_content_sha256": doc_id}],
         }
-        with (tmp_path / f"{name}.pkl").open("wb") as f:
-            pickle.dump(payload, f)
-    return tok_path, tmp_path / "train.pkl", tmp_path / "val.pkl"
+        torch.save(payload, tmp_path / f"{name}.pt")
+    return tok_path, tmp_path / "train.pt", tmp_path / "val.pt"
 
 
 def test_hardware_inspector_rejects_impossible_configs():
@@ -174,3 +172,4 @@ def test_veyra005_train_safetensors_tracker_and_deterministic_resume(tmp_path: P
         assert a == pytest.approx(b, rel=1e-5)
     for k in model_full.state_dict():
         assert torch.allclose(model_full.state_dict()[k], model_resumed.state_dict()[k], atol=1e-5)
+

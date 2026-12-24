@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import pickle
 from pathlib import Path
 
 import pytest
@@ -577,9 +576,8 @@ def test_train_loop_smoke_trains_soren_architecture_on_cpu(tmp_path, monkeypatch
         "context_length": TINY_SOREN_CONFIG.context_length,
         "tokenizer_path": "",
     }
-    data_path = tmp_path / "train.pkl"
-    with data_path.open("wb") as handle:
-        pickle.dump(dataset, handle)
+    data_path = tmp_path / "train.pt"
+    torch.save(dataset, data_path)
 
     final_path, _model, losses = train(
         data_path=data_path,
@@ -612,3 +610,4 @@ def test_train_loop_smoke_trains_soren_architecture_on_cpu(tmp_path, monkeypatch
 
     assert resumed_path.is_file()
     assert len(resumed_losses) == 3  # resumed from step 2, trained one more step
+
