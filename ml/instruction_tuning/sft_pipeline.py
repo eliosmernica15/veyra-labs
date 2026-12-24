@@ -13,7 +13,6 @@ from __future__ import annotations
 import copy
 import hashlib
 from pathlib import Path
-import pickle
 import random
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -23,6 +22,7 @@ from torch.nn import functional as F
 from torch.optim import AdamW
 from tokenizers import Tokenizer
 
+from ml.data.serialization import load_dataset, save_dataset
 from ml.models.loader import load_any_checkpoint, save_safetensors_checkpoint
 from ml.models.transformer import VeyraPrime
 from ml.models.veyra005 import Veyra005ForCausalLM
@@ -132,9 +132,8 @@ def prepare_multiturn_sft_dataset(
             "label_ignore_index": IGNORE_INDEX,
             "record_count": len(samples),
         }
-        dest = output_dir / f"sft_{split_name}.pkl"
-        with dest.open("xb") as f:
-            pickle.dump(payload, f)
+        dest = output_dir / f"sft_{split_name}.pt"
+        save_dataset(payload, dest, exclusive=True)
         out_paths[split_name] = dest
     return out_paths
 
@@ -202,10 +201,8 @@ def run_sft_experiment(
     rng = random.Random(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    with sft_train_path.open("rb") as f:
-        train_ds = pickle.load(f)
-    with sft_val_path.open("rb") as f:
-        val_ds = pickle.load(f)
+    train_ds = load_dataset(sft_train_path)
+    val_ds = load_dataset(sft_val_path)
 
     tok_path = resolve_portable_path(train_ds["tokenizer_path"])
     model, base_state, config = load_any_checkpoint(base_checkpoint, device=device, verify_tokenizer_path=tok_path)
@@ -218,8 +215,7 @@ def run_sft_experiment(
     pre_gen_loss = None
     gen_samples = None
     if general_val_path is not None and general_val_path.is_file():
-        with general_val_path.open("rb") as gf:
-            gen_samples = pickle.load(gf)["samples"]
+        gen_samples = load_dataset(general_val_path)["samples"]
         pre_gen_loss = eval_loss(model, gen_samples, device=device, batch_size=batch_size)
 
     optimizer = AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)

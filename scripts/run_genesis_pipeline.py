@@ -40,6 +40,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from ml.algorithms.engine import AlgorithmLabEngine, GraphAlgorithmSuite
 from ml.data.corpus_registry import ModularCorpusRegistry, SourceDocumentRecord
+from ml.data.serialization import load_dataset, save_dataset
 from ml.evaluation.benchmark_suite import (
     HELD_OUT_BENCHMARK_SUITE,
     ModelBenchmarkHarness,
@@ -311,9 +312,8 @@ def main() -> None:
             split=split_name,
             seed=42,
         )
-        sp_path = merged_dir / f"{split_name}.pkl"
-        with sp_path.open("wb") as mf:
-            pickle.dump(mix_payload, mf)
+        sp_path = merged_dir / f"{split_name}.pt"
+        save_dataset(mix_payload, sp_path, exclusive=True)
         merged_paths[split_name] = sp_path
 
     # -------------------------------------------------------------------------
@@ -498,8 +498,7 @@ def main() -> None:
             return 1.0
         return 0.1  # Partial format credit for numeric output
 
-    with Path(merged_paths["train"]).open("rb") as tf:
-        general_train_samples = pickle.load(tf)["samples"]
+    general_train_samples = load_dataset(Path(merged_paths["train"]))["samples"]
 
     dense_model, dense_meta, dense_loaded_cfg = load_any_checkpoint(dense_orpo_dir, verify_tokenizer_path=tok_path)
     dense_skill_rep = _fine_tune_completion_skill(
@@ -538,8 +537,7 @@ def main() -> None:
     save_safetensors_checkpoint(moe_final_dir, moe_model, moe_meta)
 
     # Live Neural Diagnostics on trained Dense & MoE models
-    with Path(merged_paths["val"]).open("rb") as vf:
-        val_samples = pickle.load(vf)["samples"]
+    val_samples = load_dataset(Path(merged_paths["val"]))["samples"]
     val_bx = torch.stack([s[0] for s in val_samples[:4]])
     val_by = torch.stack([s[1] for s in val_samples[:4]])
     dense_diag = NeuralDiagnosticsInspector.inspect_model(dense_model, val_bx, targets=val_by)

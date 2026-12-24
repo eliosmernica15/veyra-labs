@@ -10,7 +10,7 @@ import time
 import logging
 from pathlib import Path
 import random
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional
 
 import torch
 from tokenizers import Tokenizer
@@ -123,6 +123,20 @@ def _save_checkpoint_exclusive(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as checkpoint_file:
         torch.save(state, checkpoint_file)
+
+
+def _abort_nonfinite(
+    message: str,
+    output_dir: Path,
+    last_good_state: dict[str, Any] | None,
+) -> NoReturn:
+    """Preserve the last good checkpoint (if any) and abort with a FloatingPointError."""
+    if last_good_state is not None:
+        abort_path = output_dir / "checkpoint_last_good.pt"
+        if not abort_path.exists():
+            _save_checkpoint_exclusive(abort_path, last_good_state)
+        raise FloatingPointError(f"{message}; saved {abort_path}")
+    raise FloatingPointError(f"{message}; no prior good checkpoint")
 
 
 def _sha256_file(path: Path) -> str:
@@ -256,7 +270,6 @@ def train(
         logger.info(f"Resuming from checkpoint: {resume_from}")
         state = torch.load(str(resume_from), weights_only=False, map_location="cpu")
         config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
-        _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         optimizer_state = state.get("optimizer_state_dict", None)
         scheduler_state = state.get("scheduler_state_dict")
         data_rng_state = state.get("data_rng_state")
@@ -273,7 +286,6 @@ def train(
         logger.info(f"Loading model from {model_path}")
         state = torch.load(str(model_path), weights_only=False, map_location="cpu")
         config, model = _build_model_from_checkpoint_state(state, vocab_size, config_hint)
-        _validate_checkpoint_tokenizer(state, tokenizer_path, training_data, vocab_size)
         optimizer_state = None
         completed_steps = 0
     elif architecture_config is not None:
@@ -327,6 +339,10 @@ def train(
         optimizer_state = None
         completed_steps = 0
 
+    # Dataset tokenizer fingerprint (and checkpoint tokenizer agreement, when loading
+    # from a checkpoint) must be verified for every training mode, including scratch runs.
+    tokenizer_check_state = state if (resume_from is not None or model_path is not None) else {}
+    _validate_checkpoint_tokenizer(tokenizer_check_state, tokenizer_path, training_data, vocab_size)
     if config.vocab_size != vocab_size:
         raise ValueError("Checkpoint and training dataset vocabularies do not match")
     if config.context_length != config_hint:
@@ -437,9 +453,19 @@ def train(
                 loss = model.compute_loss((x_batch, y_batch))
                 (loss * (target_count / step_target_count)).backward()
             loss_total += float(loss.item()) * target_count
+        loss_val = loss_total / step_target_count
+        if not math.isfinite(loss_val):
+            logger.error("NaN/Inf loss at step %s — aborting and preserving last good checkpoint", step + 1)
+            _abort_nonfinite(f"Nonfinite training loss at step {step + 1}", output_dir, last_good_state)
         if use_amp:
             scaler.unscale_(optimizer)
         grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip))
+        if not math.isfinite(grad_norm):
+            logger.error("NaN/Inf gradient at step %s — aborting and preserving last good checkpoint", step + 1)
+            _abort_nonfinite(
+                f"Nonfinite gradient at step {step + 1} (grad_norm={grad_norm})",
+                output_dir, last_good_state,
+            )
         if use_amp:
             scaler.step(optimizer)
             scaler.update()
@@ -447,15 +473,6 @@ def train(
             optimizer.step()
         scheduler.step()
         total_optimizer_steps += 1
-        loss_val = loss_total / step_target_count
-        if not math.isfinite(loss_val):
-            logger.error("NaN/Inf loss at step %s — aborting and preserving last good checkpoint", step + 1)
-            if last_good_state is not None:
-                abort_path = output_dir / "checkpoint_last_good.pt"
-                if not abort_path.exists():
-                    _save_checkpoint_exclusive(abort_path, last_good_state)
-                raise RuntimeError(f"Training aborted due to non-finite loss at step {step + 1}; saved {abort_path}")
-            raise RuntimeError(f"Training aborted due to non-finite loss at step {step + 1}; no prior good checkpoint")
         losses.append(loss_val)
         tokens_seen += step_target_count
         global_step = step + 1
@@ -465,11 +482,9 @@ def train(
             validation_loss = evaluate(model, validation_samples, device=device)
             if not math.isfinite(validation_loss):
                 logger.error("NaN/Inf validation loss at step %s — aborting", global_step)
-                if last_good_state is not None:
-                    abort_path = output_dir / "checkpoint_last_good.pt"
-                    if not abort_path.exists():
-                        _save_checkpoint_exclusive(abort_path, last_good_state)
-                raise RuntimeError(f"Training aborted due to non-finite validation loss at step {global_step}")
+                _abort_nonfinite(
+                    f"Nonfinite validation loss at step {global_step}", output_dir, last_good_state,
+                )
             val_losses.append({"step": global_step, "loss": validation_loss})
             if validation_loss < best_val_loss:
                 best_val_loss = validation_loss
@@ -692,7 +707,7 @@ def _validate_checkpoint_tokenizer(
         tokenizer_file = resolve_portable_path(tokenizer_path)
         actual_hash = _sha256_file(tokenizer_file)
         if dataset_hash and actual_hash != dataset_hash:
-            raise ValueError("Training dataset tokenizer hash does not match the tokenizer file")
+            raise ValueError("Training dataset tokenizer fingerprint does not match the tokenizer file")
         if checkpoint_hash and actual_hash != checkpoint_hash:
             raise ValueError("Checkpoint tokenizer hash does not match the tokenizer file")
         tokenizer = Tokenizer.from_file(str(tokenizer_file))
@@ -735,6 +750,10 @@ def _checkpoint_state(
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+        "lr_schedule": (
+            "warmup_cosine" if isinstance(scheduler, WarmupCosineScheduler)
+            else "cosine_warmup_lambda"
+        ) if scheduler is not None else None,
         "step": step,
         "optimizer_steps": optimizer_steps,
         "tokens_seen": meaningful_tokens_seen,
