@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-12-23
 **Branch:** `feature/soren-model-platform` (from `master` @ `38936f4`)
-**Owner approvals outstanding:** GPU budget, HF authentication, Codespaces scope
+**Owner decisions (2026-12-24):** no paid compute (CPU-only); leave stale/design-conflict tests documented; no Codespace. HF auth + private repos/buckets active.
 
 ## Status board
 
@@ -23,7 +23,7 @@
 | P13 Unified `/v1` API | done (scaffold) | WP03 merged; 23 contract tests |
 | P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
 | P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off; WP15 packaging merged |
-| P9 Real training | blocked | GPU budget + HF auth + dataset rights |
+| P9 Real training | not approved | owner chose no paid compute; CPU-only smoke completed |
 | P16 Scale beyond 3B | design done | WP17 merged; scaling plan + tier estimator; WP25 distributed scaffold; no training |
 
 ## Verified numbers
@@ -136,12 +136,12 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | `hf://buckets/eliosmernica15/soren-training` | bucket | private | created, 0 bytes |
 | `hf://buckets/eliosmernica15/soren-backups` | bucket | private | created, 0 bytes |
 
-## Blockers
+## Owner decisions and remaining gates
 
-1. **GPU budget**: no approved cap yet (0 USD). Owner must approve a per-job cap before any paid training job.
-2. **Dataset rights/license review**: required before corpus ingestion or teacher use; every teacher in the catalog is still unverified.
-3. **Evaluation thresholds**: the release-gate policy thresholds need owner sign-off.
-4. **Codespaces**: enabled but no Codespace created yet; machine choice/quota is an owner decision.
+1. **GPU budget**: owner declined paid compute; approved cap remains 0 USD. No remote GPU job will be launched; real pretraining, distillation, post-training at scale and deployment remain unexecuted.
+2. **Dataset rights/license review**: still required before any corpus ingestion or teacher use; every teacher in the catalog remains unverified.
+3. **Evaluation thresholds**: release-gate policy thresholds still need owner sign-off.
+4. **Codespaces**: owner declined creating one for now; devcontainer is statically validated.
 
 
 
@@ -154,4 +154,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | WP30 | Legacy ascend6 API drift | `feature/soren-wp30-ascend-api` | merged, all 8 ascend6 API tests pass |
 | WP31 | Training-validation compatibility | `feature/soren-wp31-validation-compat` | merged, 4/5 fixed; 1 scheduler-format conflict documented |
 
+
+
+5. **Stale tests**: owner chose to leave the ~18 old-contract/design-conflict failures documented; Hosted CPU verification therefore stays red while Soren CI and Security regression are green.
 
