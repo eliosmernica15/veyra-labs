@@ -16,15 +16,15 @@
 | P5 Registry hardening | done | WP02 merged; provenance fields, deploy guard, alias store |
 | P6 Dataset/tokenizer reproducibility | scaffolded | WP09 merged; manifests/isolation/contamination tooling |
 | P7 Training-loop correctness | done (CPU) | WP06 merged; deterministic resume test |
-| P8 Remote orchestrator | scaffolded | WP07 merged; budget guard refuses with cap 0 |
+| P8 Remote orchestrator | scaffolded | WP07/WP38 merged; launcher matches hf 0.36.2 syntax; budget guard refuses with cap 0 |
 | P10 Teacher integration | partial | teacher catalog + rights gates merged; license review pending |
 | P11 Post-training | done (scaffold) | WP12 merged; SFT masking + verifiable-RL hardening |
 | P12 Routing | done (scaffold) | WP11 merged; intent policies, identity gates, consent |
 | P13 Unified `/v1` API | done (scaffold) | WP03 merged; 23 contract tests |
 | P14 Playground integration | done (scaffold) | WP04 merged; 29 tests; Soren entry appears only from the live catalog |
-| P15 Evaluation/release gate | scaffolded | WP08 merged; policy thresholds need owner sign-off; WP15 packaging merged |
+| P15 Evaluation/release gate | scaffolded | WP08/WP15 merged; WP40 observability merged; policy thresholds need owner sign-off |
 | P9 Real training | not approved | owner chose no paid compute; CPU-only smoke completed |
-| P16 Scale beyond 3B | design done | WP17 merged; scaling plan + tier estimator; WP25 distributed scaffold; no training |
+| P16 Scale beyond 3B | design done | WP17/WP37 merged (MoE-350M config exact); WP25 distributed scaffold; no training |
 
 ## Verified numbers
 
@@ -159,4 +159,10 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 5. **Stale tests**: owner chose to leave the ~18 old-contract/design-conflict failures documented; Hosted CPU verification therefore stays red while Soren CI and Security regression are green.
 
 
+
+
+| WP37 | Soren-MoE-350M config (exact 349,075,200 total / 144,994,560 active) | `feature/soren-wp37-moe350` | merged |
+| WP38 | HF Jobs launcher matches installed hf 0.36.2 syntax (dry-run only) | `feature/soren-wp38-hf-jobs-syntax` | merged |
+| WP39 | CI hardening: scoped mypy/ruff, SBOM, license scan | `feature/soren-wp39-ci-hardening` | merged |
+| WP40 | Observability metrics endpoints | `feature/soren-wp40-observability` | merged |
 
