@@ -237,7 +237,7 @@ class NativeVeyraBackend:
             architecture = str(getattr(config, "architecture_version", "") or "")
             context_length = int(getattr(config, "context_length", 0) or 0)
         if self._model is not None:
-            parameter_count = int(self._model.num_parameters())
+            parameter_count = int(sum(p.numel() for p in self._model.parameters()))
         if record is not None:
             architecture = architecture or record.architecture_version or record.architecture
             context_length = context_length or record.context_length
@@ -305,7 +305,7 @@ class NativeVeyraBackend:
         record = self._record
         if record is None:
             return
-        parameter_count = int(model.num_parameters())
+        parameter_count = int(sum(p.numel() for p in model.parameters()))
         if record.parameter_count and record.parameter_count != parameter_count:
             raise CheckpointMismatchError(
                 "checkpoint parameter count does not match the release record"

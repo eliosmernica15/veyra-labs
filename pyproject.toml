@@ -1,0 +1,44 @@
+# Tool configuration for the Soren packages (WP39, master plan section 15.1).
+# This file intentionally carries no [project]/[build-system] table: the
+# repository is not pip-installable as a distribution, and packaging metadata
+# lives in requirements.txt. Only lint/typecheck scope is configured here.
+
+[tool.ruff]
+# Matches the observed style of the Soren modules (longest lines ~100 chars).
+line-length = 100
+target-version = "py312"
+# Serious-errors-only rule set by default: an unscoped run over the legacy
+# tree must stay green, so style rules (line length, unused imports, ...) are
+# not enabled repo-wide. The scoped mypy gate below carries the depth.
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+# Errors in modules pulled in from outside the scoped tree (legacy ml/agent
+# code, third-party stubs) are not reported; scoped files are still checked.
+follow_imports = "silent"
+# ml/ is a namespace package (no __init__.py); without explicit package bases
+# mypy sees ml/serving/backends.py twice, as both serving.backends and
+# ml.serving.backends.
+explicit_package_bases = true
+mypy_path = "."
+show_error_codes = true
+warn_unused_ignores = false
+# The typecheck gate covers only the Soren packages below, so it is
+# meaningful without failing on the whole legacy tree. `files` here is the
+# canonical scope; the `typecheck` CI job passes the same list explicitly.
+files = [
+    "ml/models/soren.py",
+    "ml/serving",
+    "ml/training/distributed",
+    "ml/training/job_launcher.py",
+    "ml/training/checkpoint_hub.py",
+    "ml/training/hf_cli.py",
+    "ml/data/withdrawal.py",
+    "ml/data/soren_dataset_manifest.py",
+    "ml/foundation/qwen_compat.py",
+    "ml/foundation/teacher_distillation.py",
+    "ml/security",
+    "services/api/model_service.py",
+]

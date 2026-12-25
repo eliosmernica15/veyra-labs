@@ -105,7 +105,7 @@ def compute_manifest(checkpoint_dir: str | Path) -> dict:
                 "size": path.stat().st_size,
             }
         )
-    entries.sort(key=lambda entry: entry["path"])
+    entries.sort(key=lambda entry: str(entry["path"]))
     return {"schema_version": SCHEMA_VERSION, "files": entries}
 
 
@@ -162,7 +162,7 @@ def _manifest_problems(manifest: object) -> tuple[list[dict], list[str]]:
             continue
         seen.add(relative)
         entries.append({"path": relative, "sha256": fingerprint, "size": size})
-    entries.sort(key=lambda entry: entry["path"])
+    entries.sort(key=lambda entry: str(entry["path"]))
     return entries, problems
 
 

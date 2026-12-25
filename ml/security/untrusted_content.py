@@ -24,10 +24,13 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
+_SecretRedactor: Any = None
 try:  # local, deterministic redaction rules shared with the agent framework
-    from agent.core.secret_redaction import SecretRedactor as _SecretRedactor
+    from agent.core.secret_redaction import SecretRedactor
+
+    _SecretRedactor = SecretRedactor
 except ImportError:  # pragma: no cover - keep this module self-contained
-    _SecretRedactor = None
+    pass
 
 UNTRUSTED_BEGIN = "<<<UNTRUSTED_DATA_BEGIN>>>"
 UNTRUSTED_END = "<<<UNTRUSTED_DATA_END>>>"

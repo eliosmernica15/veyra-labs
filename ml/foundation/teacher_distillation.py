@@ -931,7 +931,8 @@ def read_demonstrations_jsonl(path: str | Path) -> List[Dict[str, Any]]:
             problems.append("output_sha256 does not match the output text")
         if problems:
             raise ValueError(f"{source}:{line_number} is not a valid demonstration: " + "; ".join(problems))
-        seen.add(prompt_id)
+        if isinstance(prompt_id, str) and prompt_id:
+            seen.add(prompt_id)
         records.append(record)
     return records
 
@@ -992,7 +993,7 @@ def write_distillation_artifacts(
         problems = validate_generation_record(record)
         if problems:
             raise ValueError(f"record[{index}] is invalid: " + "; ".join(problems))
-        entry = entries.get(record.get("prompt_id"))
+        entry = entries.get(str(record.get("prompt_id") or ""))
         if entry is None:
             raise ValueError(f"record[{index}] prompt_id is not in the prompt pool")
         if record.get("prompt_sha256") != entry.prompt_sha256:
