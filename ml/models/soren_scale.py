@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from ml.models.soren import SOREN_3B_CONFIG
+from ml.models.soren import SOREN_3B_CONFIG, SOREN_MOE_350M_CONFIG
 from ml.models.veyra007_008 import Veyra007Config
 
 GIB = 1024 ** 3
@@ -62,6 +62,9 @@ SOREN_3B_HYBRID_CONFIG: Veyra007Config = _spec(
 )
 
 SOREN_TIER_SPECS: Dict[str, Veyra007Config] = {
+    # MoE-350M keeps the 125M backbone (ctx 2048, unlike the 8192 common below);
+    # referenced directly so the tier and the public config cannot drift apart.
+    "350m-moe-a145m": SOREN_MOE_350M_CONFIG,
     "3b-dense": SOREN_3B_CONFIG,
     "3b-hybrid": SOREN_3B_HYBRID_CONFIG,
     "3b-moe-a1b": _spec(

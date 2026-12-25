@@ -10,6 +10,8 @@ re-export of any external checkpoint.
 
 Released sizes:
 - ``SOREN_125M`` - fully specified here (``build_soren_125m``).
+- ``SOREN_MOE_350M`` - MoE configuration specified here
+  (``build_soren_moe_350m``); 1 shared + 8 routed experts, top-2.
 - ``SOREN_3B`` - sizing specification only (``SOREN_3B_CONFIG``); this module
   never allocates the 3B weights.
 
@@ -69,6 +71,70 @@ def build_soren_125m() -> tuple[Veyra007ForCausalLM, Veyra007Config]:
             f"!= model.num_parameters()={actual}"
         )
     return model, config
+
+
+def _soren_moe_350m_config() -> Veyra007Config:
+    """Soren-MoE-350M config: 125M backbone (D=768, L=12, H=12, KV=4, ctx 2048, MTP=2)
+    with DeepSeek-style shared+routed MoE FFNs (1 shared + 8 routed, top-2, expert F=1216)."""
+    return Veyra007Config(
+        architecture_version="veyra-007-moe",
+        vocab_size=32_768,
+        context_length=2_048,
+        embed_dim=768,
+        num_layers=12,
+        num_heads=12,
+        num_kv_heads=4,
+        intermediate_dim=1_216,
+        qk_norm=True,
+        tie_word_embeddings=True,
+        mtp_num_heads=2,
+        mtp_loss_weight=0.25,
+        num_shared_experts=1,
+        num_routed_experts=8,
+        num_experts_per_tok=2,
+        expert_capacity_factor=1.25,
+        moe_balance_loss_coef=0.01,
+        moe_z_loss_coef=0.001,
+        hybrid_linear_attention=False,
+    )
+
+
+def soren_moe_350m_config() -> Veyra007Config:
+    """Return a fresh Soren-MoE-350M architecture config without allocating any weights."""
+    return _soren_moe_350m_config()
+
+
+def build_soren_moe_350m() -> tuple[Veyra007ForCausalLM, Veyra007Config]:
+    """Instantiate Soren-MoE-350M and verify parameter accounting against the real model.
+
+    Returns:
+        ``(model, config)`` with 349,075,200 unique trainable parameters
+        (144,994,560 active per token).
+
+    Raises:
+        RuntimeError: if ``config.param_estimate()`` disagrees with
+            ``model.num_parameters()`` (the config and the architecture drifted apart).
+    """
+    config = soren_moe_350m_config()
+    model = Veyra007ForCausalLM(config)
+    estimated = config.param_estimate()
+    actual = model.num_parameters()
+    if estimated != actual:
+        raise RuntimeError(
+            f"Soren-MoE-350M parameter estimate mismatch: config.param_estimate()={estimated} "
+            f"!= model.num_parameters()={actual}"
+        )
+    return model, config
+
+
+# Soren-MoE-350M sizing search (``Veyra007Config.param_estimate()``, multiples of
+# 64 in expert width F, shared=1/routed=8/top-k=2, vocab=32768, MTP=2, tied):
+#   D=768 L=12: F=1024 -> 301,299,456 | F=1152 -> 333,149,952
+#   D=768 L=12: F=1216 -> 349,075,200 (chosen, closest to 350M; active 144,994,560)
+#   D=768 L=12: F=1280 -> 365,000,448 | F=1408 -> 396,850,944
+#   D=768 L=16 F=896 -> 350,089,472 was rejected: changing depth would confound
+#   the MoE-vs-dense comparison against the identical 125M backbone.
+SOREN_MOE_350M_CONFIG: Veyra007Config = _soren_moe_350m_config()
 
 
 # Sizing specification for Soren-3B. This is a pure config object: no weights are
