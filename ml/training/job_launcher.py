@@ -272,7 +272,7 @@ def _as_number(value: object, field_name: str) -> float:
     if isinstance(value, bool) or value is None:
         raise JobLauncherError(f"{field_name} must be a number")
     try:
-        number = float(value)
+        number = float(value) if isinstance(value, (int, float)) else float(str(value))
     except (TypeError, ValueError) as exc:
         raise JobLauncherError(f"{field_name} must be a number, got {value!r}") from exc
     if not math.isfinite(number):

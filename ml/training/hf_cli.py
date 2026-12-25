@@ -248,9 +248,9 @@ def _listed_commands(help_text: str) -> set[str]:
     for match in _BRACE_LIST.finditer(help_text):
         commands.update(part.strip() for part in match.group("names").split(","))
     for line in help_text.splitlines():
-        match = _COMMAND_ROW.match(line)
-        if match:
-            commands.add(match.group("name"))
+        row_match = _COMMAND_ROW.match(line)
+        if row_match:
+            commands.add(row_match.group("name"))
     for match in _HF_COMMAND_REF.finditer(help_text):
         commands.add(match.group(1))
     return commands

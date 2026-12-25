@@ -549,21 +549,21 @@ def load_distributed_checkpoint(
     saved_world_size = int(state.get("world_size", 1))
     topology = state.get("distributed_topology")
     saved_backend = topology.get("backend") if isinstance(topology, Mapping) else None
-    problems: list[str] = []
+    topo_problems: list[str] = []
     if world_size is not None and saved_world_size != int(world_size):
-        problems.append(
+        topo_problems.append(
             f"world_size mismatch: checkpoint was written with world_size={saved_world_size}, "
             f"the current run has world_size={world_size}"
         )
     if backend and saved_backend and str(backend) != str(saved_backend):
-        problems.append(
+        topo_problems.append(
             f"backend mismatch: checkpoint was written with backend={saved_backend!r}, "
             f"the current run uses backend={backend!r}"
         )
-    if problems and not allow_topology_mismatch:
+    if topo_problems and not allow_topology_mismatch:
         raise TopologyMismatchError(
             "Refusing to resume across a distributed topology change: "
-            + "; ".join(problems)
+            + "; ".join(topo_problems)
             + ". Pass allow_topology_mismatch=True only if this is intentional."
         )
     return state
