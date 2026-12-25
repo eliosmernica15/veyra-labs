@@ -97,7 +97,7 @@ def test_dry_run_builds_command_but_executes_nothing(tmp_path):
 
     result = sync_checkpoint(root, DEST_URI, runner=runner)
 
-    assert runner.calls == []
+    assert runner.calls == [["hf", "--help"]]
     assert result["executed"] is False
     assert result["dry_run"] is True
     assert result["command"] == ["hf", "buckets", "sync", str(root), DEST_URI]
@@ -114,17 +114,18 @@ def test_delete_only_with_explicit_opt_in_on_a_real_run(tmp_path):
     dry_runner = RecordingRunner()
     result = sync_checkpoint(root, DEST_URI, runner=dry_runner, dry_run=True, allow_delete=True)
     assert "--delete" not in result["command"]
-    assert dry_runner.calls == []
+    # Dry-run may only probe CLI capabilities; it must never execute a sync.
+    assert not any("sync" in part for call in dry_runner.calls for part in call)
 
     additive_runner = RecordingRunner()
     sync_checkpoint(root, DEST_URI, runner=additive_runner, dry_run=False)
-    assert "--delete" not in additive_runner.calls[0]
+    additive_sync = [call for call in additive_runner.calls if "sync" in call]
+    assert additive_sync and "--delete" not in additive_sync[0]
 
     delete_runner = RecordingRunner()
     sync_checkpoint(root, DEST_URI, runner=delete_runner, dry_run=False, allow_delete=True)
-    assert delete_runner.calls == [
-        ["hf", "buckets", "sync", str(root), DEST_URI, "--delete"]
-    ]
+    delete_sync = [call for call in delete_runner.calls if "sync" in call]
+    assert delete_sync == [["hf", "buckets", "sync", str(root), DEST_URI, "--delete"]]
 
 
 def test_token_like_values_never_appear_in_recorded_output(tmp_path, monkeypatch):
@@ -153,8 +154,9 @@ def test_create_script_dry_run_lists_commands_without_running(capsys):
 
     assert create_main(["--namespace", "acme"], runner=runner) == 0
 
-    assert runner.calls == []
+    assert runner.calls == [["hf", "--help"]]
     output = capsys.readouterr().out
+    assert "detected capabilities" in output
     expected = [
         ["hf", "auth", "whoami"],
         ["hf", "repos", "create", f"acme/{MODEL_REPO}", "--type", "model", "--private"],
@@ -172,7 +174,7 @@ def test_create_script_fails_clearly_when_auth_check_fails(capsys):
 
     assert create_main(["--namespace", "acme", "--execute"], runner=runner) == 2
 
-    assert runner.calls == [["hf", "auth", "whoami"]]
+    assert runner.calls == [["hf", "--help"], ["hf", "auth", "whoami"]]
     error = capsys.readouterr().err
     assert "Not logged in to Hugging Face" in error
     assert "hf auth login" in error
@@ -183,7 +185,7 @@ def test_create_script_execute_runs_auth_then_every_command():
 
     assert create_main(["--namespace", "acme", "--execute"], runner=runner) == 0
 
-    assert runner.calls == [["hf", "auth", "whoami"], *build_commands("acme")]
+    assert runner.calls == [["hf", "--help"], ["hf", "auth", "whoami"], *build_commands("acme")]
 
 
 def test_marker_is_not_written_when_a_file_fails_verification(tmp_path):

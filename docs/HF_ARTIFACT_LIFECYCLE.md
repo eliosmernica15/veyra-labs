@@ -25,6 +25,30 @@ python scripts/create_soren_hub_repos.py --namespace <namespace> --execute
 The script never accepts a token as an argument. Authentication comes from
 `hf auth login` or the `HF_TOKEN` environment variable.
 
+## Installed CLI compatibility (this machine)
+
+The `hf` CLI currently installed on this machine comes from
+`huggingface_hub 0.36.2`. It supports
+`hf repo create --repo-type model|dataset --private` and **does not have an
+`hf buckets` subcommand**. Newer `huggingface_hub` 2.x releases provide
+`hf repos create --type model|dataset --private` and `hf buckets create/sync`.
+
+`scripts/create_soren_hub_repos.py` and `sync_checkpoint(...)` probe `hf --help`
+before constructing commands:
+
+- On 0.36.2 they select `hf repo create --repo-type ...` for model/dataset repos.
+- Bucket creation and `hf buckets sync` are refused with an actionable error
+  naming `hf buckets` and the required `huggingface_hub` upgrade instead of
+  emitting broken commands. `--repos-only` allows repo-only setup on 0.36.2.
+- **Upgrade the `huggingface_hub` CLI to a version with `hf buckets` (e.g. 2.x:
+  `python -m pip install -U huggingface_hub`) before bucket sync.**
+
+The existing private repos and buckets under `eliosmernica15`
+(`soren-models`, `soren-datasets`, `hf://buckets/eliosmernica15/soren-training`,
+`hf://buckets/eliosmernica15/soren-backups`) were created on 2026-12-23 using a
+temporary newer CLI install and round-trip verified; no new creation is needed
+until they are retired or moved.
+
 ## Dry-run first
 
 Every upload path is dry-run by default. `sync_checkpoint(...)` returns the

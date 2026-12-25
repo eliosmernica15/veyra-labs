@@ -12,15 +12,26 @@ redacted before they are returned to callers.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import tempfile
-from typing import Mapping, Protocol, Sequence
+from typing import Mapping, Sequence
+
+from ml.training.hf_cli import (
+    CommandResult,
+    CommandRunner,
+    HFCapabilities,
+    HFCapabilityError,
+    RecordingRunner,
+    SubprocessRunner,
+    detect_capabilities,
+    redact_command,
+    redact_text,
+    require_capabilities,
+)
 
 SCHEMA_VERSION = 1
 COMPLETED_MARKER = "COMPLETED"
@@ -28,9 +39,6 @@ _MARKER_TEMP_PREFIX = f".{COMPLETED_MARKER}."
 _CHUNK_SIZE = 1024 * 1024
 
 _SHA256_HEX = re.compile(r"[a-f0-9]{64}")
-_HF_TOKEN = re.compile(r"\bhf_[A-Za-z0-9]{16,}\b")
-_TOKEN_FLAG = re.compile(r"(?i)(--token(?:=|\s+))\S+")
-_TOKEN_ASSIGNMENT = re.compile(r"(?i)\b(HF_TOKEN\s*=\s*)\S+")
 
 
 class CheckpointHubError(RuntimeError):
@@ -56,80 +64,6 @@ class CheckpointSyncError(CheckpointHubError):
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
-
-
-# ---------------------------------------------------------------------------
-# Redaction
-# ---------------------------------------------------------------------------
-
-
-def redact_text(text: str) -> str:
-    """Remove token-like values from text before it is logged or returned."""
-    if not text:
-        return text
-    redacted = _TOKEN_FLAG.sub(r"\1***", str(text))
-    redacted = _TOKEN_ASSIGNMENT.sub(r"\1***", redacted)
-    redacted = _HF_TOKEN.sub("***", redacted)
-    environment_token = os.environ.get("HF_TOKEN", "")
-    if len(environment_token) >= 8:
-        redacted = redacted.replace(environment_token, "***")
-    return redacted
-
-
-def redact_command(command: Sequence[str]) -> list[str]:
-    """Return a copy of ``command`` with token-like values redacted."""
-    return [redact_text(str(part)) for part in command]
-
-
-# ---------------------------------------------------------------------------
-# Command runners
-# ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class CommandResult:
-    returncode: int
-    stdout: str = ""
-    stderr: str = ""
-
-
-class CommandRunner(Protocol):
-    def run(self, command: Sequence[str]) -> CommandResult: ...
-
-
-class SubprocessRunner:
-    """Run commands for real, without a shell and without touching ``HF_TOKEN``."""
-
-    def run(self, command: Sequence[str]) -> CommandResult:
-        completed = subprocess.run(
-            [str(part) for part in command],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return CommandResult(
-            returncode=completed.returncode,
-            stdout=completed.stdout or "",
-            stderr=completed.stderr or "",
-        )
-
-
-@dataclass
-class RecordingRunner:
-    """Test double that records every command instead of executing it."""
-
-    returncode: int = 0
-    stdout: str = ""
-    stderr: str = ""
-    calls: list[list[str]] = field(default_factory=list)
-
-    def run(self, command: Sequence[str]) -> CommandResult:
-        self.calls.append([str(part) for part in command])
-        return CommandResult(self.returncode, self.stdout, self.stderr)
-
-    @property
-    def commands(self) -> list[list[str]]:
-        return self.calls
 
 
 # ---------------------------------------------------------------------------
@@ -357,8 +291,15 @@ def build_sync_command(
     *,
     dry_run: bool = True,
     allow_delete: bool = False,
+    capabilities: HFCapabilities | None = None,
 ) -> list[str]:
-    """Build the ``hf buckets sync`` command, honoring the destructive-sync guard."""
+    """Build the ``hf buckets sync`` command, honoring the destructive-sync guard.
+
+    If ``capabilities`` is supplied, ``hf buckets`` support is required before
+    any command is constructed.
+    """
+    if capabilities is not None:
+        require_capabilities(capabilities, ("buckets",))
     destination = _validate_dest_uri(dest_uri)
     command = [
         "hf",
@@ -376,14 +317,18 @@ def sync_checkpoint(
     checkpoint_dir: str | Path,
     dest_uri: str,
     *,
-    runner: CommandRunner,
+    runner: CommandRunner | None = None,
     dry_run: bool = True,
     allow_delete: bool = False,
 ) -> dict:
     """Sync a verified checkpoint to a bucket, refusing anything without a marker.
 
-    Dry runs never invoke ``runner``. ``--delete`` is only ever added when the
-    caller passes both ``allow_delete=True`` and ``dry_run=False``.
+    The ``hf buckets`` capability is checked through the injected runner's
+    read-only ``hf --help`` probe before constructing the sync command; when no
+    runner is injected, ``SubprocessRunner`` is used for that probe and (only
+    when ``dry_run=False``) for the sync itself. Dry runs never execute a sync.
+    ``--delete`` is only ever added when the caller passes both
+    ``allow_delete=True`` and ``dry_run=False``.
     """
     root = Path(checkpoint_dir)
     ready, problems = verify_checkpoint(root)
@@ -393,18 +338,24 @@ def sync_checkpoint(
             + "; ".join(problems)
         )
 
+    executor = runner if runner is not None else SubprocessRunner()
+    capabilities = detect_capabilities(executor)
+    require_capabilities(capabilities, ("buckets",))
+
     marker = _read_marker(root)
     command = build_sync_command(
         root,
         dest_uri,
         dry_run=dry_run,
         allow_delete=allow_delete,
+        capabilities=capabilities,
     )
     result = {
         "dest_uri": dest_uri,
         "command": redact_command(command),
         "dry_run": dry_run,
         "executed": False,
+        "capabilities": capabilities.summary(),
         "manifest_sha256": marker.get("manifest_sha256"),
         "file_count": marker.get("file_count"),
         "total_bytes": marker.get("total_bytes"),
@@ -415,7 +366,7 @@ def sync_checkpoint(
     if dry_run:
         return result
 
-    completed = runner.run(command)
+    completed = executor.run(command)
     stdout = redact_text(completed.stdout)
     stderr = redact_text(completed.stderr)
     result.update(
