@@ -27,6 +27,7 @@ import numpy as np
 
 from agent.core.prompt_injection import PromptInjectionFilter
 from ml.reasoning.engine import FactualIntegrityVerifier
+from ml.security.untrusted_content import detect_injection, wrap_untrusted
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -263,6 +264,8 @@ class HybridRAGEngine:
         results: List[Dict[str, Any]] = []
         for score, idx in fused[:top_k]:
             ch = self.chunks[idx]
+            origin = f"retrieval:{ch.source_path}/{ch.doc_id} (chunk={ch.chunk_id})"
+            findings = [f.to_dict() for f in detect_injection(ch.text)]
             results.append({
                 "source_id": ch.chunk_id,
                 "doc_id": ch.doc_id,
@@ -273,7 +276,10 @@ class HybridRAGEngine:
                 "bm25_score": round(bm25[idx], 4),
                 "dense_cosine": round(dense[idx], 4),
                 "authority": "untrusted_reference_data_only",
-                "injection_flagged": ch.injection_flagged,
+                "trust_boundary": "untrusted_data_not_instructions",
+                "untrusted_context": wrap_untrusted(ch.text, origin),
+                "injection_flagged": ch.injection_flagged or bool(findings),
+                "injection_findings": findings,
             })
         return results
 
