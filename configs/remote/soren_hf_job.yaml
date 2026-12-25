@@ -5,7 +5,10 @@
 # the namespace is a placeholder: replace every value before requesting budget
 # approval. See docs/soren/SOREN_REMOTE_TRAINING.md.
 provider: huggingface_jobs
+# Local metadata only: huggingface_hub 0.36.2 `hf jobs run` has no --name flag.
 job_name: soren-125m-pretrain
+# Empty = the submitting user's namespace (`--namespace` omitted on the CLI).
+namespace: ""
 hardware_flavor: a100-large
 gpu_count: 1
 region: ""

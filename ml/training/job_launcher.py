@@ -41,6 +41,11 @@ from ml.training.checkpoint_hub import (
     redact_text,
     verify_checkpoint,
 )
+from ml.training.hf_cli import (
+    HFCapabilities,
+    detect_jobs_capabilities,
+    parse_jobs_run_help,
+)
 
 DEFAULT_BUDGET_PATH = Path("configs/remote/soren_budget.yaml")
 DEFAULT_JOB_CONFIG_PATH = Path("configs/remote/soren_hf_job.yaml")
@@ -119,6 +124,10 @@ class RecordValidationError(JobLauncherError):
 
 class ResumeNotAllowedError(JobLauncherError):
     """Raised when a resume is attempted without a verified checkpoint."""
+
+
+class CapabilityRefusalError(JobLauncherError):
+    """Raised when the installed ``hf`` CLI cannot express a requested job plan."""
 
 
 # ---------------------------------------------------------------------------
@@ -381,7 +390,144 @@ def assert_token_safe(command: Sequence[str]) -> None:
 
 # ---------------------------------------------------------------------------
 # Hugging Face Jobs commands (argument lists only)
+#
+# Exact 0.36.2 syntax (captured from the installed CLI; see
+# HF_JOBS_RUN_HELP_0362 below): ``hf jobs run [-e ENV] [-s SECRETS]
+# [--env-file] [--secrets-file] [--flavor] [--timeout] [-d] [--namespace]
+# [--token] image ...command``; ``inspect`` takes job-id positionals and
+# prints JSON (no --format flag); ``ps`` has ``-a/--all``, ``-f/--filter``
+# and a template ``--format`` (not JSON); ``logs``/``cancel`` take one job id.
+# There is NO --name, --volume/--volumes or ``stats`` subcommand in 0.36.2.
 # ---------------------------------------------------------------------------
+
+#: Flavors listed by huggingface_hub 0.36.2 ``hf jobs run --help``.
+KNOWN_HF_JOB_FLAVORS: tuple[str, ...] = (
+    "cpu-basic", "cpu-upgrade", "cpu-xl", "t4-small", "t4-medium",
+    "l4x1", "l4x4", "l40sx1", "l40sx4", "l40sx8",
+    "a10g-small", "a10g-large", "a10g-largex2", "a10g-largex4",
+    "a100-large", "h100", "h100x8",
+)
+
+#: Verbatim ``hf jobs run --help`` from the installed huggingface_hub 0.36.2.
+HF_JOBS_RUN_HELP_0362 = """\
+usage: hf <command> [<args>] jobs run [-h] [-e ENV] [-s SECRETS]
+                                      [--env-file ENV_FILE]
+                                      [--secrets-file SECRETS_FILE]
+                                      [--flavor FLAVOR] [--timeout TIMEOUT]
+                                      [-d] [--namespace NAMESPACE]
+                                      [--token TOKEN]
+                                      image ...
+
+positional arguments:
+  image                 The Docker image to use.
+  command               The command to run.
+
+options:
+  -h, --help            show this help message and exit
+  -e ENV, --env ENV     Set environment variables. E.g. --env ENV=value
+  -s SECRETS, --secrets SECRETS
+                        Set secret environment variables. E.g. --secrets
+                        SECRET=value or `--secrets HF_TOKEN` to pass your
+                        Hugging Face token.
+  --env-file ENV_FILE   Read in a file of environment variables.
+  --secrets-file SECRETS_FILE
+                        Read in a file of secret environment variables.
+  --flavor FLAVOR       Flavor for the hardware, as in HF Spaces. Defaults to
+                        `cpu-basic`. Possible values: cpu-basic, cpu-upgrade,
+                        cpu-xl, t4-small, t4-medium, l4x1, l4x4, l40sx1,
+                        l40sx4, l40sx8, a10g-small, a10g-large, a10g-largex2,
+                        a10g-largex4, a100-large, h100, h100x8.
+  --timeout TIMEOUT     Max duration: int/float with s (seconds, default), m
+                        (minutes), h (hours) or d (days).
+  -d, --detach          Run the Job in the background and print the Job ID.
+  --namespace NAMESPACE
+                        The namespace where the Job will be created. Defaults
+                        to the current user's namespace.
+  --token TOKEN         A User Access Token generated from
+                        https://huggingface.co/settings/tokens
+"""
+
+#: Honest limitation of the installed 0.36.2 CLI, reused in errors and preflight.
+VOLUME_LIMITATION_0362 = (
+    "huggingface_hub 0.36.2 `hf jobs run` has no --volume/--volumes flag and cannot "
+    "mount datasets or checkpoints into a job. Data must be fetched from Hub repos "
+    "inside the job image/entrypoint (e.g. the entrypoint downloads the dataset repo "
+    "and any resume checkpoint from the Hub), or upgrade huggingface_hub to a release "
+    "whose `hf jobs run --help` lists a volume flag."
+)
+
+_TIMEOUT_VALUE = re.compile(r"^(?P<amount>\d+(?:\.\d+)?|\.\d+)(?P<unit>[smhd])?$")
+_SECRET_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_PS_FILTER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*=\S+$")
+
+
+def capabilities_for_0362() -> HFCapabilities:
+    """Capabilities parsed from the canned installed-0.36.2 ``jobs run`` help."""
+    return parse_jobs_run_help(HF_JOBS_RUN_HELP_0362)
+
+
+def _allowed_flavors(capabilities: HFCapabilities | None) -> tuple[str, ...]:
+    if capabilities is not None and capabilities.jobs_flavors:
+        return capabilities.jobs_flavors
+    return KNOWN_HF_JOB_FLAVORS
+
+
+def validate_flavor(flavor: str, capabilities: HFCapabilities | None = None) -> str:
+    """Return ``flavor`` if it is in the known 0.36.2 flavor list, else raise."""
+    value = str(flavor or "").strip()
+    allowed = _allowed_flavors(capabilities)
+    if value not in allowed:
+        raise JobLauncherError(
+            f"Unknown HF Jobs flavor {flavor!r}. Known flavors (huggingface_hub "
+            f"0.36.2 `hf jobs run --help`): {', '.join(allowed)}."
+        )
+    return value
+
+
+def validate_timeout(timeout: object) -> str:
+    """Validate a ``--timeout`` value: number with optional ``s``/``m``/``h``/``d``.
+
+    Bare numbers mean seconds. Returns the trimmed string form.
+    """
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        text = str(int(timeout)) if float(timeout).is_integer() else str(timeout)
+    else:
+        text = str(timeout or "").strip()
+    match = _TIMEOUT_VALUE.fullmatch(text)
+    if match is None or float(match.group("amount")) <= 0:
+        raise JobLauncherError(
+            f"Invalid --timeout {timeout!r}: expected an int/float with s (default), "
+            "m, h or d suffix, e.g. '3600', '30m', '4h'; got a non-positive or "
+            "unrecognized value."
+        )
+    return text
+
+
+def validate_secret_names(secrets: Sequence[str]) -> tuple[str, ...]:
+    """Validate secret *names* only; a ``NAME=value`` spec would leak the value."""
+    names: list[str] = []
+    for secret in secrets or ():
+        name = str(secret).strip()
+        if "=" in name or not _SECRET_NAME.fullmatch(name):
+            raise JobLauncherError(
+                f"Invalid secret {secret!r}: pass a secret NAME only, as in "
+                "`hf jobs run --secrets HF_TOKEN`; never pass a value on the "
+                "command line (the CLI resolves the value from the environment)."
+            )
+        names.append(name)
+    return tuple(names)
+
+
+def _namespace_flags(namespace: str | None) -> list[str]:
+    if namespace is None or str(namespace).strip() == "":
+        return []
+    value = str(namespace).strip()
+    if not _JOB_ID.fullmatch(value):
+        raise JobLauncherError(
+            "Invalid namespace: expected letters, digits, '.', '_' or '-' "
+            f"(no spaces or shell metacharacters), got {namespace!r}"
+        )
+    return ["--namespace", value]
 
 
 @dataclass(frozen=True)
@@ -419,10 +565,20 @@ class JobRequest:
     estimated_cost_usd: float = 0.0
     hardware: HardwareSpec = field(default_factory=lambda: HardwareSpec(flavor="a100-large"))
     resume_from: str | None = None
+    # Local record metadata only: 0.36.2 `hf jobs run` has no --name flag.
     job_name: str = "soren-125m-pretrain"
     timeout: str | None = None
+    # Secret NAMES passed as `--secrets <NAME>` (never values); HF_TOKEN is
+    # resolved by the CLI from the environment of the submitting machine.
+    secrets: Sequence[str] = ("HF_TOKEN",)
+    # Non-secret `--env NAME=value` entries (values must never be token-like).
+    env: Sequence[str] = ()
+    # Volume specs; refused by the builder unless the CLI lists a volume flag.
+    volumes: Sequence[str] = ()
+    namespace: str | None = None
+    detach: bool = True
 
-    def validate(self) -> None:
+    def validate(self, capabilities: HFCapabilities | None = None) -> None:
         problems: list[str] = []
         if not self.command:
             problems.append("command must contain at least one argument")
@@ -440,11 +596,34 @@ class JobRequest:
             problems.append("checkpoint_prefix must be a Hugging Face URI such as hf://buckets/<ns>/<bucket>")
         if not self.hardware.flavor:
             problems.append("hardware.flavor must be non-empty")
+        elif str(self.hardware.flavor) not in _allowed_flavors(capabilities):
+            problems.append(
+                "hardware.flavor must be a known HF Jobs flavor for the detected "
+                f"CLI ({', '.join(_allowed_flavors(capabilities))}), "
+                f"got {self.hardware.flavor!r}"
+            )
         if not isinstance(self.hardware.gpu_count, int) or isinstance(self.hardware.gpu_count, bool) or self.hardware.gpu_count < 1:
             problems.append("hardware.gpu_count must be a positive integer")
         _as_usd(self.estimated_cost_usd, "estimated_cost_usd")
         if self.resume_from is not None and not str(self.resume_from).strip():
             problems.append("resume_from must be null or a non-empty checkpoint URI")
+        if self.timeout is not None:
+            try:
+                validate_timeout(self.timeout)
+            except JobLauncherError as exc:
+                problems.append(str(exc))
+        try:
+            validate_secret_names(self.secrets)
+        except JobLauncherError as exc:
+            problems.append(str(exc))
+        for entry in self.env or ():
+            if not isinstance(entry, str) or "=" not in entry or not entry.split("=", 1)[0].strip():
+                problems.append(f"env entries must be 'NAME=value' strings, got {entry!r}")
+        for volume in self.volumes or ():
+            if not isinstance(volume, str) or not volume.strip():
+                problems.append("volumes entries must be non-empty strings")
+        if self.namespace is not None and str(self.namespace).strip() and not _JOB_ID.fullmatch(str(self.namespace).strip()):
+            problems.append(f"namespace is invalid: {self.namespace!r}")
         if problems:
             raise JobLauncherError("Invalid job request: " + "; ".join(problems))
 
@@ -454,36 +633,98 @@ class JobRequest:
         return payload
 
 
-def build_job_run_command(request: JobRequest) -> list[str]:
-    """Build ``hf jobs run`` as an argument list."""
-    request.validate()
-    command: list[str] = ["hf", "jobs", "run", "--detach"]
+def build_job_run_command(
+    request: JobRequest,
+    capabilities: HFCapabilities | None = None,
+) -> list[str]:
+    """Build ``hf jobs run`` as an argument list, in installed-0.36.2 syntax.
+
+    Exact form: ``hf jobs run [--detach] [--flavor F] [--timeout T]
+    [--secrets NAME]... [--env K=V]... [--namespace NS] image ...command``.
+    ``job_name`` is never emitted (0.36.2 has no ``--name``); ``gpu_count`` and
+    ``region`` are record metadata only (the flavor encodes the hardware).
+    Secrets are names only. A volume-dependent request is refused unless the
+    detected CLI help actually lists a ``--volume``/``--volumes`` flag.
+    """
+    caps = capabilities if capabilities is not None else capabilities_for_0362()
+    request.validate(caps)
+    if request.volumes and not caps.supports_jobs_volumes:
+        raise CapabilityRefusalError(
+            f"Refusing to submit a volume-dependent job on this `hf` CLI: "
+            f"{VOLUME_LIMITATION_0362} Requested volumes: "
+            f"{', '.join(str(v) for v in request.volumes)}. Detected jobs-run "
+            f"flags: {caps.jobs_summary()}."
+        )
+    command: list[str] = ["hf", "jobs", "run"]
+    if request.detach:
+        command.append("--detach")
     if request.hardware.flavor:
-        command.extend(["--flavor", request.hardware.flavor])
-    if request.job_name:
-        command.extend(["--name", request.job_name])
-    if request.timeout:
-        command.extend(["--timeout", str(request.timeout)])
+        command.extend(["--flavor", validate_flavor(request.hardware.flavor, caps)])
+    if request.timeout is not None:
+        command.extend(["--timeout", validate_timeout(request.timeout)])
+    for secret_name in validate_secret_names(request.secrets):
+        command.extend(["--secrets", secret_name])
+    for entry in request.env or ():
+        command.extend(["--env", str(entry)])
+    command.extend(_namespace_flags(request.namespace))
+    if request.volumes:
+        volume_flag = "--volume" if "--volume" in caps.jobs_run_flags else "--volumes"
+        for volume in request.volumes:
+            command.extend([volume_flag, str(volume)])
     command.append(request.image)
     command.extend(str(part) for part in request.command)
     assert_token_safe(command)
     return command
 
 
-def build_job_inspect_command(job_id: str) -> list[str]:
-    return ["hf", "jobs", "inspect", _validate_job_id(job_id), "--format", "json"]
+def build_job_inspect_command(job_id: str, namespace: str | None = None) -> list[str]:
+    """``hf jobs inspect [--namespace NS] <job_id>`` - 0.36.2 prints JSON itself."""
+    return ["hf", "jobs", "inspect", *_namespace_flags(namespace), _validate_job_id(job_id)]
 
 
-def build_job_logs_command(job_id: str) -> list[str]:
-    return ["hf", "jobs", "logs", _validate_job_id(job_id)]
+def build_job_logs_command(job_id: str, namespace: str | None = None) -> list[str]:
+    return ["hf", "jobs", "logs", *_namespace_flags(namespace), _validate_job_id(job_id)]
+
+
+def build_job_ps_command(
+    namespace: str | None = None,
+    *,
+    show_all: bool = False,
+    filters: Sequence[str] = (),
+    format_template: str | None = None,
+) -> list[str]:
+    """``hf jobs ps [-a] [--namespace NS] [-f k=v]... [--format TEMPLATE]``.
+
+    ``--format`` in 0.36.2 is a custom template (``{{.id}}``, ``{{.status}}``,
+    ...), not a JSON switch; use ``inspect`` for JSON status.
+    """
+    command: list[str] = ["hf", "jobs", "ps"]
+    if show_all:
+        command.append("--all")
+    command.extend(_namespace_flags(namespace))
+    for entry in filters or ():
+        if not _PS_FILTER.fullmatch(str(entry)):
+            raise JobLauncherError(
+                f"Invalid ps filter {entry!r}: expected 'key=value' with no spaces."
+            )
+        command.extend(["--filter", str(entry)])
+    if format_template:
+        command.extend(["--format", str(format_template)])
+    return command
 
 
 def build_job_stats_command(job_id: str) -> list[str]:
-    return ["hf", "jobs", "stats", _validate_job_id(job_id)]
+    """No ``hf jobs stats`` exists in 0.36.2; always refuse instead of emitting it."""
+    _validate_job_id(job_id)
+    raise CapabilityRefusalError(
+        "`hf jobs stats` does not exist in huggingface_hub 0.36.2 (subcommands: "
+        "inspect, logs, ps, run, cancel, uv, scheduled). Use "
+        "build_job_inspect_command for JSON status or build_job_ps_command to list jobs."
+    )
 
 
-def build_job_cancel_command(job_id: str) -> list[str]:
-    return ["hf", "jobs", "cancel", _validate_job_id(job_id)]
+def build_job_cancel_command(job_id: str, namespace: str | None = None) -> list[str]:
+    return ["hf", "jobs", "cancel", *_namespace_flags(namespace), _validate_job_id(job_id)]
 
 
 def validate_image_for_execution(image: str) -> str:
@@ -533,7 +774,7 @@ class ProviderStatus:
 
 
 def parse_inspect_status(payload_text: str, *, job_id: str | None = None) -> ProviderStatus:
-    """Parse ``hf jobs inspect --format json`` output into a :class:`ProviderStatus`."""
+    """Parse ``hf jobs inspect`` output (JSON in 0.36.2; there is no --format flag)."""
     try:
         payload = json.loads(payload_text)
     except json.JSONDecodeError as exc:
@@ -571,6 +812,55 @@ def parse_inspect_status(payload_text: str, *, job_id: str | None = None) -> Pro
         raw_status=raw_status.strip(),
         record_status=map_provider_status(raw_status),
     )
+
+
+def parse_ps_output(output_text: str) -> list[ProviderStatus]:
+    """Parse ``hf jobs ps`` output into provider statuses.
+
+    Accepts the default 0.36.2 table (``JOB ID IMAGE COMMAND CREATED STATUS``;
+    first token is the id, last token the stage), a ``--format`` template of
+    ``{{.id}} {{.status}}`` lines, the ``No jobs found`` message, and JSON
+    (list/object) if a future CLI emits it.
+    """
+    text = (output_text or "").strip()
+    if not text or text.startswith("No jobs found"):
+        return []
+    if text[0] in "[{":
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(f"hf jobs ps did not return valid JSON: {exc}") from exc
+        entries = payload if isinstance(payload, list) else [payload]
+        statuses: list[ProviderStatus] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_status: object = entry.get("status")
+            if isinstance(raw_status, dict):
+                raw_status = raw_status.get("stage") or raw_status.get("status")
+            if not isinstance(raw_status, str) or not raw_status.strip():
+                raise ProviderError("hf jobs ps JSON output is missing a string status field")
+            statuses.append(ProviderStatus(
+                job_id=str(entry.get("id") or ""),
+                raw_status=raw_status.strip(),
+                record_status=map_provider_status(raw_status),
+            ))
+        return statuses
+    statuses = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("JOB ID"):
+            continue
+        tokens = stripped.split()
+        if len(tokens) < 2:
+            raise ProviderError(f"Could not parse hf jobs ps line: {line!r}")
+        job_id, raw_status = tokens[0], tokens[-1]
+        statuses.append(ProviderStatus(
+            job_id=_validate_job_id(job_id),
+            raw_status=raw_status,
+            record_status=map_provider_status(raw_status),
+        ))
+    return statuses
 
 
 def parse_job_id(output: str) -> str:
@@ -631,13 +921,27 @@ class RecordingRunner:
 
 @dataclass
 class HFJobsProvider:
-    """Hugging Face Jobs provider driven through an injectable command runner."""
+    """Hugging Face Jobs provider driven through an injectable command runner.
+
+    ``capabilities=None`` means the installed 0.36.2 surface; pass capabilities
+    from :func:`ml.training.hf_cli.detect_jobs_capabilities` to adapt (or be
+    refused) on a different CLI. No method passes ``--token``: the CLI reads
+    ``HF_TOKEN`` from the environment, and submit passes the secret *name*
+    only (``--secrets HF_TOKEN``).
+    """
 
     runner: CommandRunner
+    capabilities: HFCapabilities | None = None
+    namespace: str | None = None
     name: str = field(default=PROVIDER_HF_JOBS, init=False)
 
+    def detect_capabilities(self) -> HFCapabilities:
+        """Probe ``hf jobs run --help`` via the runner (read-only, submits nothing)."""
+        self.capabilities = detect_jobs_capabilities(self.runner, self.capabilities)
+        return self.capabilities
+
     def submit(self, request: JobRequest) -> str:
-        command = build_job_run_command(request)
+        command = build_job_run_command(request, self.capabilities)
         completed = self.runner.run(command)
         if completed.returncode != 0:
             detail = redact_text(completed.stderr or completed.stdout).strip() or "no output"
@@ -646,8 +950,30 @@ class HFJobsProvider:
             )
         return parse_job_id(completed.stdout)
 
+    def list_jobs(
+        self,
+        *,
+        show_all: bool = False,
+        filters: Sequence[str] = (),
+        format_template: str | None = None,
+    ) -> list[ProviderStatus]:
+        """List jobs via ``hf jobs ps`` and parse ids/statuses from its output."""
+        command = build_job_ps_command(
+            self.namespace,
+            show_all=show_all,
+            filters=filters,
+            format_template=format_template,
+        )
+        completed = self.runner.run(command)
+        if completed.returncode != 0:
+            detail = redact_text(completed.stderr or completed.stdout).strip() or "no output"
+            raise ProviderError(
+                f"hf jobs ps failed with exit code {completed.returncode}: {detail}"
+            )
+        return parse_ps_output(completed.stdout)
+
     def status(self, job_id: str) -> ProviderStatus:
-        command = build_job_inspect_command(job_id)
+        command = build_job_inspect_command(job_id, self.namespace)
         completed = self.runner.run(command)
         if completed.returncode != 0:
             detail = redact_text(completed.stderr or completed.stdout).strip() or "no output"
@@ -657,7 +983,7 @@ class HFJobsProvider:
         return parse_inspect_status(completed.stdout, job_id=job_id)
 
     def logs(self, job_id: str) -> str:
-        command = build_job_logs_command(job_id)
+        command = build_job_logs_command(job_id, self.namespace)
         completed = self.runner.run(command)
         text = "\n".join(part for part in (completed.stdout, completed.stderr) if part)
         if completed.returncode != 0:
@@ -668,7 +994,7 @@ class HFJobsProvider:
         return redact_text(text)
 
     def cancel(self, job_id: str) -> CommandResult:
-        command = build_job_cancel_command(job_id)
+        command = build_job_cancel_command(job_id, self.namespace)
         completed = self.runner.run(command)
         return CommandResult(
             returncode=completed.returncode,
@@ -684,6 +1010,7 @@ class HFJobsProvider:
 _JOB_CONFIG_KEYS = (
     "provider",
     "job_name",
+    "namespace",
     "hardware_flavor",
     "gpu_count",
     "region",
@@ -711,6 +1038,7 @@ class RemoteJobConfig:
 
     provider: str = PROVIDER_HF_JOBS
     job_name: str = "soren-125m-pretrain"
+    namespace: str = ""
     hardware_flavor: str = ""
     gpu_count: int = 1
     region: str = ""
@@ -753,6 +1081,7 @@ class RemoteJobConfig:
         return cls(
             provider=provider,
             job_name=_config_text(data, "job_name", "soren-125m-pretrain"),
+            namespace=_config_text(data, "namespace"),
             hardware_flavor=_config_text(data, "hardware_flavor"),
             gpu_count=raw_gpu_count,
             region=_config_text(data, "region"),
@@ -953,7 +1282,8 @@ class JobLauncher:
     # -- planning / submission ------------------------------------------------
 
     def plan(self, request: JobRequest) -> SubmissionPlan:
-        command = build_job_run_command(request) if request.image else None
+        caps = getattr(self.provider, "capabilities", None)
+        command = build_job_run_command(request, caps) if request.image else None
         return SubmissionPlan(
             dry_run=True,
             command=command,

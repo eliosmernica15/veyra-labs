@@ -14,13 +14,16 @@ text is redacted before it is stored or mentioned in an error message.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterable, Protocol, Sequence
 import os
 import re
 import subprocess
 
 HELP_COMMAND: tuple[str, ...] = ("hf", "--help")
+JOBS_RUN_HELP_COMMAND: tuple[str, ...] = ("hf", "jobs", "run", "--help")
+JOBS_INSPECT_HELP_COMMAND: tuple[str, ...] = ("hf", "jobs", "inspect", "--help")
+JOBS_PS_HELP_COMMAND: tuple[str, ...] = ("hf", "jobs", "ps", "--help")
 
 # Representative newer (2.x) ``hf --help`` output. Used by RecordingRunner as
 # the default read-only help response so existing offline tests keep exercising
@@ -134,10 +137,15 @@ class RecordingRunner:
     help_stdout: str = MODERN_HF_HELP
     help_stderr: str = ""
     help_returncode: int = 0
+    # Exact-command responses, e.g. ``{JOBS_RUN_HELP_COMMAND: CommandResult(...)}``
+    # for the read-only ``hf jobs run --help`` capability probe.
+    responses: dict[tuple[str, ...], CommandResult] = field(default_factory=dict)
 
     def run(self, command: Sequence[str]) -> CommandResult:
         parts = [str(part) for part in command]
         self.calls.append(parts)
+        if tuple(parts) in self.responses:
+            return self.responses[tuple(parts)]
         if tuple(parts) == HELP_COMMAND:
             return CommandResult(self.help_returncode, self.help_stdout, self.help_stderr)
         return CommandResult(self.returncode, self.stdout, self.stderr)
@@ -154,18 +162,37 @@ class RecordingRunner:
 
 @dataclass(frozen=True)
 class HFCapabilities:
-    """Structured result of probing ``hf --help``."""
+    """Structured result of probing ``hf --help`` / ``hf jobs run --help``.
+
+    The jobs fields stay empty unless ``hf jobs run --help`` was parsed (see
+    :func:`detect_jobs_capabilities`); ``summary()`` intentionally keeps its
+    original three-field form for existing callers.
+    """
 
     supports_repos_create: bool = False
     supports_repo_create: bool = False
     supports_buckets: bool = False
     raw_help: str = ""
+    supports_jobs_run: bool = False
+    supports_jobs_volumes: bool = False
+    jobs_flavors: tuple[str, ...] = ()
+    jobs_run_flags: tuple[str, ...] = ()
+    jobs_run_help: str = ""
 
     def summary(self) -> str:
         return (
             f"supports_repos_create={self.supports_repos_create}, "
             f"supports_repo_create={self.supports_repo_create}, "
             f"supports_buckets={self.supports_buckets}"
+        )
+
+    def jobs_summary(self) -> str:
+        flavors = ",".join(self.jobs_flavors) if self.jobs_flavors else "(unknown)"
+        flags = ",".join(self.jobs_run_flags) if self.jobs_run_flags else "(unknown)"
+        return (
+            f"supports_jobs_run={self.supports_jobs_run}, "
+            f"supports_jobs_volumes={self.supports_jobs_volumes}, "
+            f"jobs_flavors={flavors}, jobs_run_flags={flags}"
         )
 
 
@@ -185,6 +212,8 @@ _CAPABILITY_COMMANDS = {
     "repos_create": "`hf repos create --type <model|dataset>`",
     "repo_create": "`hf repo create --repo-type <model|dataset>`",
     "buckets": "`hf buckets create` / `hf buckets sync`",
+    "jobs_run": "`hf jobs run`",
+    "jobs_volumes": "`hf jobs run --volume`",
 }
 
 _CAPABILITY_REMEDIATION = {
@@ -199,6 +228,16 @@ _CAPABILITY_REMEDIATION = {
     "buckets": (
         "upgrade the `huggingface_hub` CLI to a version with `hf buckets` "
         "(e.g. 2.x: `python -m pip install -U huggingface_hub`) before bucket sync"
+    ),
+    "jobs_run": (
+        "install or upgrade `huggingface_hub` to a release with `hf jobs run` "
+        "(0.36.2 has it: `python -m pip install -U huggingface_hub`)"
+    ),
+    "jobs_volumes": (
+        "the installed `hf jobs run` has no --volume/--volumes flag (huggingface_hub "
+        "0.36.2): fetch dataset/checkpoint data from Hub repos inside the job "
+        "image/entrypoint instead, or upgrade `huggingface_hub` to a release whose "
+        "`hf jobs run --help` lists a volume flag (`python -m pip install -U huggingface_hub`)"
     ),
 }
 
@@ -236,6 +275,66 @@ def detect_capabilities(runner: CommandRunner) -> HFCapabilities:
     )
 
 
+_FLAVOR_LIST = re.compile(r"Possible values:\s*(?P<flavors>[^.]+)\.")
+_FLAG_NAME = re.compile(r"--[a-z][a-z0-9-]*")
+
+
+def parse_jobs_run_help(help_text: str) -> HFCapabilities:
+    """Parse ``hf jobs run --help`` text into jobs capability fields (pure, no runner).
+
+    Flavors come from the ``Possible values: ...`` list (help wraps across lines,
+    so whitespace is flattened first); flags are every ``--long-flag`` token in
+    the text. Volume support is reported only when a ``--volume``/``--volumes``
+    flag is actually listed - huggingface_hub 0.36.2 lists neither.
+    """
+    raw_help = redact_text(help_text or "")
+    flat = " ".join(raw_help.split())
+    flavors: tuple[str, ...] = ()
+    match = _FLAVOR_LIST.search(flat)
+    if match:
+        flavors = tuple(
+            part.strip().strip("`")
+            for part in match.group("flavors").split(",")
+            if part.strip()
+        )
+    flags = tuple(sorted(set(_FLAG_NAME.findall(raw_help))))
+    return HFCapabilities(
+        supports_jobs_run="--flavor" in flags,
+        supports_jobs_volumes="--volume" in flags or "--volumes" in flags,
+        jobs_flavors=flavors,
+        jobs_run_flags=flags,
+        jobs_run_help=raw_help,
+    )
+
+
+def detect_jobs_capabilities(
+    runner: CommandRunner,
+    base: HFCapabilities | None = None,
+) -> HFCapabilities:
+    """Probe ``hf jobs run --help`` via ``runner`` (read-only) and merge jobs fields.
+
+    No job is submitted and no token is handled; captured help is redacted.
+    When ``base`` is given (e.g. from :func:`detect_capabilities`) its
+    repos/buckets fields are preserved.
+    """
+    result = runner.run(JOBS_RUN_HELP_COMMAND)
+    combined = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    if result.returncode != 0 or not combined.strip():
+        parsed = HFCapabilities(jobs_run_help=redact_text(combined))
+    else:
+        parsed = parse_jobs_run_help(combined)
+    if base is None:
+        return parsed
+    return replace(
+        base,
+        supports_jobs_run=parsed.supports_jobs_run,
+        supports_jobs_volumes=parsed.supports_jobs_volumes,
+        jobs_flavors=parsed.jobs_flavors,
+        jobs_run_flags=parsed.jobs_run_flags,
+        jobs_run_help=parsed.jobs_run_help,
+    )
+
+
 def require_capabilities(
     caps: HFCapabilities,
     needed: Iterable[str],
@@ -258,9 +357,10 @@ def require_capabilities(
 
     commands = ", ".join(_CAPABILITY_COMMANDS[name] for name in missing)
     remediation = "; ".join(dict.fromkeys(_CAPABILITY_REMEDIATION[name] for name in missing))
+    jobs_note = f"; jobs: {caps.jobs_summary()}" if caps.jobs_run_flags else ""
     raise HFCapabilityError(
         f"Installed `hf` CLI is missing required command(s): {commands}. "
-        f"Detected from `hf --help`: {caps.summary()}. "
+        f"Detected from `hf --help`: {caps.summary()}{jobs_note}. "
         f"To fix: {remediation}. "
         "Re-run `hf --help` after upgrading to confirm the available commands."
     )
