@@ -129,3 +129,28 @@ records (`dataset_manifest_sha256`) and training job records store that digest.
 6. **Record the deletion.** Keep the old manifest and the deletion note
    (source id, reason, date, replacing manifest digest) so the history stays
    auditable.
+
+## Withdrawal / do-not-train workflow
+
+`ml/data/withdrawal.py` implements the machine-readable half of the policy
+above, driven by `scripts/withdraw_soren_data.py`:
+
+- `WithdrawalLedger` stores each request (document/source SHA-256, source id,
+  reason, requester, ISO-8601 timestamp, status) as a canonical JSONL audit
+  log with atomic append. Requests missing a valid lowercase hex SHA-256 or a
+  real reason are refused. `active` requests form the denylist; `revoked`
+  cancels a request without erasing its audit entry. `audit()` returns a
+  deterministic report with the ledger digest.
+- `check_denylist(documents, ledger)` returns offending documents before
+  dataset creation or training; `build_manifest(..., ledger=ledger)` and
+  `check_withdrawals(...)` in `ml/data/soren_dataset_manifest.py` reject any
+  withdrawn source or document when building a manifest.
+- `filter_withdrawn(dataset_payload, ledger)` returns a filtered copy plus a
+  deterministic report with `removed_count` and `remaining_manifest_sha256`
+  (over the surviving sorted document hashes). If packed `samples` were
+  present, the report sets `rebuild_required`: packed tensors still contain
+  the withdrawn text and must be rebuilt, not merely relabeled.
+- The CLI (`record`, `check`, `filter`, `audit`) is **dry-run by default**;
+  `--apply` is required to append to the ledger or write a filtered copy.
+  Nothing in this workflow deletes or modifies source files: purging source
+  files and derived artifacts remains an explicit operator action.

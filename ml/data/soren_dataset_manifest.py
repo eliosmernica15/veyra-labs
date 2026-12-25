@@ -29,6 +29,8 @@ import re
 import tempfile
 from typing import Any, Iterable, Mapping, Sequence
 
+from ml.data.withdrawal import document_sha256
+
 SCHEMA = "soren.dataset_manifest.v1"
 CANONICAL_SPLITS = ("train", "validation", "test", "challenge")
 
@@ -221,6 +223,8 @@ def build_manifest(
     *,
     dataset_id: str | None = None,
     revision: str | None = None,
+    ledger: Any = None,
+    documents: Iterable[Any] | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic ``soren.dataset_manifest.v1`` payload.
 
@@ -230,8 +234,17 @@ def build_manifest(
     mapping. ``dedup_report``, ``contamination_report`` and ``license_matrix``
     may be JSON-serializable objects (hashed over canonical JSON), raw bytes, or
     an existing lowercase hex SHA-256 digest.
+
+    When ``ledger`` (a :class:`ml.data.withdrawal.WithdrawalLedger`) is given,
+    :func:`check_withdrawals` rejects any withdrawn source or document before
+    the manifest is assembled. ``documents`` may be passed as an optional
+    document-level denylist check; it is never written into the manifest.
     """
     dataset_id, revision, source_items = _coerce_sources(sources, dataset_id, revision)
+    if ledger is not None:
+        findings = check_withdrawals(source_items, documents, ledger=ledger)
+        if findings:
+            raise ValueError("withdrawn content in dataset: " + "; ".join(findings))
     manifest = {
         "schema": SCHEMA,
         "dataset_id": _require_identity("dataset_id", dataset_id),
@@ -363,6 +376,50 @@ def _document_label(split: str, index: int, document: Any) -> str:
     if isinstance(document, Mapping) and document.get("doc_id"):
         label += f":{document['doc_id']}"
     return label
+
+
+def check_withdrawals(
+    sources: Any,
+    documents: Iterable[Any] | None = None,
+    *,
+    ledger: Any,
+) -> list[str]:
+    """Report sources or documents on a withdrawal ledger's denylist.
+
+    ``sources`` accepts the same forms as :func:`build_manifest` (a list of
+    ``{"uri", "license", "sha256"}`` records or a sources mapping with
+    ``items``). ``documents`` is an optional iterable of document objects or
+    plain text; each is checked by its ``normalized_content_sha256`` (or text
+    normalized the same way). Returns human-readable findings; empty means
+    clean. Never deletes or modifies any file.
+    """
+    if ledger is None or getattr(ledger, "denylist", None) is None:
+        raise ValueError("a withdrawal ledger is required (with a denylist)")
+    deny = frozenset(ledger.denylist)
+    findings: list[str] = []
+
+    _dataset_id, _revision, source_items = _coerce_sources(sources, None, None)
+    for index, item in enumerate(source_items):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"sources[{index}] must be an object, got {type(item).__name__}")
+        digest = item.get("sha256")
+        if digest in deny:
+            findings.append(
+                f"withdrawn source: {item.get('uri', f'sources[{index}]')} "
+                f"(sha256 {digest})"
+            )
+
+    if documents is not None:
+        if isinstance(documents, (str, bytes, Mapping)):
+            raise TypeError(
+                f"documents must be an iterable of documents, not {type(documents).__name__}"
+            )
+        for index, document in enumerate(documents):
+            digest = document_sha256(document, f"documents[{index}]")
+            if digest in deny:
+                label = _document_label("documents", index, document) if isinstance(document, Mapping) else f"documents[{index}]"
+                findings.append(f"withdrawn document: {label} (sha256 {digest})")
+    return findings
 
 
 def _ngram_hashes(text: str, n: int) -> set[str]:
