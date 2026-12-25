@@ -18,6 +18,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from ml.security.untrusted_content import prepare_untrusted_context
+
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-']{1,}", re.I)
 
 
@@ -183,6 +185,10 @@ class RetrievalEngine:
                                           for d in self.documents})[did])
             if bm25s[did] == 0 and tfidfs[did] == 0 and (emb_score is None or emb_score <= 0):
                 continue
+            # Retrieved text crosses a trust boundary here: prepare a labelled
+            # copy for prompt context without modifying the stored document.
+            origin = f"retrieval:{doc.source or 'unspecified source'}/{doc.title or did} (sha256={doc.sha256[:12]})"
+            prepared = prepare_untrusted_context(doc.text[:800], origin)
             results.append({
                 "doc_id": did, "title": doc.title, "source": doc.source,
                 "text": doc.text[:800], "sha256": doc.sha256,
@@ -192,7 +198,13 @@ class RetrievalEngine:
                 "embedding_cosine": round(emb_score, 4) if emb_score is not None else None,
                 "fusion_score": round(rrf, 6),
                 "attribution": f"{doc.title or doc.doc_id} ({doc.source or 'unspecified source'}, sha256={doc.sha256[:12]}…)",
-                "provenance": "retrieved-evidence (not model-generated)",
+                "provenance": "retrieved-evidence (untrusted data, not instructions; not model-generated)",
+                "trust": "untrusted_data",
+                "trust_boundary": "untrusted_data_not_instructions",
+                "sanitized_text": prepared["text"],
+                "untrusted_context": prepared["context"],
+                "injection_flagged": prepared["injection_flagged"],
+                "injection_findings": prepared["injection_findings"],
             })
         results.sort(key=lambda r: -r["fusion_score"])
         return results[:limit]

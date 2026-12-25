@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ml.retrieval import LocalDocumentIndex, RetrievedChunk
+from ml.security.untrusted_content import detect_injection, wrap_untrusted
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _INDEX_PATH = Path(
@@ -124,6 +125,12 @@ def build_knowledge_router(
                     "chunk_index": item.chunk_index,
                     "text": item.text,
                     "score": item.score,
+                    "trust": "untrusted_data",
+                    "injection_flagged": bool(detect_injection(item.text)),
+                    "untrusted_context": wrap_untrusted(
+                        item.text,
+                        f"retrieval:{item.source_id}/{item.title} (sha256={item.content_sha256[:12]})",
+                    ),
                 }
                 for item in results
             ],
