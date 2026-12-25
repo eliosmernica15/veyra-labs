@@ -273,6 +273,9 @@ def write_completed_marker(checkpoint_dir: str | Path, manifest: Mapping) -> Pat
     if not entries and not problems:
         problems.append("manifest contains no files")
     problems.extend(_verify_entries(root, entries))
+    declared = {entry["path"] for entry in entries}
+    actual = {entry["path"] for entry in compute_manifest(root)["files"]}
+    problems.extend(f"unexpected file: {unexpected}" for unexpected in sorted(actual - declared))
     if problems:
         raise CheckpointHubError(
             "Refusing to write completion marker: " + "; ".join(problems)
