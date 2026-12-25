@@ -158,3 +158,5 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 
 5. **Stale tests**: owner chose to leave the ~18 old-contract/design-conflict failures documented; Hosted CPU verification therefore stays red while Soren CI and Security regression are green.
 
+
+
