@@ -5,18 +5,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
-
-
-def _write_pickle_marker(path: str) -> None:
-    Path(path).touch()
-
-
-class _UnsafeCheckpointPayload:
-    def __init__(self, marker: Path) -> None:
-        self.marker = marker
-
-    def __reduce__(self):
-        return _write_pickle_marker, (str(self.marker),)
+from pathlib import Path
 
 
 def _write_pickle_marker(path: str) -> None:

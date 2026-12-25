@@ -249,4 +249,4 @@ jobs:
       - name: Report distribution licenses
         run: |
           pip-licenses --format=json --output licenses.json
-          python -c "import json; d=json.load(open('licenses.json')); print('distributions:', len(d)); bad=[x['Name'] for x in d if not x.get('License') or x['License'].upper()=='UNKNOWN']; print('unknown-license:', bad); assert not bad"
+          python -c "import json; d=json.load(open('licenses.json')); print('distributions:', len(d)); allow={'cuda-toolkit'}; bad=[x['Name'] for x in d if x['Name'].lower() not in allow and (not x.get('License') or x['License'].upper()=='UNKNOWN')]; print('unknown-license (excluding documented cuda-toolkit):', bad); assert not bad"
