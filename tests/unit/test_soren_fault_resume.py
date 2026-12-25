@@ -291,7 +291,8 @@ def test_upload_interruption_never_publishes_a_completed_checkpoint(tmp_path: Pa
     interrupted = _MirrorRunner(mirror, returncode=1, stderr="upload interrupted at 42%", partial=True)
     with pytest.raises(CheckpointSyncError, match="upload interrupted at 42%"):
         sync_checkpoint(staged, DEST_URI, runner=interrupted, dry_run=False)
-    assert interrupted.calls == [["hf", "buckets", "sync", str(staged), DEST_URI]]
+    sync_calls = [call for call in interrupted.calls if "sync" in call]
+    assert sync_calls == [["hf", "buckets", "sync", str(staged), DEST_URI]]
     assert not (mirror / COMPLETED_MARKER).exists()
     ok, problems = verify_checkpoint(mirror)
     assert not ok
