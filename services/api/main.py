@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Depends, Header, status
+from fastapi import FastAPI, HTTPException, Request, Depends, Header, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -30,6 +30,7 @@ from ml.training.checkpoint import load_checkpoint
 from ml.tokenizer.artifacts import load_tokenizer_release, sha256_file
 from ml.tokenizer.schema import VeyraChatTemplate
 from ml.tokenizer.train_tokenizer import load_tokenizer
+from ml.observability.metrics import MetricsRegistry, training_job_metrics as _build_training_job_metrics
 from ml.path_utils import resolve_portable_path
 from services.api import model_service
 from services.api.auth import Principal, principal_for_token, required_permission
@@ -110,6 +111,10 @@ _model_lifecycle = {
 # without a loaded backend returns 503 instead of falling back to arbitrary
 # weights or the newest checkpoint on disk.
 _model_service = model_service.ModelService()
+
+# In-process observability counters (WP40, §15.3). Never fabricates values:
+# anything this process did not measure is reported as null by the registry.
+_metrics = MetricsRegistry()
 
 # Repository root, used by the persistent training-job store.
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -478,6 +483,104 @@ async def limit_request_size(request: Request, call_next):
             content={"detail": f"Request too large (max {MAX_REQUEST_SIZE} bytes)"},
         )
     response = await call_next(request)
+    return response
+
+
+# ---------------------------------------------------------------------------
+# Observability middleware (WP40): records /v1 requests only
+# ---------------------------------------------------------------------------
+# Handlers opt in by setting request.state.obs_model_id / obs_*_tokens (and
+# obs_stream_error for in-stream failures). Latency for SSE responses is
+# measured until the body iterator is exhausted, not until headers are sent.
+# /v1/metrics itself is excluded so scraping never feeds its own counters.
+
+def _observability_route(request: Request, path: str) -> str:
+    route = request.scope.get("route")
+    template = getattr(route, "path", None)
+    if isinstance(template, str) and template:
+        return template
+    if path.startswith("/v1/models/"):
+        return "/v1/models/{model_id:path}"
+    return path
+
+
+def _observability_model_id(request: Request, path: str):
+    value = getattr(request.state, "obs_model_id", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if path.startswith("/v1/models/"):
+        return path[len("/v1/models/"):] or None
+    return None
+
+
+def _observability_tokens(request: Request):
+    def _clean(value: Any):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
+    return (
+        _clean(getattr(request.state, "obs_prompt_tokens", None)),
+        _clean(getattr(request.state, "obs_completion_tokens", None)),
+        _clean(getattr(request.state, "obs_total_tokens", None)),
+    )
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    path = request.url.path
+    if not path.startswith("/v1/") or path == "/v1/metrics":
+        return await call_next(request)
+    _metrics.begin_request()
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        _metrics.record_request(
+            route=_observability_route(request, path),
+            model_id=_observability_model_id(request, path),
+            status_code=500,
+            latency_seconds=time.perf_counter() - started,
+        )
+        _metrics.end_request()
+        raise
+    if "text/event-stream" in (response.headers.get("content-type") or ""):
+        _metrics.stream_started()
+        body_iterator = response.body_iterator
+
+        async def observed_body_iterator():
+            try:
+                async for chunk in body_iterator:
+                    yield chunk
+            finally:
+                prompt_tokens, completion_tokens, total_tokens = _observability_tokens(request)
+                _metrics.stream_finished(
+                    error=bool(getattr(request.state, "obs_stream_error", False))
+                )
+                _metrics.record_request(
+                    route=_observability_route(request, path),
+                    model_id=_observability_model_id(request, path),
+                    status_code=response.status_code,
+                    latency_seconds=time.perf_counter() - started,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                )
+                _metrics.end_request()
+
+        response.body_iterator = observed_body_iterator()
+        return response
+    prompt_tokens, completion_tokens, total_tokens = _observability_tokens(request)
+    _metrics.record_request(
+        route=_observability_route(request, path),
+        model_id=_observability_model_id(request, path),
+        status_code=response.status_code,
+        latency_seconds=time.perf_counter() - started,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+    )
+    _metrics.end_request()
     return response
 
 
@@ -1897,8 +2000,9 @@ def list_v1_models(_request_id: Principal = Depends(verify_api_key)):
 
 
 @app.get("/v1/models/{model_id:path}")
-def get_v1_model(model_id: str, _request_id: Principal = Depends(verify_api_key)):
+def get_v1_model(model_id: str, request: Request, _request_id: Principal = Depends(verify_api_key)):
     """Release metadata and provenance for one selectable model."""
+    request.state.obs_model_id = model_id
     try:
         entry = _model_service.entry(model_id)
     except model_service.UnknownModelError as exc:
@@ -1906,12 +2010,85 @@ def get_v1_model(model_id: str, _request_id: Principal = Depends(verify_api_key)
     return entry.to_provenance_dict()
 
 
+@app.get("/v1/metrics")
+def v1_metrics(_principal: Principal = Depends(require_admin)):
+    """Admin-protected in-process metrics snapshot (WP40, §15.3).
+
+    Uses the same fail-closed admin semantics as the /admin surface:
+    unauthenticated requests leak nothing, non-admin principals get 403.
+    Values this process did not measure (GPU, per-backend memory, training
+    loop state) are null with notes, never invented numbers.
+    """
+    snapshot = _metrics.snapshot()
+    models = []
+    for entry in _model_service.entries():
+        memory_bytes = None
+        backend = _model_service.backend(entry.model_id)
+        candidate = getattr(backend, "memory_bytes", None) if backend is not None else None
+        if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate >= 0:
+            memory_bytes = candidate
+        models.append(
+            {
+                "model_id": entry.model_id,
+                "load_status": "loaded" if entry.backend_loaded else "not_loaded",
+                "ready": entry.backend_ready,
+                "memory_bytes": memory_bytes,
+                "provenance": {
+                    "registry_status": entry.status,
+                    "origin": entry.origin,
+                    "publisher": entry.publisher,
+                    "revision": entry.metadata.revision,
+                },
+            }
+        )
+    return {
+        "object": "soren.metrics",
+        "started_at_unix": snapshot["started_at_unix"],
+        "uptime_seconds": snapshot["uptime_seconds"],
+        "requests": snapshot["requests"],
+        "latency_seconds": snapshot["latency_seconds"],
+        "tokens": snapshot["tokens"],
+        "concurrency": snapshot["concurrency"],
+        "streams": snapshot["streams"],
+        "error_rate": snapshot["requests"]["error_rate"],
+        "process_memory": snapshot["process_memory"],
+        "gpu": snapshot["gpu"],
+        "training": {
+            "loss": None,
+            "grad_norm": None,
+            "learning_rate": None,
+            "tokens_per_second": None,
+            "current_step": None,
+            "tokens_seen": None,
+            "eta_seconds": None,
+            "gpu_utilization_percent": None,
+            "gpu_memory_bytes": None,
+            "note": (
+                "No training loop runs in the API process. Per-job training "
+                "metrics are available to admins at "
+                "GET /admin/training/jobs/{job_id}/metrics and are null there "
+                "unless recorded by the job record or checkpoint metrics."
+            ),
+        },
+        "fallback_route": None,
+        "models": models,
+        "notes": [
+            *snapshot["notes"],
+            "fallback_route is null: the /v1 surface has no silent fallback; "
+            "unknown or unloaded models return an error (see ADR-0005).",
+            "Per-model memory_bytes is null unless the attached backend "
+            "reports it; the only measured memory is process_memory.",
+        ],
+    }
+
+
 @app.post("/v1/chat/completions")
-def chat_completions(req: ChatCompletionRequest, _request_id: Principal = Depends(verify_api_key)):
+def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: Principal = Depends(verify_api_key)):
     """OpenAI-compatible chat completions (streaming and non-streaming)."""
     model_id = req.model or _model_service.default_model_id()
     if not model_id:
         raise HTTPException(status_code=404, detail="No model is available in the approved catalog")
+    request.state.obs_model_id = model_id
 
     prompt = format_chat_prompt(req.messages)
     try:
@@ -1968,10 +2145,14 @@ def chat_completions(req: ChatCompletionRequest, _request_id: Principal = Depend
                         })
             except Exception as exc:  # noqa: BLE001 - stream must stay well-formed
                 logger.error(f"[{_request_id}] Streaming generation failed: {exc}")
+                request.state.obs_stream_error = True
                 yield _sse_event({
                     "error": {"message": "Generation failed", "type": "server_error"},
                 })
             else:
+                request.state.obs_prompt_tokens = prompt_tokens
+                request.state.obs_completion_tokens = completion_tokens
+                request.state.obs_total_tokens = prompt_tokens + completion_tokens
                 yield _sse_event({
                     "id": completion_id,
                     "object": "chat.completion.chunk",
@@ -2000,6 +2181,9 @@ def chat_completions(req: ChatCompletionRequest, _request_id: Principal = Depend
         logger.error(f"[{_request_id}] Chat generation failed: {exc}")
         raise HTTPException(status_code=500, detail="Generation failed")
 
+    request.state.obs_prompt_tokens = result.prompt_tokens
+    request.state.obs_completion_tokens = result.completion_tokens
+    request.state.obs_total_tokens = result.total_tokens
     return {
         "id": completion_id,
         "object": "chat.completion",
@@ -2157,6 +2341,49 @@ def admin_get_training_job_logs(job_id: str, principal: Principal = Depends(requ
     if job is None:
         raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
     return {"job": job, "logs": content, "truncated": truncated}
+
+
+@app.get("/admin/training/jobs/{job_id}/metrics")
+def admin_get_training_job_metrics(
+    job_id: str,
+    principal: Principal = Depends(require_admin),
+    checkpoint_dir: Optional[str] = Query(default=None),
+):
+    """Derived training metrics for one job (read-only, WP40).
+
+    Fields are copied only from the job record and, when a checkpoint
+    directory is provided (query param, ``VEYRA_JOB_CHECKPOINT_DIR``, or a
+    checkpoint/output path recorded on the job), from its ``COMPLETED``
+    manifest (re-verified via ``checkpoint_hub.verify_checkpoint``) and an
+    optional ``metrics.json``/``best_checkpoint.json`` in that directory.
+    Anything not recorded is null; the local job store records no budget,
+    loss, or token counts, so those stay null for local jobs.
+    """
+    job = _training_jobs.get(job_id, tenant_id=principal.tenant_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Unknown training job {job_id!r}")
+
+    explicit_dir = checkpoint_dir or os.getenv("VEYRA_JOB_CHECKPOINT_DIR")
+    if not explicit_dir and isinstance(job, dict):
+        explicit_dir = job.get("checkpoint_dir") or job.get("output_dir")
+    if explicit_dir:
+        root = Path(str(explicit_dir)).expanduser()
+        if not root.is_absolute():
+            root = _REPO_ROOT / root
+        return _build_training_job_metrics(job, checkpoint_dir=root, checkpoint_explicit=True)
+
+    candidate = None
+    job_dir_fn = getattr(_training_jobs, "_job_dir", None)
+    if callable(job_dir_fn):
+        try:
+            candidate = job_dir_fn(job_id) / "output"
+        except Exception:  # noqa: BLE001 - auto-discovery is best-effort only
+            candidate = None
+    if candidate is not None and (
+        (candidate / "COMPLETED").is_file() or (candidate / "metrics.json").is_file()
+    ):
+        return _build_training_job_metrics(job, checkpoint_dir=candidate, checkpoint_explicit=False)
+    return _build_training_job_metrics(job)
 
 
 @app.get("/health/live")
