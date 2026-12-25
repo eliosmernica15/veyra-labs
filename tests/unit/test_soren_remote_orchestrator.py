@@ -288,7 +288,8 @@ def test_provider_reads_status_from_runner_output():
     status = provider.status(JOB_ID)
 
     assert status.record_status == "running"
-    assert runner.calls == [["hf", "jobs", "inspect", JOB_ID, "--format", "json"]]
+    # huggingface_hub 0.36.2 `hf jobs inspect` has no --format flag; it prints JSON.
+    assert runner.calls == [["hf", "jobs", "inspect", JOB_ID]]
 
 
 def test_provider_submit_parses_job_id_from_output():

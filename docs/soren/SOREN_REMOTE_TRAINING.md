@@ -124,3 +124,8 @@ that would carry a token-like value or `--token`.
 - No dataset content verification beyond the manifest structure: the training
   data file is checked for existence, and its contents are validated by
   `ml.training.train_loop` when training starts.
+
+## Installed CLI syntax (huggingface_hub 0.36.2, verified 2026-12-25)
+
+hf jobs run on 0.36.2 accepts `-e/--env`, `-s/--secrets` (names only, e.g. `--secrets HF_TOKEN`), `--flavor`, `--timeout`, `-d/--detach`, `--namespace` and the image + command. It has **no volume flags**: datasets/checkpoints cannot be mounted; the job entrypoint must fetch from Hub repos/buckets itself, or the CLI must be upgraded. ml.training.job_launcher builds exactly this syntax, validates flavors against the 0.36.2 help text, and refuses volume-dependent plans on this CLI version. Budget cap remains 0 USD: submission is refused until the owner approves a cap.
+

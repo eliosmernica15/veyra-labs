@@ -18,6 +18,10 @@ Usage::
     # Only after the owner approves a budget and a GPU worker is available:
     python scripts/run_soren_pretrain.py ... --execute
 
+    # Print the exact `hf jobs run` argv, CLI capabilities and budget verdict
+    # without executing or submitting anything:
+    python scripts/run_soren_pretrain.py ... --preflight
+
 The ``--config`` YAML is flat and may contain ``data_path`` (required),
 ``val_data_path``, ``steps``, ``batch_size``, ``lr``, ``weight_decay``,
 ``grad_clip``, ``checkpoint_interval``, ``accumulation_steps``,
