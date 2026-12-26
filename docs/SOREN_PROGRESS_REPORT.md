@@ -80,13 +80,15 @@
 | checkpoint 5 (WP27-WP29 merged) | 34 | 890 | 17 | 0 collection, 0 errors |
 | final (WP30/WP31 merged, local Windows) | 20 | 904 | 17 | 0 collection, 0 errors |
 | final (GitHub Actions Ubuntu) | 18 | 919 | 4 | 0 collection, 0 errors |
+| checkpoint 6 (WP41-WP44 merged, local Windows) | 20 | 1036 | 17 | 0 collection, 0 errors |
+| Soren tests on master (WP41-WP44) | 0 | 566 | 0 | test_soren_*.py all passing |
 
 The failure increase is the 7 previously uncollectable modules now executing; no previously passing test regressed and the collection errors that made CI red are gone. The suite is not yet green (API/model-config drift and two documented security design conflicts remain, see the repair report).
 
 ## Pull request
 
-- PR #11 (draft): `Soren model platform: foundation (P0-P8 scaffold)` -> `master`.
-- GitHub Actions cannot start: account-level billing/spending-limit failure reported by GitHub (owner action required; see Blockers).
+- PR #11 `Soren model platform (P0-P16 engineering, CPU-only)`: **merged** into `master` (merge commit `733f12f`, 2026-12-24).
+- GitHub Actions billing is fixed: Soren CI and Security regression are green; Hosted CPU verification remains red only on the ~18 documented stale/design-conflict tests (owner decision, see gate 5).
 
 ## Commits
 
@@ -132,7 +134,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | Resource | Type | Visibility | State |
 |---|---|---|---|
 | `eliosmernica15/soren-models` | model repo | private | created; round-trip probe uploaded and read back with matching SHA-256 (`ce49a310...ab3fbb`) |
-| `eliosmernica15/soren-datasets` | dataset repo | private | created, empty |
+| `eliosmernica15/soren-datasets` | dataset repo | private | created; WP44 uploaded 9 manifest/provenance files under `manifests/` (30,710 B), read-back SHA-256 verified |
 | `hf://buckets/eliosmernica15/soren-training` | bucket | private | created, 0 bytes |
 | `hf://buckets/eliosmernica15/soren-backups` | bucket | private | created, 0 bytes |
 
@@ -165,4 +167,10 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | WP38 | HF Jobs launcher matches installed hf 0.36.2 syntax (dry-run only) | `feature/soren-wp38-hf-jobs-syntax` | merged |
 | WP39 | CI hardening: scoped mypy/ruff, SBOM, license scan | `feature/soren-wp39-ci-hardening` | merged |
 | WP40 | Observability metrics endpoints | `feature/soren-wp40-observability` | merged |
+
+
+| WP41 | 32k tokenizer training pipeline (proof run: vocab 4096/4096 on repo corpus, round-trip lossless) | `feature/soren-wp41-tokenizer32k` | merged |
+| WP42 | MoE-350M CPU smoke (honestly refused: 5,732.8 MB needed vs 2,090.9 MB free; no fake run) | `feature/soren-wp42-moe-smoke` | merged |
+| WP43 | Live HTTP server smoke over real TCP (uvicorn subprocess, Studio client) | `feature/soren-wp43-live-server` | merged |
+| WP44 | HF manifest/provenance upload to `soren-datasets` (9 files, read-back SHA-256 verified) | `feature/soren-wp44-hf-manifests` | merged |
 
