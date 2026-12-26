@@ -26,7 +26,7 @@ No `TestClient`, no in-process transport shim, no external network.
   same fixture shape as WP22) solely so greedy decoding emits readable
   text instead of only whitespace/special tokens.
 - **Clients:** `httpx` for the direct HTTP assertions (real TCP);
-  `apps/studio/api_client.list_models` with `VEYRA_API_URL` pointed at the
+  `apps/studio/api_client.py` (`list_models`) with `VEYRA_API_URL` pointed at the
   live `http://127.0.0.1:<port>` base URL for the Studio-client assertion
   (real `requests` call, no shim).
 - **Environment:** loopback only (`127.0.0.1`, ephemeral port chosen by
