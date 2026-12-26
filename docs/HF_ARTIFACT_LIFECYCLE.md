@@ -55,6 +55,35 @@ Every upload path is dry-run by default. `sync_checkpoint(...)` returns the
 redacted command it would run and does not touch the runner unless
 `dry_run=False` is passed explicitly. Inspect the command, then opt in.
 
+## WP44 manifest bundle (uploaded 2026-12-26)
+
+`scripts/upload_soren_manifests.py` (dry-run by default; `--execute` to
+upload) publishes a curated metadata-only bundle to
+`eliosmernica15/soren-datasets` under the `manifests/` prefix. No weights,
+dataset corpus files, or secrets are uploaded: every file is allowlisted,
+refused when over 10 MB or matching a secret pattern, and printed with its
+SHA-256 before upload. The generated `manifests/artifact_hashes.json`
+(schema `soren.artifact_hashes.v1`, `source_commit`
+`78541a29564bbd51351599a6925928bb35bbd783`) records full SHA-256 + size +
+path for all 67 git-tracked files under `checkpoints/` and `datasets/`
+(71,370,581 bytes total), computed fresh at upload time.
+
+Uploaded 2026-12-26 and verified by reading back
+`manifests/artifact_hashes.json` and `manifests/docs/soren/SOREN_SCHEMAS.md`
+via `hf download` (SHA-256 matched the uploaded values below):
+
+| Repo path | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `manifests/artifact_hashes.json` | 12620 | `58bd187eff65c3065f367ec65bf671ff228b02447f90dcc1cd97a576a5aa47e9` |
+| `manifests/configs/remote/soren_budget.yaml` | 427 | `c09b8477489fb16c9c12e953b6a732a359e8377234780040d4c37bcdbf3b3bf9` |
+| `manifests/configs/remote/soren_hf_job.yaml` | 1185 | `eaa66ab1fb519409b4cb0b5d7334c7a3aae783694ccef050356c1d186b047329` |
+| `manifests/configs/soren/eval_policy.yaml` | 1846 | `09b840fcea97d66fc25c9ad4a80b2f2902baec9a259c034aca97e738f7b68f39` |
+| `manifests/docs/SOREN_BASELINE_AUDIT.md` | 8951 | `ac8a3bd947eba564b06657275b9743b182d93a43de51b9a9ef947a4b6d3c3ad0` |
+| `manifests/docs/SOREN_PROGRESS_REPORT.md` | 11991 | `2aba29de7f1b627764c9c82930419977513a568feed332be875425adada096d9` |
+| `manifests/docs/soren/SOREN_BUDGET_GUARDRAILS.md` | 1201 | `4d727f39296f5085e7bc5bff536a54eb11dca18c5231ee62c622a4afe1b3c0dc` |
+| `manifests/docs/soren/SOREN_RELEASE_LIFECYCLE.md` | 1892 | `f38b5b4786723ddfb649bc74e89c97c3c2f5f4b9914a53bdba19842f61c817e3` |
+| `manifests/docs/soren/SOREN_SCHEMAS.md` | 3639 | `5a4720aad3c17a356be076b17a1082d85add1934e338b6a2276fa89d9ce8ca9f` |
+
 ## Checkpoint completion marker
 
 A checkpoint directory is only uploadable once it is complete:
