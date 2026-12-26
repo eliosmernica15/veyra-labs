@@ -34,18 +34,35 @@ def train_tokenizer(
     *,
     allow_synthetic: bool = False,
     allow_synthetic_for_testing: bool | None = None,
+    special_tokens: tuple[str, ...] = SPECIAL_TOKENS,
 ) -> Tokenizer:
     """Train a ByteLevel BPE tokenizer on ``raw_path``.
 
     ``allow_synthetic_for_testing`` is the documented test-facing alias of
     ``allow_synthetic`` (see docs/TOKENIZER.md). When supplied it takes
     precedence; both spellings enable the synthetic smoke-test fallback only.
+
+    ``special_tokens`` defaults to the legacy WP20 trio
+    (``</s>``, ``<pad>``, ``<unk>``) so existing callers are unchanged; the
+    Soren 32k pipeline passes all ten chat specials from
+    ``ml/tokenizer/schema.py`` in schema order, which assigns them the
+    stable IDs 0..9. The legacy trio must always be present.
     """
     if allow_synthetic_for_testing is not None:
         allow_synthetic = allow_synthetic_for_testing
 
+    special_tokens = tuple(special_tokens)
+    if len(set(special_tokens)) != len(special_tokens):
+        raise ValueError("special_tokens must not contain duplicates")
+    missing_legacy = [token for token in SPECIAL_TOKENS if token not in special_tokens]
+    if missing_legacy:
+        raise ValueError(
+            "special_tokens must include the legacy required tokens "
+            f"{list(SPECIAL_TOKENS)}; missing {missing_legacy}"
+        )
+
     initial_alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
-    minimum_vocab_size = len(initial_alphabet) + len(SPECIAL_TOKENS)
+    minimum_vocab_size = len(initial_alphabet) + len(special_tokens)
     if vocab_size < minimum_vocab_size:
         raise ValueError(
             f"vocab_size must be at least {minimum_vocab_size} to include the full "
@@ -74,14 +91,14 @@ def train_tokenizer(
     tokenizer.decoder = decoders.ByteLevel()
     trainer = trainers.BpeTrainer(
         vocab_size=vocab_size,
-        special_tokens=list(SPECIAL_TOKENS),
+        special_tokens=list(special_tokens),
         initial_alphabet=initial_alphabet,
         min_frequency=2,
     )
     tokenizer.train_from_iterator([text], trainer=trainer)
     special_ids = {
         token: tokenizer.token_to_id(token)
-        for token in SPECIAL_TOKENS
+        for token in special_tokens
     }
     if any(token_id is None for token_id in special_ids.values()):
         raise RuntimeError("Tokenizer training failed to register all required special tokens")

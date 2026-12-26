@@ -14,6 +14,20 @@ from tokenizers import Tokenizer, __version__ as tokenizers_version
 
 
 SPECIAL_TOKENS = ("</s>", "<pad>", "<unk>")
+# All ten chat specials in ``ml/tokenizer/schema.py`` order (stable IDs 0..9).
+# Legacy releases carry only SPECIAL_TOKENS; Soren releases carry all ten.
+# Validation/manifests include a chat special only when the tokenizer has it,
+# so legacy artifacts stay byte-compatible and newly trained Soren artifacts
+# record every special-token ID.
+SOREN_SPECIAL_TOKENS = SPECIAL_TOKENS + (
+    "<s>",
+    "<|system|>",
+    "<|user|>",
+    "<|assistant|>",
+    "<|tool_call|>",
+    "<|tool_result|>",
+    "<|eot|>",
+)
 _VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
 DEFAULT_VALIDATION_SAMPLES = (
     "",
@@ -56,8 +70,21 @@ def validate_tokenizer_roundtrip(
     failures: list[dict[str, Any]] = []
     vocabulary_size = tokenizer.get_vocab_size()
 
-    special_ids = [tokenizer.token_to_id(token) for token in SPECIAL_TOKENS]
-    if any(token_id is None for token_id in special_ids) or len(set(special_ids)) != len(SPECIAL_TOKENS):
+    special_token_ids: dict[str, int | None] = {
+        token: tokenizer.token_to_id(token) for token in SPECIAL_TOKENS
+    }
+    # Record any additional Soren chat specials the tokenizer carries, so a
+    # Soren manifest pins all ten IDs while a legacy (3-special) manifest is
+    # unchanged.
+    for token in SOREN_SPECIAL_TOKENS[len(SPECIAL_TOKENS):]:
+        extra_id = tokenizer.token_to_id(token)
+        if extra_id is not None:
+            special_token_ids[token] = extra_id
+    recorded_ids = list(special_token_ids.values())
+    if (
+        any(token_id is None for token_id in recorded_ids)
+        or len(set(recorded_ids)) != len(recorded_ids)
+    ):
         failures.append({"sample_index": None, "reason": "invalid_special_token_ids"})
 
     for sample_index, text in enumerate(samples):
@@ -83,7 +110,7 @@ def validate_tokenizer_roundtrip(
         "passed": not failures,
         "samples_checked": checked,
         "vocabulary_size": vocabulary_size,
-        "special_token_ids": dict(zip(SPECIAL_TOKENS, special_ids)),
+        "special_token_ids": special_token_ids,
         "failures": failures,
     }
 
@@ -195,10 +222,14 @@ def load_tokenizer_release(
     tokenizer = Tokenizer.from_file(str(artifact_path))
     if tokenizer.get_vocab_size() != manifest.get("vocabulary_size"):
         raise ValueError("Tokenizer vocabulary does not match the release manifest")
-    special_token_ids = {
-        token: tokenizer.token_to_id(token)
-        for token in SPECIAL_TOKENS
-    }
-    if special_token_ids != manifest.get("special_token_ids"):
+    manifest_special_ids = manifest.get("special_token_ids")
+    if not isinstance(manifest_special_ids, dict) or any(
+        token not in manifest_special_ids for token in SPECIAL_TOKENS
+    ):
         raise ValueError("Tokenizer special-token IDs do not match the release manifest")
+    # Verify every ID the manifest pins: the legacy trio for old releases,
+    # all ten chat specials for Soren releases.
+    for token, expected_id in manifest_special_ids.items():
+        if tokenizer.token_to_id(str(token)) != expected_id:
+            raise ValueError("Tokenizer special-token IDs do not match the release manifest")
     return tokenizer, manifest

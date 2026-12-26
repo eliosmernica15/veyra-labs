@@ -52,6 +52,10 @@ checkpoints/**/*.safetensors
 apps/studio-3d/node_modules/
 apps/studio-3d/dist/
 
+# Generated tokenizer releases (regenerate: scripts/train_soren_tokenizer.py;
+# see docs/soren/SOREN_TOKENIZER_TRAINING.md)
+artifacts/tokenizers/
+
 # Training runs / temporary outputs (unless intentionally preserved as reports)
 logs/*.log
 logs/temp_*
