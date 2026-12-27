@@ -719,11 +719,16 @@ elif section == "Playground":
             )
 
         with st.expander("Generation settings", expanded=False):
+            # Clamp to the model's context window: asking for more new tokens
+            # than the context allows makes the backend correctly reject the
+            # request with 422 (prompt + requested > context).
+            ctx_raw = selected_entry.get("context_length")
+            ctx_cap = ctx_raw if isinstance(ctx_raw, int) and ctx_raw > 0 else 8192
             max_tokens = st.number_input(
                 "Maximum new tokens",
                 min_value=1,
-                max_value=8192,
-                value=256,
+                max_value=max(1, min(8192, ctx_cap)),
+                value=max(1, min(256, ctx_cap)),
                 key="playground_max_tokens",
                 disabled=not _supports(
                     selected_entry,
@@ -789,7 +794,7 @@ elif section == "Playground":
                     "max_new_tokens",
                     "max_completion_tokens",
                 ):
-                    payload["max_tokens"] = int(max_tokens)
+                    payload["max_tokens"] = max(1, min(int(max_tokens), ctx_cap))
                 if _supports(selected_entry, "temperature"):
                     payload["temperature"] = float(temperature)
                 if top_p is not None:
