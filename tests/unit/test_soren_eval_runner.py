@@ -314,7 +314,10 @@ def test_load_tasks_rejects_duplicate_ids(tmp_path):
 def test_fixture_suites_load_and_cover_the_checker_kinds():
     grouped = load_tasks_dir(FIXTURES)
 
-    assert set(grouped) == {"math", "structured_output", "coding"}
+    # WP53 expanded the fixtures: chat/math/code were added alongside the
+    # original coding/structured_output suites (still hand-written, <60 total).
+    assert set(grouped) == {"chat", "code", "coding", "math", "structured_output"}
+    assert sum(len(tasks) for tasks in grouped.values()) < 60
     checker_types = {task.checker["type"]
                      for tasks in grouped.values() for task in tasks}
     assert {"exact_match", "numeric", "json_schema", "python_test"} <= checker_types
