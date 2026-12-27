@@ -95,6 +95,9 @@ def main() -> int:
     ap.add_argument("--repo-url", default="https://github.com/eliosmernica15/veyra-labs.git")
     ap.add_argument("--upload-repo", default=os.environ.get("SOREN_UPLOAD_REPO", "eliosmernica15/soren-models"))
     ap.add_argument("--no-upload", action="store_true")
+    ap.add_argument("--resume-from", default="", help="HF repo subdir to resume from, e.g. soren-125m-v0.1 (weights-only if no optimizer.pt)")
+    ap.add_argument("--target-steps", type=int, default=0, help="cumulative step target; 0 = run --steps more steps")
+    ap.add_argument("--save-interval", type=int, default=0, help="also save optimizer.pt every N steps (0 = final only)")
     args = ap.parse_args()
 
     started = time.time()
@@ -114,6 +117,36 @@ def main() -> int:
     from ml.tokenizer.train_tokenizer import SPECIAL_TOKENS, train_tokenizer
 
     torch.set_num_threads(max(1, min(2, os.cpu_count() or 1)))
+
+    # --- optional resume from the previous checkpoint on the Hub ----------
+    resume_meta: dict = {}
+    resume_opt_path: Path | None = None
+    prior_steps = 0
+    if args.resume_from:
+        from huggingface_hub import hf_hub_download
+
+        remote = args.resume_from.rstrip("/")
+        print(f"resuming from {args.upload_repo}:{remote}", flush=True)
+        base = hf_hub_download(args.upload_repo, f"{remote}/manifest.json", repo_type="model")
+        expected = json.loads(Path(base).read_text(encoding="utf-8"))["files"]
+        resumed_dir = workdir / "resume"
+        resumed_dir.mkdir(parents=True, exist_ok=True)
+        for rel, info in expected.items():
+            local = resumed_dir / rel
+            local.parent.mkdir(parents=True, exist_ok=True)
+            got = Path(hf_hub_download(args.upload_repo, f"{remote}/{rel}", repo_type="model", local_dir=str(workdir / "resume-dl")))
+            src_local = workdir / "resume-dl" / remote / rel
+            if src_local.is_file():
+                shutil.copy2(src_local, local)
+            if _sha256(local) != info["sha256"]:
+                print(f"ERROR: sha256 mismatch on resume file {rel}", flush=True)
+                return 2
+        resume_meta = json.loads((resumed_dir / "metadata.json").read_text(encoding="utf-8"))
+        prior_steps = int((resume_meta.get("training") or {}).get("steps", 0) or 0)
+        opt_candidate = resumed_dir / "optimizer.pt"
+        resume_opt_path = opt_candidate if opt_candidate.is_file() else None
+        print(f"resume: prior_steps={prior_steps} optimizer={'yes' if resume_opt_path else 'weights-only'}", flush=True)
+
     corpus = REPO_ROOT / "corpus.txt"
     if not corpus.exists() or corpus.stat().st_size == 0:
         corpus = collect_corpus(repo)
@@ -125,6 +158,12 @@ def main() -> int:
     tokenizer.save(str(tok_path))
     tok_sha = _sha256(tok_path)
     print(f"tokenizer vocab={actual_vocab} sha256={tok_sha}", flush=True)
+
+    if resume_meta and str(resume_meta.get("tokenizer_sha256", "")) != tok_sha:
+        print("WARNING: retrained tokenizer differs from resumed checkpoint tokenizer; "
+              "embedding resize would be required - refusing to silently corrupt weights. "
+              "Resume requires the identical corpus+vocab (deterministic trainer).", flush=True)
+        return 2
 
     specials = {t: tokenizer.token_to_id(t) for t in SPECIAL_TOKENS}
     eos_id = tokenizer.token_to_id("</s>") or 0
@@ -161,12 +200,29 @@ def main() -> int:
     assert params == config.param_estimate(), (params, config.param_estimate())
     print(f"params={params:,} active_per_token={config.active_params_per_token():,}", flush=True)
 
+    if resume_meta:
+        from safetensors.torch import load_file
+
+        state = load_file(str(workdir / "resume" / "model.safetensors"))
+        incompatible = model.load_state_dict(state, strict=False)
+        print(f"resume weights loaded missing={list(incompatible.missing_keys)} unexpected={list(incompatible.unexpected_keys)}", flush=True)
+
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    if resume_opt_path is not None:
+        try:
+            opt.load_state_dict(torch.load(str(resume_opt_path), map_location="cpu", weights_only=False))
+            print("resume optimizer state restored", flush=True)
+        except Exception as exc:  # noqa: BLE001 - weights-only resume is still valid
+            print(f"WARNING: optimizer resume failed ({exc}); continuing weights-only", flush=True)
+    steps_to_run = args.steps
+    if args.target_steps > 0:
+        steps_to_run = max(0, args.target_steps - prior_steps)
+    print(f"prior_steps={prior_steps} steps_to_run={steps_to_run} target={args.target_steps or 'n/a'}", flush=True)
     rng = random.Random(42)
     model.train()
     losses: list[float] = []
     step_t0 = time.time()
-    for step in range(args.steps):
+    for step in range(steps_to_run):
         window = chunks[rng.randrange(len(chunks))]
         x = torch.tensor([window], dtype=torch.long)
         y = torch.tensor([window[1:] + [eos_id]], dtype=torch.long)
@@ -177,7 +233,14 @@ def main() -> int:
         opt.zero_grad(set_to_none=True)
         losses.append(float(loss.detach()))
         if (step + 1) % 10 == 0 or step == 0:
-            print(f"step {step+1}/{args.steps} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s", flush=True)
+            print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s", flush=True)
+        if args.save_interval > 0 and (step + 1) % args.save_interval == 0:
+            mid = workdir / "soren-125m-v0.1" / "optimizer.pt"
+            mid.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(opt.state_dict(), mid)
+            print(f"saved optimizer.pt at step {step+1}", flush=True)
+
+    cumulative_steps = prior_steps + len(losses)
 
     out_dir = workdir / "soren-125m-v0.1"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -191,10 +254,12 @@ def main() -> int:
             "vocab_size": actual_vocab,
             "tokenizer_sha256": tok_sha,
             "training": {
-                "source": "free remote CPU training (HF Jobs cpu-basic, FREE flavor)",
+                "source": "free remote CPU training (GitHub-hosted runner, free public-repo minutes)",
                 "corpus_bytes": corpus.stat().st_size,
                 "tokens": len(ids),
-                "steps": args.steps,
+                "steps": cumulative_steps,
+                "steps_this_run": len(losses),
+                "prior_steps": prior_steps,
                 "seq_len": seq,
                 "final_loss": losses[-1] if losses else None,
                 "mean_loss_last_10": sum(losses[-10:]) / min(10, len(losses)) if losses else None,
@@ -203,6 +268,19 @@ def main() -> int:
         },
     )
     shutil.copy2(tok_path, out_dir / "tokenizer.json")
+    torch.save(opt.state_dict(), out_dir / "optimizer.pt")
+    (out_dir / "training_history.json").write_text(
+        json.dumps(
+            {
+                "prior_steps": prior_steps,
+                "cumulative_steps": cumulative_steps,
+                "losses": losses,
+                "final_loss": losses[-1] if losses else None,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
     (out_dir / "tokenizer_config.json").write_text(
         json.dumps(
             {
