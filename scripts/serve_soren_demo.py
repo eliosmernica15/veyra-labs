@@ -43,6 +43,23 @@ def main() -> None:
     tok_sha = manifest["tokenizer.json"]["sha256"]
     meta = json.loads((CKPT / "metadata.json").read_text(encoding="utf-8"))
     cfg = meta["config"]
+    training = meta.get("training") or {}
+    # Parameter counts are derived from the checkpoint config, never hardcoded:
+    # the repo-text checkpoint (vocab 4096, ctx 128) and the production
+    # FineMath checkpoint (vocab 32768, ctx 512) have different totals.
+    from ml.models.veyra007_008 import Veyra007Config
+
+    _cfg_for_counts = Veyra007Config.from_dict({**cfg, "device": "cpu"})
+    parameter_count = int(_cfg_for_counts.param_estimate())
+    active_count = int(_cfg_for_counts.active_params_per_token())
+    is_production = bool(training.get("corpus_source"))
+    run_label = (
+        f"Production FineMath run: {training.get('steps', 0)} steps, "
+        f"{training.get('tokens', 0)} tokens, cursor {training.get('corpus_cursor_records', 0)} records. "
+        "Pretraining only (no SFT yet); expect coherent-ish math/English continuation, not chat."
+        if is_production
+        else "Repo-text demo run (60 steps). Weak demo model; expect poor coherence."
+    )
     artifact_manifest = {"tokenizer": tok_sha, "weights": weights_sha}
     artifact_sha = manifest_sha256(artifact_manifest)
     assert artifact_sha, "artifact manifest digest missing"
@@ -57,8 +74,8 @@ def main() -> None:
         revision="d931c209a7bf",
         architecture="veyra007",
         architecture_version=cfg["architecture_version"],
-        parameter_count=102_258_432,
-        active_parameters=99_897_600,
+        parameter_count=parameter_count,
+        active_parameters=active_count,
         context_length=int(cfg["context_length"]),
         modalities=["text"],
         license="repo-owner text (README/docs/code); weights license TBD by owner",
@@ -69,20 +86,20 @@ def main() -> None:
         capabilities=["general"],
         status="validated",
         family="soren",
-        parameter_count_total=102_258_432,
-        parameter_count_active=99_897_600,
-        tokenizer_id="soren-bpe-4096",
-        training_run_id="github-actions-52026190386",
-        dataset_manifest_sha256="bacef27aa1e8cf1507f1072de47f48d6996882d9ecc40aca1df7cda89a177f14",
-        source_commit="d931c209a7bf",
+        parameter_count_total=parameter_count,
+        parameter_count_active=active_count,
+        tokenizer_id=f"soren-bpe-{cfg['vocab_size']}",
+        training_run_id=str(training.get("training_run_id") or "github-actions-free-remote"),
+        dataset_manifest_sha256=str(training.get("corpus_sha256") or tok_sha),
+        source_commit=str(training.get("source_commit") or meta.get("source_commit") or "remote-run"),
         hub_repo="eliosmernica15/soren-models",
         hub_revision="soren-125m-v0.1",
         artifact_manifest_sha256=artifact_sha,
-        license_evidence="repo-owner authored text corpus (workflows/free-remote-train)",
+        license_evidence=str(training.get("license_review_ref") or "repo-owner authored text corpus (workflows/free-remote-train)"),
         evaluation_report="none - not evaluated (demo weights)",
         known_limitations=[
-            "Trained 60 steps on ~0.84MB repo text (free GitHub-hosted CPU run). Weak demo model; expect poor coherence.",
-            "Tokenizer vocab 4096 (not 32768): production 32k vocab requires licensed corpus.",
+            run_label,
+            f"Tokenizer vocab {cfg['vocab_size']}, context {cfg['context_length']}.",
         ],
     )
     registry.register(record)
