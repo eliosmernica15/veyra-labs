@@ -1,0 +1,82 @@
+# UNTESTED TEMPLATE - DO NOT DEPLOY WITHOUT GPU NODES + OWNER BUDGET APPROVAL.
+#
+# Soren large-model serving image (WP48): vLLM serving a
+# deepseek_v41-class model (e.g. DeepSeek-V4.1-Flash-1214) behind an
+# OpenAI-compatible HTTP API. This file has been validated by inspection
+# only: it has never been built or run, no weights are baked in, and no
+# deployment exists. See docs/soren/SOREN_DEPLOYMENT.md (tier 3) and
+# configs/serve/soren_large.yaml before doing anything with it.
+#
+# Requirements before first use (all currently unmet):
+#   - GPU node(s) whose aggregate memory fits the estimate from
+#     ml.serving.capacity (763B FP8 weights alone are ~763 GB before KV
+#     cache and overhead; the estimator recommends 13 x 80 GB GPUs,
+#     i.e. more than one 8-GPU node).
+#   - Written owner budget approval (configs/remote/soren_budget.yaml
+#     caps are currently 0 USD; the estimate is ~$32.50/hr for the
+#     13 x 80 GB recommendation at the 2026-12 HF anchor price).
+#   - A vLLM build verified to support the deepseek_v41 architecture,
+#     pinned by digest below.
+#
+# No secrets are baked in. HF_TOKEN and SERVE_API_KEY must be supplied
+# at runtime (orchestrator secret / `docker run -e`), never built into
+# the image. Weights are fetched at runtime from SERVE_MODEL (a HF repo
+# id or a mounted local path such as /models/<model>) - they are never
+# COPYed into the image.
+#
+# The base image must be pinned by digest for reproducible builds.
+# Resolve a vLLM version verified against the target architecture,
+# then paste the digest before publishing:
+#   docker pull vllm/vllm-openai:<verified-tag>
+#   docker inspect --format='{{index .RepoDigests 0}}' vllm/vllm-openai:<verified-tag>
+# FROM vllm/vllm-openai@sha256:<pin-real-digest-here>
+FROM vllm/vllm-openai:v0.11.0
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    SERVE_HOST=0.0.0.0 \
+    SERVE_PORT=8000 \
+    SERVE_MODEL="" \
+    SERVE_MAX_MODEL_LEN="" \
+    SERVE_DTYPE="" \
+    SERVE_QUANTIZATION="" \
+    SERVE_TENSOR_PARALLEL_SIZE=1 \
+    SERVE_PIPELINE_PARALLEL_SIZE=1 \
+    SERVE_GPU_MEMORY_UTILIZATION=0.90 \
+    HF_HOME=/home/soren/.cache/huggingface
+
+WORKDIR /app
+
+# Non-root runtime user. Cache directories must be writable by it
+# (HF downloads, Triton/vLLM compile caches); everything else in the
+# image stays read-only for this user.
+RUN useradd --create-home --uid 10001 soren \
+    && mkdir -p /home/soren/.cache/huggingface \
+    && chown -R soren:soren /home/soren
+USER soren
+
+EXPOSE 8000
+
+# vLLM serves /health once the engine is loaded. Model load can take a
+# long time for a 763B-class model, hence the long start period; this
+# is a liveness check only and says nothing about readiness quality.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=900s --retries=3 \
+    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('SERVE_PORT', '8000') + '/health', timeout=3)"]
+
+# SERVE_MODEL is required at runtime and intentionally has no default:
+# the container must fail loudly instead of serving the wrong model.
+# Optional flags are only added when their env var is non-empty
+# (${VAR:+...} expansion). SERVE_API_KEY is likewise runtime-only;
+# when unset, vLLM runs without an API key (local/trusted networks only).
+CMD ["sh", "-c", "exec vllm serve \"${SERVE_MODEL:?SERVE_MODEL must be set at runtime (HF repo id or mounted /models path)}\" \
+    --host \"${SERVE_HOST}\" \
+    --port \"${SERVE_PORT}\" \
+    --tensor-parallel-size \"${SERVE_TENSOR_PARALLEL_SIZE}\" \
+    --pipeline-parallel-size \"${SERVE_PIPELINE_PARALLEL_SIZE}\" \
+    --gpu-memory-utilization \"${SERVE_GPU_MEMORY_UTILIZATION}\" \
+    ${SERVE_MAX_MODEL_LEN:+--max-model-len \"${SERVE_MAX_MODEL_LEN}\"} \
+    ${SERVE_DTYPE:+--dtype \"${SERVE_DTYPE}\"} \
+    ${SERVE_QUANTIZATION:+--quantization \"${SERVE_QUANTIZATION}\"} \
+    ${SERVE_API_KEY:+--api-key \"${SERVE_API_KEY}\"}"]
