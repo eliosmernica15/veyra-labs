@@ -259,6 +259,9 @@ def test_periodic_checkpointer_writes_complete_resumable_set(tmp_path):
         assert (out / name).is_file(), name
     manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert "optimizer.pt" in manifest["files"]
+    # The bootstrap manifest must not contain a self-entry: its own hash
+    # would change when written, making every resume fail verification.
+    assert "manifest.json" not in manifest["files"]
     loaded, state, loaded_cfg = load_any_checkpoint(out, device="cpu")
     assert loaded_cfg.vocab_size == 5
     assert state["training"]["steps"] == 123

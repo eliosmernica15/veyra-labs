@@ -103,8 +103,8 @@ def download_base(upload_repo: str, base: str, workdir: Path) -> Path:
     dest = workdir / "base"
     dest.mkdir(parents=True, exist_ok=True)
     for rel, info in expected.items():
-        if rel == "optimizer.pt":
-            continue  # SFT starts a fresh optimizer; don't pull 800 MB needlessly
+        if rel in {"optimizer.pt", "manifest.json"}:
+            continue  # SFT starts a fresh optimizer; manifest cannot hash itself
         local = dest / rel
         local.parent.mkdir(parents=True, exist_ok=True)
         got = Path(hf_hub_download(upload_repo, f"{base}/{rel}", repo_type="model", local_dir=str(workdir / "base-dl")))
@@ -297,7 +297,7 @@ def main() -> int:
     )
     manifest = {
         p.relative_to(out_dir).as_posix(): {"sha256": _sha256(p), "bytes": p.stat().st_size}
-        for p in sorted(out_dir.rglob("*")) if p.is_file()
+        for p in sorted(out_dir.rglob("*")) if p.is_file() and p.name != "manifest.json"
     }
     (out_dir / "manifest.json").write_text(json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"out_dir": str(out_dir), "files": sorted(manifest), "final_loss": losses[-1] if losses else None}, indent=2), flush=True)

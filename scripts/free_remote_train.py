@@ -596,7 +596,7 @@ class PeriodicCheckpointer:
                 "bytes": p.stat().st_size,
             }
             for p in sorted(self.out_dir.rglob("*"))
-            if p.is_file()
+            if p.is_file() and p.name != "manifest.json"
         }
         (self.out_dir / "manifest.json").write_text(
             json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8"
@@ -690,6 +690,8 @@ def main(argv: list[str] | None = None) -> int:
         resumed_dir = workdir / "resume"
         resumed_dir.mkdir(parents=True, exist_ok=True)
         for rel, info in expected.items():
+            if rel == "manifest.json":
+                continue  # bootstrap manifest cannot hash itself; other files are verified below
             local = resumed_dir / rel
             local.parent.mkdir(parents=True, exist_ok=True)
             got = Path(hf_hub_download(args.upload_repo, f"{remote}/{rel}", repo_type="model", local_dir=str(workdir / "resume-dl")))
@@ -1032,7 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = {
         p.relative_to(out_dir).as_posix(): {"sha256": _sha256(p), "bytes": p.stat().st_size}
         for p in sorted(out_dir.rglob("*"))
-        if p.is_file()
+        if p.is_file() and p.name != "manifest.json"
     }
     (out_dir / "manifest.json").write_text(json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"params": params, "actual_vocab": actual_vocab, "losses_tail": losses[-5:],
