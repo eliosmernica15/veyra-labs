@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class Runner(Protocol):
@@ -44,11 +45,47 @@ class RecordingRunner:
         return 0, ""
 
 
-def dispatch_command(*, steps: int, seq_len: int, vocab_size: int, resume_from: str, target_steps: int, save_interval: int) -> list[str]:
+def dispatch_command(
+    *,
+    steps: int,
+    seq_len: int,
+    vocab_size: int,
+    resume_from: str = "",
+    target_steps: int = 0,
+    save_interval: int = 0,
+    corpus_source: str = "",
+    corpus_max_mb: Any = "",
+    corpus_offset: Any = "",
+    tokenizer_path: str = "",
+    license_review_ref: str = "",
+) -> list[str]:
+    """Build the ``gh workflow run`` command (WP50 corpus fields optional).
+
+    Backward compatible: omitting the corpus fields (defaults empty) yields a
+    repo-corpus dispatch with no corpus inputs. Corpus fields are only passed
+    when ``corpus_source`` is non-empty; the license review ref is not a
+    secret (workflow inputs are visible in logs), HF_TOKEN stays a secret.
+    """
     cmd = [
         "gh", "workflow", "run", "free-remote-train.yml",
         "-f", f"steps={steps}", "-f", f"seq_len={seq_len}", "-f", f"vocab_size={vocab_size}",
     ]
+    if resume_from:
+        cmd += ["-f", f"resume_from={resume_from}"]
+    if target_steps:
+        cmd += ["-f", f"target_steps={target_steps}"]
+    if save_interval:
+        cmd += ["-f", f"save_interval={save_interval}"]
+    if corpus_source:
+        cmd += ["-f", f"corpus_source={corpus_source}"]
+        if corpus_max_mb != "":
+            cmd += ["-f", f"corpus_max_mb={corpus_max_mb}"]
+        if corpus_offset != "":
+            cmd += ["-f", f"corpus_offset={corpus_offset}"]
+        if tokenizer_path:
+            cmd += ["-f", f"tokenizer_path={tokenizer_path}"]
+        if license_review_ref:
+            cmd += ["-f", f"license_review_ref={license_review_ref}"]
     return cmd
 
 
@@ -70,11 +107,24 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
     parser.add_argument("--vocab-size", type=int, default=4096)
     parser.add_argument("--max-runs", type=int, default=1)
     parser.add_argument("--poll-seconds", type=int, default=30)
+    parser.add_argument("--resume-from", default="soren-125m-v0.1")
+    parser.add_argument("--target-steps", type=int, default=300)
+    parser.add_argument("--save-interval", type=int, default=60)
+    parser.add_argument("--corpus-source", default="", help="corpus catalog key; empty = repo-corpus run")
+    parser.add_argument("--corpus-max-mb", default="", help="streaming cap on bytes kept this run (MiB)")
+    parser.add_argument("--corpus-offset", default="", help="stream record cursor to start at (empty/0 + resume = checkpoint cursor)")
+    parser.add_argument("--tokenizer-path", default="", help="pinned tokenizer release path/subpath; required with --corpus-source")
+    parser.add_argument("--license-review-ref", default="", help="license review ref (default: env SOREN_LICENSE_REVIEW_REF); not a secret")
     args = parser.parse_args(argv)
     run = runner if runner is not None else SubprocessRunner()
 
-    cmd = dispatch_command(steps=args.steps, seq_len=args.seq_len, vocab_size=args.vocab_size,
-                           resume_from="soren-125m-v0.1", target_steps=300, save_interval=60)
+    cmd = dispatch_command(
+        steps=args.steps, seq_len=args.seq_len, vocab_size=args.vocab_size,
+        resume_from=args.resume_from, target_steps=args.target_steps, save_interval=args.save_interval,
+        corpus_source=args.corpus_source, corpus_max_mb=args.corpus_max_mb, corpus_offset=args.corpus_offset,
+        tokenizer_path=args.tokenizer_path,
+        license_review_ref=args.license_review_ref or os.environ.get("SOREN_LICENSE_REVIEW_REF", ""),
+    )
     print(("[execute] " if args.execute else "[dry-run] ") + " ".join(cmd))
     if not args.execute:
         return 0

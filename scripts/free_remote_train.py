@@ -11,15 +11,27 @@ produces a real, reloadable checkpoint that can be served, but the model will
 be weak (it cannot be smart from <1 MB of text). Real capability needs a large
 licensed corpus and GPU pretraining, which remain budget-gated.
 
+Production streaming mode (WP50): with ``--stream-corpus --corpus-source KEY``
+records are streamed from the pinned HF dataset revision (never downloaded
+wholesale), filtered, tokenized with a *pinned* tokenizer release loaded from
+``--tokenizer-path`` (never retrained per run), and packed into windows. A
+record cursor (``corpus_cursor_records``) is persisted in the checkpoint
+metadata / ``training_history.json`` so the next run resumes by skipping that
+many stream records. Without ``--stream-corpus`` the repo-corpus behaviour
+below is unchanged.
+
 Run remotely with:
     hf jobs uv run --flavor cpu-basic --timeout 2h \
         --with torch --with tokenizers --with safetensors --with huggingface-hub \
-        --with psutil --with numpy --with pyyaml \
+        --with psutil --with numpy --with pyyaml --with datasets \
         scripts/free_remote_train.py [--steps N] [--seq-len 256] [--batch-size 1]
 
 Env:
     HF_TOKEN   required only for checkpoint upload (passed as job secret)
     SOREN_UPLOAD_REPO  destination model repo (default eliosmernica15/soren-models)
+    SOREN_LICENSE_REVIEW_REF  operator-recorded license review reference;
+        required with --stream-corpus. Not a secret (workflow inputs are
+        visible in logs); HF_TOKEN stays a secret.
 """
 # /// script
 # requires-python = ">=3.11"
@@ -31,6 +43,7 @@ Env:
 #     "psutil",
 #     "numpy",
 #     "pyyaml",
+#     "datasets",
 # ]
 # ///
 from __future__ import annotations
@@ -45,6 +58,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, Iterable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -83,7 +97,415 @@ def collect_corpus(repo: Path) -> Path:
     return corpus
 
 
-def main() -> int:
+# ---------------------------------------------------------------------------
+# Production streaming corpus path (WP50): pure helpers, no torch / network.
+# These are unit-tested with fake records in
+# tests/unit/test_soren_production_train.py.
+# ---------------------------------------------------------------------------
+
+STREAM_MIN_CHARS = 200  # mirrors scripts/ingest_corpus.py default min_chars
+DEFAULT_CORPUS_MAX_MB = 50.0
+
+
+def _document_hash(text: str) -> str:
+    """Whitespace-normalized digest, identical to scripts.ingest_corpus."""
+    normalized = " ".join(text.split()).strip()
+    return hashlib.sha256(normalized.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _normalized_sha256(text: str) -> str:
+    """Digest identical to ml.data.withdrawal.normalized_content_sha256."""
+    normalized = " ".join(text.split()).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _record_text(record: Any, text_fields: Iterable[str]) -> str | None:
+    if not isinstance(record, Mapping):
+        return None
+    for field in text_fields or ("text",):
+        value = record.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _is_withdrawn(text: str, ledger: Any) -> bool:
+    """True when ``text`` is on the withdrawal denylist.
+
+    Supports a real ``ml.data.withdrawal.WithdrawalLedger`` (``denylist`` of
+    normalized_content_sha256 digests; it has no ``is_withdrawn`` method) and
+    duck-typed fakes exposing ``is_withdrawn(digest)`` (ingest_corpus hash).
+    """
+    if ledger is None:
+        return False
+    deny = getattr(ledger, "denylist", None)
+    if deny is not None:
+        deny_set = set(deny)
+        return _document_hash(text) in deny_set or _normalized_sha256(text) in deny_set
+    fn = getattr(ledger, "is_withdrawn", None)
+    if callable(fn):
+        return bool(fn(_document_hash(text))) or bool(fn(_normalized_sha256(text)))
+    return False
+
+
+def validate_stream_corpus_args(
+    *,
+    stream_corpus: bool = False,
+    corpus_source: str = "",
+    tokenizer_path: str = "",
+    license_review_ref: str = "",
+    corpus_max_mb: float = DEFAULT_CORPUS_MAX_MB,
+    corpus_offset: int = 0,
+) -> None:
+    """Refuse incomplete streaming configurations before any clone/download.
+
+    Raises ValueError with an operator-actionable message. ``--corpus-source``
+    requires ``--stream-corpus`` (a corpus label on a repo-corpus run would be
+    false provenance); streaming requires a pinned tokenizer path and a
+    recorded license review reference (env SOREN_LICENSE_REVIEW_REF or flag).
+    """
+    if corpus_offset is not None and int(corpus_offset) < 0:
+        raise ValueError("--corpus-offset must be >= 0 (it is a stream-record cursor)")
+    if corpus_source and not stream_corpus:
+        raise ValueError(
+            "--corpus-source requires --stream-corpus; refusing to train the repo "
+            "corpus under an external corpus-source label"
+        )
+    if stream_corpus:
+        if not str(corpus_source or "").strip():
+            raise ValueError("--stream-corpus requires --corpus-source KEY (a ml.data.corpus_sources catalog key)")
+        if not str(tokenizer_path or "").strip():
+            raise ValueError(
+                "--stream-corpus requires --tokenizer-path <pinned tokenizer release>: "
+                "load tokenizer.json from that release instead of retraining per run"
+            )
+        if not str(license_review_ref or "").strip():
+            raise ValueError(
+                "--stream-corpus requires a recorded license review ref: set env "
+                "SOREN_LICENSE_REVIEW_REF (not a secret; workflow inputs are visible "
+                "in logs) or pass --license-review-ref, after a human license review"
+            )
+        try:
+            max_mb = float(corpus_max_mb)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"--corpus-max-mb must be a number, got {corpus_max_mb!r}") from exc
+        if max_mb <= 0:
+            raise ValueError("--corpus-max-mb must be > 0 when --stream-corpus is set (cap on bytes kept this run)")
+
+
+def resolve_corpus_source(key: str):
+    """Catalog lookup refusing unknown keys and non-streamable sources."""
+    from ml.data.corpus_sources import get_source
+
+    try:
+        source = get_source(key)
+    except KeyError as exc:
+        raise ValueError(str(exc)) from exc
+    if not getattr(source, "streamable", False):
+        raise ValueError(
+            f"corpus source {source.key!r} is not streamable via load_dataset(streaming=True); refusing"
+        )
+    return source
+
+
+def consume_streamed_records(
+    source: Any,
+    records: Iterable[Any],
+    *,
+    offset: int = 0,
+    max_bytes: int = 50_000_000,
+    min_chars: int = STREAM_MIN_CHARS,
+    ledger: Any = None,
+) -> tuple[list[str], dict[str, int]]:
+    """Filter a stream starting at record ``offset``; return kept texts + stats.
+
+    Cursor semantics (the chaining contract):
+    * the first ``offset`` records are skipped unread-for-training;
+    * ``cursor_records == offset + seen_this_run`` where seen_this_run counts
+      every post-offset record that received a keep/drop decision (kept,
+      short, duplicate or withdrawn);
+    * a record that would push kept bytes over ``max_bytes`` stops the run
+      *without* being counted in the cursor, so the next run (starting at
+      the persisted cursor) re-reads and keeps it. No record is lost at a
+      cap boundary.
+    Dedup is within this run only (seen-set is not persisted).
+    """
+    if int(offset) < 0:
+        raise ValueError("--corpus-offset must be >= 0")
+    if int(max_bytes) <= 0:
+        raise ValueError("max_bytes must be > 0")
+    text_fields = getattr(source, "text_fields", ("text",)) or ("text",)
+    iterator = iter(records)
+    skipped = 0
+    for _ in range(int(offset)):
+        try:
+            next(iterator)
+        except StopIteration:
+            break
+        skipped += 1
+
+    texts: list[str] = []
+    seen_hashes: set[str] = set()
+    seen_this_run = kept = short = duplicate = withdrawn = 0
+    bytes_kept = 0
+    for record in iterator:
+        text = _record_text(record, text_fields)
+        if text is None or len(text) < min_chars:
+            seen_this_run += 1
+            short += 1
+            continue
+        digest = _document_hash(text)
+        if digest in seen_hashes:
+            seen_this_run += 1
+            duplicate += 1
+            continue
+        if _is_withdrawn(text, ledger):
+            seen_this_run += 1
+            withdrawn += 1
+            continue
+        encoded = len(text.encode("utf-8", errors="replace"))
+        if bytes_kept + encoded > max_bytes:
+            break  # terminating record: not consumed, not in cursor (see docstring)
+        seen_hashes.add(digest)
+        texts.append(text)
+        seen_this_run += 1
+        kept += 1
+        bytes_kept += encoded
+    stats = {
+        "seen": seen_this_run,
+        "seen_this_run": seen_this_run,
+        "kept": kept,
+        "short": short,
+        "duplicate": duplicate,
+        "withdrawn": withdrawn,
+        "bytes": bytes_kept,
+        "bytes_kept": bytes_kept,
+        "bytes_kept_this_run": bytes_kept,
+        "offset": int(offset),
+        "records_skipped": skipped,
+        "cursor_records": int(offset) + seen_this_run,
+    }
+    return texts, stats
+
+
+# Alias: the streaming consumer under its other natural name.
+consume_corpus_stream = consume_streamed_records
+
+
+def prior_cursor_fields(resume_meta: Mapping[str, Any] | None) -> tuple[int, int, str]:
+    """(cursor_records, cumulative_bytes_kept, corpus_source) from checkpoint metadata."""
+    if not resume_meta:
+        return 0, 0, ""
+    training = resume_meta.get("training") or {}
+    if not isinstance(training, Mapping):
+        return 0, 0, ""
+    return (
+        int(training.get("corpus_cursor_records") or 0),
+        int(training.get("corpus_bytes_kept") or 0),
+        str(training.get("corpus_source") or ""),
+    )
+
+
+def effective_corpus_offset(
+    *,
+    requested_offset: int = 0,
+    resume_meta: Mapping[str, Any] | None = None,
+    corpus_source: str = "",
+) -> int:
+    """Start cursor: explicit --corpus-offset (>0) wins, else resume cursor.
+
+    Resuming a streaming run from a checkpoint of a *different* (or no)
+    corpus refuses: a record cursor is only meaningful within one pinned
+    stream revision.
+    """
+    prior_records, _prior_bytes, prior_source = prior_cursor_fields(resume_meta)
+    if resume_meta and corpus_source and prior_source != corpus_source:
+        raise ValueError(
+            f"resume checkpoint corpus_source={prior_source or None!r} != requested "
+            f"{corpus_source!r}; refusing to mix corpora/cursors across sources"
+        )
+    if requested_offset and int(requested_offset) > 0:
+        return int(requested_offset)
+    return prior_records
+
+
+def select_tokenizer_mode(*, stream_corpus: bool = False, has_resume_tokenizer: bool = False) -> str:
+    """Tokenizer path selection: resumed checkpoint > pinned release > train.
+
+    A resumed run must reuse the checkpoint tokenizer (weights are bound to
+    its vocab); a fresh streaming run must load the pinned release; only the
+    repo-corpus fresh run trains a tokenizer.
+    """
+    if has_resume_tokenizer:
+        return "resume"
+    if stream_corpus:
+        return "pinned"
+    return "train"
+
+
+def resolve_pinned_tokenizer_path(
+    tokenizer_path: str,
+    *,
+    upload_repo: str = "eliosmernica15/soren-models",
+    downloader: Any = None,
+) -> Path:
+    """Resolve ``--tokenizer-path`` to a local tokenizer.json (no retraining).
+
+    Accepts a local tokenizer.json file, a local release directory containing
+    tokenizer.json, or an HF repo subpath / release dir name in the upload
+    (model) repo, e.g. ``soren-bpe-32768-tok0.22-abcdef012345`` or
+    ``tokenizers/<release>/tokenizer.json``. ``downloader(repo, filename)``
+    is injectable for tests (no network).
+    """
+    raw = str(tokenizer_path or "").strip()
+    if not raw:
+        raise ValueError("--tokenizer-path is required for --stream-corpus (pinned tokenizer release)")
+    local = Path(raw)
+    if local.is_file():
+        return local
+    if local.is_dir():
+        candidate = local / "tokenizer.json"
+        if candidate.is_file():
+            return candidate
+        raise FileNotFoundError(f"pinned tokenizer release dir {local} has no tokenizer.json")
+    filename = raw if raw.endswith("tokenizer.json") else f"{raw.rstrip('/')}/tokenizer.json"
+    if downloader is None:
+        def _default_downloader(repo: str, fname: str) -> str:
+            from huggingface_hub import hf_hub_download
+
+            return hf_hub_download(repo, fname, repo_type="model")
+
+        downloader = _default_downloader
+    try:
+        downloaded = downloader(upload_repo, filename)
+    except Exception as exc:  # noqa: BLE001 - re-raised as an operator error below
+        raise ValueError(
+            f"cannot resolve pinned tokenizer {raw!r} locally or as {upload_repo}:{filename}: {exc}"
+        ) from exc
+    path = Path(str(downloaded))
+    if not path.is_file():
+        raise FileNotFoundError(f"pinned tokenizer download did not produce a file: {path}")
+    return path
+
+
+def source_attribution(source: Any = None, license_review_ref: str = "") -> str:
+    """One-line ODC-By / license attribution recorded in checkpoint metadata."""
+    if source is None:
+        return (
+            "Repository-owned text (README/docs/code in eliosmernica15/veyra-labs); "
+            "no external dataset. Corpus-source attribution fields are null for this run."
+        )
+    license_name = str(getattr(source, "license", "") or "")
+    text = (
+        f"Data attribution: {source.hf_dataset_id}@{source.revision} "
+        f"(corpus_source={source.key}), license {license_name}. "
+        f"Source: https://huggingface.co/datasets/{source.hf_dataset_id} "
+    )
+    if "odc" in license_name.lower():
+        text += (
+            "ODC-By 1.0 attribution required on redistribution: credit "
+            f"{source.hf_dataset_id} as the source of this data. "
+        )
+    if license_review_ref:
+        text += f"License review ref (operator-recorded, not a secret): {license_review_ref}. "
+    text += (
+        "Catalog license_verified=False; the Hub license tag is the publisher's "
+        "claim, not Soren legal sign-off."
+    )
+    return text.strip()
+
+
+def build_notice(
+    source: Any = None,
+    *,
+    license_review_ref: str = "",
+    cursor_records: int = 0,
+    bytes_kept: int = 0,
+) -> str:
+    """NOTICE / data-attribution file content uploaded inside the checkpoint."""
+    lines = [
+        "NOTICE - Soren training data attribution",
+        "========================================",
+        "",
+        source_attribution(source, license_review_ref),
+        "",
+    ]
+    if source is None:
+        lines += [
+            "Corpus source: repository-owned text only (no external dataset streamed).",
+            "Licenses for external data: none applicable to this run.",
+        ]
+    else:
+        lines += [
+            f"corpus_source: {source.key}",
+            f"hf_dataset_id: {source.hf_dataset_id}",
+            f"revision: {source.revision}",
+            f"config: {getattr(source, 'config', None)}",
+            f"split: {getattr(source, 'split', 'train')}",
+            f"license: {source.license}",
+            f"hf_license_tags: {', '.join(getattr(source, 'hf_license_tags', ()) or ())}",
+            f"license_verified (catalog): {getattr(source, 'license_verified', False)}",
+            f"license_review_ref: {license_review_ref or '(none recorded)'}",
+            f"hub_url: https://huggingface.co/datasets/{source.hf_dataset_id}",
+            f"corpus_cursor_records (next run --corpus-offset): {int(cursor_records or 0)}",
+            f"corpus_bytes_kept (cumulative): {int(bytes_kept or 0)}",
+            "",
+            "License / redistribution notes from the corpus catalog:",
+            str(getattr(source, "redistribution_notes", "") or "(none recorded)"),
+        ]
+        risk_flags = getattr(source, "risk_flags", ()) or ()
+        if risk_flags:
+            lines += ["", f"risk_flags: {', '.join(risk_flags)}"]
+    lines += [
+        "",
+        "Provided for ODC-By / license attribution compliance. This NOTICE is not",
+        "legal advice and does not itself grant rights in underlying third-party",
+        "content beyond the cited dataset license.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_notice_files(out_dir: Path, notice_text: str) -> list[Path]:
+    """Write NOTICE + data-attribution.txt (identical) into the checkpoint dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name in ("NOTICE", "data-attribution.txt"):
+        path = out_dir / name
+        path.write_text(notice_text, encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def corpus_metadata_fields(
+    source: Any = None,
+    *,
+    license_review_ref: str = "",
+    cursor_records: int = 0,
+    bytes_kept_this_run: int = 0,
+    prior_bytes_kept: int = 0,
+    actual_vocab: int = 0,
+    tokenizer_sha256: str = "",
+) -> dict[str, Any]:
+    """Checkpoint-metadata corpus fields (mirrored top-level and under training)."""
+    attribution = source_attribution(source, license_review_ref if source is not None else "")
+    return {
+        "corpus_source": getattr(source, "key", None) if source is not None else None,
+        "hf_dataset_id": getattr(source, "hf_dataset_id", None) if source is not None else None,
+        "revision": getattr(source, "revision", None) if source is not None else None,
+        "license": getattr(source, "license", None) if source is not None else None,
+        "license_review_ref": (license_review_ref or "") if source is not None else "",
+        "corpus_cursor_records": int(cursor_records or 0),
+        "corpus_bytes_kept": int(prior_bytes_kept or 0) + int(bytes_kept_this_run or 0),
+        "corpus_bytes_kept_this_run": int(bytes_kept_this_run or 0),
+        "actual_vocab": int(actual_vocab or 0),
+        "tokenizer_sha256": tokenizer_sha256 or "",
+        "attribution": attribution,
+        "data_attribution": attribution,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=120)
     ap.add_argument("--seq-len", type=int, default=256)
@@ -98,7 +520,28 @@ def main() -> int:
     ap.add_argument("--resume-from", default="", help="HF repo subdir to resume from, e.g. soren-125m-v0.1 (weights-only if no optimizer.pt)")
     ap.add_argument("--target-steps", type=int, default=0, help="cumulative step target; 0 = run --steps more steps")
     ap.add_argument("--save-interval", type=int, default=0, help="also save optimizer.pt every N steps (0 = final only)")
-    args = ap.parse_args()
+    ap.add_argument("--stream-corpus", action="store_true", help="production path: stream a pinned licensed corpus instead of the repo corpus")
+    ap.add_argument("--corpus-source", default="", help="corpus catalog key (ml.data.corpus_sources), requires --stream-corpus")
+    ap.add_argument("--corpus-max-mb", type=float, default=DEFAULT_CORPUS_MAX_MB, help="cap on corpus bytes KEPT this run, in MiB")
+    ap.add_argument("--corpus-offset", type=int, default=0, help="stream records to skip this run (cursor); 0 + --resume-from continues at the checkpoint cursor")
+    ap.add_argument("--tokenizer-path", default="", help="pinned tokenizer release: local dir/file or HF repo subpath; required with --stream-corpus")
+    ap.add_argument("--license-review-ref", default=None, help="operator-recorded license review ref (default: env SOREN_LICENSE_REVIEW_REF); required with --stream-corpus")
+    ap.add_argument("--withdrawal-ledger", default=os.environ.get("SOREN_WITHDRAWAL_LEDGER", ""), help="optional withdrawal ledger JSONL to filter against")
+    args = ap.parse_args(argv)  # argv=None -> sys.argv (normal CLI)
+    license_review_ref = str(args.license_review_ref or os.environ.get("SOREN_LICENSE_REVIEW_REF", "") or "").strip()
+    try:
+        validate_stream_corpus_args(
+            stream_corpus=args.stream_corpus,
+            corpus_source=args.corpus_source,
+            tokenizer_path=args.tokenizer_path,
+            license_review_ref=license_review_ref,
+            corpus_max_mb=args.corpus_max_mb,
+            corpus_offset=args.corpus_offset,
+        )
+        stream_source = resolve_corpus_source(args.corpus_source) if args.stream_corpus else None
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        return 2
 
     started = time.time()
     workdir = Path(args.workdir)
@@ -147,29 +590,111 @@ def main() -> int:
         resume_opt_path = opt_candidate if opt_candidate.is_file() else None
         print(f"resume: prior_steps={prior_steps} optimizer={'yes' if resume_opt_path else 'weights-only'}", flush=True)
 
-    corpus = REPO_ROOT / "corpus.txt"
-    if not corpus.exists() or corpus.stat().st_size == 0:
-        corpus = collect_corpus(repo)
-    print(f"corpus bytes={corpus.stat().st_size}", flush=True)
+    # --- corpus + tokenizer: streaming production path vs repo path --------
+    # Streaming (--stream-corpus): SKIP collect_corpus/train_tokenizer; load
+    # the pinned tokenizer release, stream the pinned dataset revision, and
+    # persist a record cursor. Repo path (default): behaviour unchanged.
+    source = stream_source
+    corpus_stats: dict[str, Any] | None = None
+    corpus_bytes_kept_this_run = 0
+    prior_bytes_kept = 0
+    corpus_cursor_records = 0
+    corpus_offset_used = int(args.corpus_offset or 0)
+    corpus_size_for_meta = 0
+    ids: list[int] = []
 
-    if resume_meta:
+    if args.stream_corpus:
+        assert source is not None
+        _prior_cursor, prior_bytes_kept, _prior_source_key = prior_cursor_fields(resume_meta)
+        try:
+            corpus_offset_used = effective_corpus_offset(
+                requested_offset=args.corpus_offset,
+                resume_meta=resume_meta,
+                corpus_source=source.key,
+            )
+        except ValueError as exc:
+            print(f"ERROR: {exc}", flush=True)
+            return 2
+        max_bytes = int(args.corpus_max_mb * 1024 * 1024)
+        ledger = None
+        if args.withdrawal_ledger:
+            from ml.data.withdrawal import WithdrawalLedger
+
+            ledger = WithdrawalLedger(args.withdrawal_ledger)
+            print(f"withdrawal ledger: {len(ledger.denylist)} active hash(es) from {args.withdrawal_ledger}", flush=True)
         resumed_tok = workdir / "resume" / "tokenizer.json"
-        tokenizer = Tokenizer.from_file(str(resumed_tok))
-        tok_path = resumed_tok
-        print(f"resume: reusing checkpoint tokenizer {tok_path}", flush=True)
+        tok_mode = select_tokenizer_mode(
+            stream_corpus=True,
+            has_resume_tokenizer=bool(resume_meta and resumed_tok.is_file()),
+        )
+        if tok_mode == "resume":
+            # Weights are bound to the checkpoint vocab: pinned path is not
+            # re-resolved/downloaded on a resume run.
+            tok_path = resumed_tok
+            tokenizer = Tokenizer.from_file(str(tok_path))
+            print(f"resume: reusing checkpoint tokenizer {tok_path} (pinned path not reloaded)", flush=True)
+        else:
+            try:
+                tok_path = resolve_pinned_tokenizer_path(args.tokenizer_path, upload_repo=args.upload_repo)
+            except (ValueError, FileNotFoundError) as exc:
+                print(f"ERROR: {exc}", flush=True)
+                return 2
+            tokenizer = Tokenizer.from_file(str(tok_path))
+            print(f"stream: loading pinned tokenizer {tok_path}", flush=True)
+        actual_vocab = tokenizer.get_vocab_size()
+        tok_sha = _sha256(tok_path)
+        print(f"tokenizer vocab={actual_vocab} sha256={tok_sha}", flush=True)
+        eos_token_id = tokenizer.token_to_id("</s>")
+
+        from datasets import load_dataset
+
+        stream = load_dataset(source.hf_dataset_id, source.config, split=source.split, streaming=True, revision=source.revision)
+        texts, corpus_stats = consume_streamed_records(
+            source, stream, offset=corpus_offset_used, max_bytes=max_bytes, ledger=ledger
+        )
+        corpus_cursor_records = int(corpus_stats["cursor_records"])
+        corpus_bytes_kept_this_run = int(corpus_stats["bytes_kept_this_run"])
+        corpus_size_for_meta = corpus_bytes_kept_this_run
+        print(
+            f"stream corpus_source={source.key} hf={source.hf_dataset_id}@{source.revision} "
+            f"license={source.license} offset={corpus_offset_used} stats={corpus_stats}",
+            flush=True,
+        )
+        if not texts:
+            print("ERROR: streamed corpus yielded no kept records at/after the cursor (check --corpus-offset / --corpus-max-mb)", flush=True)
+            return 2
+        for doc in texts:
+            ids.extend(tokenizer.encode(doc).ids)
+            if eos_token_id is not None:
+                ids.append(eos_token_id)
+        eos_id = eos_token_id or 0
     else:
-        tokenizer = train_tokenizer(corpus, vocab_size=args.vocab_size)
-        tok_path = workdir / "tokenizer.json"
-        tokenizer.save(str(tok_path))
-    actual_vocab = tokenizer.get_vocab_size()
-    tok_sha = _sha256(tok_path)
-    print(f"tokenizer vocab={actual_vocab} sha256={tok_sha}", flush=True)
+        corpus = REPO_ROOT / "corpus.txt"
+        if not corpus.exists() or corpus.stat().st_size == 0:
+            corpus = collect_corpus(repo)
+        corpus_size_for_meta = corpus.stat().st_size
+        corpus_bytes_kept_this_run = corpus_size_for_meta
+        print(f"corpus bytes={corpus_size_for_meta}", flush=True)
 
-    specials = {t: tokenizer.token_to_id(t) for t in SPECIAL_TOKENS}
-    eos_id = tokenizer.token_to_id("</s>") or 0
+        if resume_meta:
+            resumed_tok = workdir / "resume" / "tokenizer.json"
+            tokenizer = Tokenizer.from_file(str(resumed_tok))
+            tok_path = resumed_tok
+            print(f"resume: reusing checkpoint tokenizer {tok_path}", flush=True)
+        else:
+            tokenizer = train_tokenizer(corpus, vocab_size=args.vocab_size)
+            tok_path = workdir / "tokenizer.json"
+            tokenizer.save(str(tok_path))
+        actual_vocab = tokenizer.get_vocab_size()
+        tok_sha = _sha256(tok_path)
+        print(f"tokenizer vocab={actual_vocab} sha256={tok_sha}", flush=True)
 
-    text = corpus.read_text(encoding="utf-8", errors="replace")
-    ids = tokenizer.encode(text).ids
+        specials = {t: tokenizer.token_to_id(t) for t in SPECIAL_TOKENS}
+        eos_id = tokenizer.token_to_id("</s>") or 0
+
+        text = corpus.read_text(encoding="utf-8", errors="replace")
+        ids = tokenizer.encode(text).ids
+
     seq = args.seq_len
     chunks = [ids[i : i + seq] for i in range(0, max(0, len(ids) - seq), seq)]
     if not chunks:
@@ -244,6 +769,15 @@ def main() -> int:
 
     out_dir = workdir / "soren-125m-v0.1"
     out_dir.mkdir(parents=True, exist_ok=True)
+    corpus_fields = corpus_metadata_fields(
+        source if args.stream_corpus else None,
+        license_review_ref=license_review_ref,
+        cursor_records=corpus_cursor_records,
+        bytes_kept_this_run=corpus_bytes_kept_this_run,
+        prior_bytes_kept=prior_bytes_kept if args.stream_corpus else 0,
+        actual_vocab=actual_vocab,
+        tokenizer_sha256=tok_sha,
+    )
     save_safetensors_checkpoint(
         out_dir,
         model,
@@ -252,10 +786,12 @@ def main() -> int:
             "model_id": "soren-125m-v0.1",
             "config": config.to_dict(),
             "vocab_size": actual_vocab,
+            "actual_vocab": actual_vocab,
             "tokenizer_sha256": tok_sha,
+            **corpus_fields,
             "training": {
                 "source": "free remote CPU training (GitHub-hosted runner, free public-repo minutes)",
-                "corpus_bytes": corpus.stat().st_size,
+                "corpus_bytes": corpus_size_for_meta,
                 "tokens": len(ids),
                 "steps": cumulative_steps,
                 "steps_this_run": len(losses),
@@ -264,6 +800,11 @@ def main() -> int:
                 "final_loss": losses[-1] if losses else None,
                 "mean_loss_last_10": sum(losses[-10:]) / min(10, len(losses)) if losses else None,
                 "wall_time_s": round(time.time() - started, 1),
+                **corpus_fields,
+                "stream_corpus": bool(args.stream_corpus),
+                "corpus_offset": corpus_offset_used,
+                "corpus_max_mb": args.corpus_max_mb if args.stream_corpus else None,
+                "stream_stats": corpus_stats,
             },
         },
     )
@@ -276,11 +817,24 @@ def main() -> int:
                 "cumulative_steps": cumulative_steps,
                 "losses": losses,
                 "final_loss": losses[-1] if losses else None,
+                **corpus_fields,
+                "corpus_offset": corpus_offset_used,
+                "stream_corpus": bool(args.stream_corpus),
+                "stream_stats": corpus_stats,
+                "tokens": len(ids),
             },
             indent=2,
         ),
         encoding="utf-8",
     )
+    notice_text = build_notice(
+        source if args.stream_corpus else None,
+        license_review_ref=license_review_ref,
+        cursor_records=corpus_cursor_records,
+        bytes_kept=int(corpus_fields["corpus_bytes_kept"]),
+    )
+    write_notice_files(out_dir, notice_text)
+    print(f"wrote NOTICE/data-attribution.txt (corpus_cursor_records={corpus_cursor_records})", flush=True)
     (out_dir / "tokenizer_config.json").write_text(
         json.dumps(
             {
@@ -305,6 +859,9 @@ def main() -> int:
     }
     (out_dir / "manifest.json").write_text(json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"params": params, "actual_vocab": actual_vocab, "losses_tail": losses[-5:],
+                      "corpus_source": corpus_fields["corpus_source"],
+                      "corpus_cursor_records": corpus_cursor_records,
+                      "corpus_bytes_kept": corpus_fields["corpus_bytes_kept"],
                       "out_dir": str(out_dir), "files": sorted(manifest)}, indent=2), flush=True)
 
     if not args.no_upload:

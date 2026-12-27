@@ -32,6 +32,26 @@ on:
         description: "Save optimizer.pt every N steps (0 = final only)"
         required: false
         default: "0"
+      corpus_source:
+        description: "Corpus catalog key (empty = repo-corpus run; e.g. finemath-4plus, smollm-cosmopedia-v2)"
+        required: false
+        default: ""
+      corpus_max_mb:
+        description: "Streaming cap on corpus bytes KEPT this run, MiB (only with corpus_source)"
+        required: false
+        default: "50"
+      corpus_offset:
+        description: "Stream record cursor to skip (only with corpus_source; 0 + resume_from continues at checkpoint cursor)"
+        required: false
+        default: "0"
+      tokenizer_path:
+        description: "Pinned tokenizer release: HF repo subpath/release dir or local dir (only with corpus_source)"
+        required: false
+        default: ""
+      license_review_ref:
+        description: "Operator license review ref, NOT a secret (workflow inputs are visible in logs); required with corpus_source"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -61,18 +81,28 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install "tokenizers<1.0" safetensors numpy huggingface_hub psutil pyyaml
+          python -m pip install "tokenizers<1.0" safetensors numpy huggingface_hub psutil pyyaml datasets
 
       - name: Train Soren-125M on repo-licensed text
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SOREN_LICENSE_REVIEW_REF: ${{ inputs.license_review_ref }}
+          INPUT_CORPUS_SOURCE: ${{ inputs.corpus_source }}
+          INPUT_CORPUS_MAX_MB: ${{ inputs.corpus_max_mb }}
+          INPUT_CORPUS_OFFSET: ${{ inputs.corpus_offset }}
+          INPUT_TOKENIZER_PATH: ${{ inputs.tokenizer_path }}
         run: |
-          python scripts/free_remote_train.py \
-            --steps "${{ inputs.steps }}" \
-            --seq-len "${{ inputs.seq_len }}" \
-            --vocab-size "${{ inputs.vocab_size }}" \
-            --resume-from "${{ inputs.resume_from }}" \
-            --target-steps "${{ inputs.target_steps }}" \
-            --save-interval "${{ inputs.save_interval }}" \
-            --commit "${{ github.sha }}" \
+          ARGS=(
+            --steps "${{ inputs.steps }}"
+            --seq-len "${{ inputs.seq_len }}"
+            --vocab-size "${{ inputs.vocab_size }}"
+            --resume-from "${{ inputs.resume_from }}"
+            --target-steps "${{ inputs.target_steps }}"
+            --save-interval "${{ inputs.save_interval }}"
+            --commit "${{ github.sha }}"
             --workdir "${{ runner.temp }}/soren-run"
+          )
+          if [ -n "$INPUT_CORPUS_SOURCE" ]; then
+            ARGS+=(--stream-corpus --corpus-source "$INPUT_CORPUS_SOURCE" --corpus-max-mb "$INPUT_CORPUS_MAX_MB" --corpus-offset "$INPUT_CORPUS_OFFSET" --tokenizer-path "$INPUT_TOKENIZER_PATH")
+          fi
+          python scripts/free_remote_train.py "${ARGS[@]}"
