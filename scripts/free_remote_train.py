@@ -152,18 +152,18 @@ def main() -> int:
         corpus = collect_corpus(repo)
     print(f"corpus bytes={corpus.stat().st_size}", flush=True)
 
-    tokenizer = train_tokenizer(corpus, vocab_size=args.vocab_size)
+    if resume_meta:
+        resumed_tok = workdir / "resume" / "tokenizer.json"
+        tokenizer = Tokenizer.from_file(str(resumed_tok))
+        tok_path = resumed_tok
+        print(f"resume: reusing checkpoint tokenizer {tok_path}", flush=True)
+    else:
+        tokenizer = train_tokenizer(corpus, vocab_size=args.vocab_size)
+        tok_path = workdir / "tokenizer.json"
+        tokenizer.save(str(tok_path))
     actual_vocab = tokenizer.get_vocab_size()
-    tok_path = workdir / "tokenizer.json"
-    tokenizer.save(str(tok_path))
     tok_sha = _sha256(tok_path)
     print(f"tokenizer vocab={actual_vocab} sha256={tok_sha}", flush=True)
-
-    if resume_meta and str(resume_meta.get("tokenizer_sha256", "")) != tok_sha:
-        print("WARNING: retrained tokenizer differs from resumed checkpoint tokenizer; "
-              "embedding resize would be required - refusing to silently corrupt weights. "
-              "Resume requires the identical corpus+vocab (deterministic trainer).", flush=True)
-        return 2
 
     specials = {t: tokenizer.token_to_id(t) for t in SPECIAL_TOKENS}
     eos_id = tokenizer.token_to_id("</s>") or 0
