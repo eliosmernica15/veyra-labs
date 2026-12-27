@@ -338,11 +338,11 @@ def test_dispatch_command_corpus_passthrough_and_backward_compat():
         steps=300, seq_len=256, vocab_size=32768, resume_from="soren-125m-v0.1",
         target_steps=600, save_interval=60, corpus_source="finemath-4plus",
         corpus_max_mb="50", corpus_offset="1234", tokenizer_path="soren-bpe-32768-x",
-        license_review_ref="review-2026-12-27-finemath",
+        license_review_ref="review-2026-12-27-finemath", out_subdir="soren-smollm-v0.1",
     )
     for needle in ("corpus_source=finemath-4plus", "corpus_max_mb=50", "corpus_offset=1234",
                    "tokenizer_path=soren-bpe-32768-x", "license_review_ref=review-2026-12-27-finemath",
-                   "resume_from=soren-125m-v0.1"):
+                   "resume_from=soren-125m-v0.1", "out_subdir=soren-smollm-v0.1"):
         assert needle in cmd, needle
 
 

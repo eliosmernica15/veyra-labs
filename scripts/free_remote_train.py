@@ -523,6 +523,13 @@ def corpus_metadata_fields(
     }
 
 
+def _validate_out_subdir(value: str) -> str:
+    subdir = str(value or "").strip().strip("/")
+    if not subdir or subdir in {".", ".."} or ".." in Path(subdir).parts or "\\" in subdir:
+        raise ValueError("--out-subdir must be a safe relative HF subdir name")
+    return subdir
+
+
 class PeriodicCheckpointer:
     """Write + upload complete resumable checkpoints during training.
 
@@ -534,8 +541,16 @@ class PeriodicCheckpointer:
     newest periodic checkpoint instead of the last completed long run.
     """
 
-    def __init__(self, workdir: Path, *, upload_repo: str, upload_enabled: bool) -> None:
-        self.out_dir = workdir / "soren-125m-v0.1"
+    def __init__(
+        self,
+        workdir: Path,
+        *,
+        upload_repo: str,
+        upload_enabled: bool,
+        out_subdir: str = "soren-125m-v0.1",
+    ) -> None:
+        self.out_subdir = _validate_out_subdir(out_subdir)
+        self.out_dir = workdir / self.out_subdir
         self.upload_repo = upload_repo
         self.upload_enabled = bool(upload_enabled)
         self.uploaded_steps: set[int] = set()
@@ -551,7 +566,7 @@ class PeriodicCheckpointer:
     ) -> dict[str, Any]:
         return {
             "architecture_version": str(getattr(model_config, "architecture_version", "veyra-007")),
-            "model_id": "soren-125m-v0.1",
+            "model_id": self.out_subdir,
             "config": model_config.to_dict(),
             "vocab_size": actual_vocab,
             "actual_vocab": actual_vocab,
@@ -611,12 +626,12 @@ class PeriodicCheckpointer:
                     subprocess.run(
                         [
                             "hf", "upload", self.upload_repo, str(path),
-                            f"soren-125m-v0.1/{rel}", "--repo-type", "model",
+                            f"{self.out_subdir}/{rel}", "--repo-type", "model",
                             "--commit-message", f"Soren periodic checkpoint step {step} (WP56)",
                         ],
                         check=True,
                     )
-                    print(f"periodic uploaded soren-125m-v0.1/{rel}", flush=True)
+                    print(f"periodic uploaded {self.out_subdir}/{rel}", flush=True)
             self.uploaded_steps.add(step)
 
 
@@ -631,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit", default=os.environ.get("SOREN_SOURCE_COMMIT", "master"))
     ap.add_argument("--repo-url", default="https://github.com/eliosmernica15/veyra-labs.git")
     ap.add_argument("--upload-repo", default=os.environ.get("SOREN_UPLOAD_REPO", "eliosmernica15/soren-models"))
+    ap.add_argument("--out-subdir", default="soren-125m-v0.1", help="HF model-repo subdir for this checkpoint (never overwrite a different corpus lineage by accident)")
     ap.add_argument("--no-upload", action="store_true")
     ap.add_argument("--resume-from", default="", help="HF repo subdir to resume from, e.g. soren-125m-v0.1 (weights-only if no optimizer.pt)")
     ap.add_argument("--target-steps", type=int, default=0, help="cumulative step target; 0 = run --steps more steps")
@@ -643,6 +659,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--license-review-ref", default=None, help="operator-recorded license review ref (default: env SOREN_LICENSE_REVIEW_REF); required with --stream-corpus")
     ap.add_argument("--withdrawal-ledger", default=os.environ.get("SOREN_WITHDRAWAL_LEDGER", ""), help="optional withdrawal ledger JSONL to filter against")
     args = ap.parse_args(argv)  # argv=None -> sys.argv (normal CLI)
+    try:
+        out_subdir = _validate_out_subdir(args.out_subdir)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        return 2
     license_review_ref = str(args.license_review_ref or os.environ.get("SOREN_LICENSE_REVIEW_REF", "") or "").strip()
     try:
         validate_stream_corpus_args(
@@ -868,6 +889,7 @@ def main(argv: list[str] | None = None) -> int:
         workdir,
         upload_repo=args.upload_repo,
         upload_enabled=not args.no_upload,
+        out_subdir=out_subdir,
     )
     tokenizer_config_text = json.dumps(
         {
@@ -961,7 +983,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cumulative_steps = prior_steps + len(losses)
 
-    out_dir = workdir / "soren-125m-v0.1"
+    out_dir = workdir / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     corpus_fields = corpus_metadata_fields(
         source if args.stream_corpus else None,
@@ -977,7 +999,7 @@ def main(argv: list[str] | None = None) -> int:
         model,
         {
             "architecture_version": "veyra-007",
-            "model_id": "soren-125m-v0.1",
+            "model_id": out_subdir,
             "config": config.to_dict(),
             "vocab_size": actual_vocab,
             "actual_vocab": actual_vocab,
@@ -1054,11 +1076,11 @@ def main(argv: list[str] | None = None) -> int:
             if path.is_file():
                 rel = path.relative_to(out_dir).as_posix()
                 subprocess.run(
-                    ["hf", "upload", args.upload_repo, str(path), f"soren-125m-v0.1/{rel}",
+                    ["hf", "upload", args.upload_repo, str(path), f"{out_subdir}/{rel}",
                      "--repo-type", "model", "--commit-message", "Soren-125M free remote CPU training (WP45)"],
                     check=True, env=env,
                 )
-                print(f"uploaded soren-125m-v0.1/{rel}", flush=True)
+                print(f"uploaded {out_subdir}/{rel}", flush=True)
     print(f"DONE wall_time_s={time.time()-started:.1f}", flush=True)
     return 0
 

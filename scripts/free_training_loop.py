@@ -58,6 +58,7 @@ def dispatch_command(
     corpus_offset: Any = "",
     tokenizer_path: str = "",
     license_review_ref: str = "",
+    out_subdir: str = "",
 ) -> list[str]:
     """Build the ``gh workflow run`` command (WP50 corpus fields optional).
 
@@ -76,6 +77,8 @@ def dispatch_command(
         cmd += ["-f", f"target_steps={target_steps}"]
     if save_interval:
         cmd += ["-f", f"save_interval={save_interval}"]
+    if out_subdir:
+        cmd += ["-f", f"out_subdir={out_subdir}"]
     if corpus_source:
         cmd += ["-f", f"corpus_source={corpus_source}"]
         if corpus_max_mb != "":
@@ -115,6 +118,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
     parser.add_argument("--corpus-offset", default="", help="stream record cursor to start at (empty/0 + resume = checkpoint cursor)")
     parser.add_argument("--tokenizer-path", default="", help="pinned tokenizer release path/subpath; required with --corpus-source")
     parser.add_argument("--license-review-ref", default="", help="license review ref (default: env SOREN_LICENSE_REVIEW_REF); not a secret")
+    parser.add_argument("--out-subdir", default="", help="output checkpoint subdir (default: workflow default soren-125m-v0.1; use a fresh name for a new corpus lineage)")
     args = parser.parse_args(argv)
     run = runner if runner is not None else SubprocessRunner()
 
@@ -124,6 +128,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
         corpus_source=args.corpus_source, corpus_max_mb=args.corpus_max_mb, corpus_offset=args.corpus_offset,
         tokenizer_path=args.tokenizer_path,
         license_review_ref=args.license_review_ref or os.environ.get("SOREN_LICENSE_REVIEW_REF", ""),
+        out_subdir=args.out_subdir,
     )
     print(("[execute] " if args.execute else "[dry-run] ") + " ".join(cmd))
     if not args.execute:
