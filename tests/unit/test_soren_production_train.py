@@ -197,7 +197,7 @@ def test_pinned_tokenizer_resolution_local_and_fake_hf(tmp_path):
     assert captured == {"repo": "eliosmernica15/soren-models",
                         "filename": "soren-bpe-32768-tok-test/tokenizer.json"}
 
-    def failing_downloader(repo, filename):
+    def failing_downloader(repo, filename, repo_type="model"):
         raise RuntimeError("404")
 
     with pytest.raises(ValueError, match="cannot resolve pinned tokenizer"):

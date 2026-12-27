@@ -347,15 +347,17 @@ def resolve_pinned_tokenizer_path(
     tokenizer_path: str,
     *,
     upload_repo: str = "eliosmernica15/soren-models",
+    dataset_repo: str = "eliosmernica15/soren-datasets",
     downloader: Any = None,
 ) -> Path:
     """Resolve ``--tokenizer-path`` to a local tokenizer.json (no retraining).
 
     Accepts a local tokenizer.json file, a local release directory containing
-    tokenizer.json, or an HF repo subpath / release dir name in the upload
-    (model) repo, e.g. ``soren-bpe-32768-tok0.22-abcdef012345`` or
-    ``tokenizers/<release>/tokenizer.json``. ``downloader(repo, filename)``
-    is injectable for tests (no network).
+    tokenizer.json, an ``hf://datasets/<repo>/<subpath>`` URI, or an HF repo
+    subpath / release dir name. Resolution tries the model repo first, then
+    the dataset repo (where production tokenizer releases are published,
+    e.g. ``tokenizers/<release>/tokenizer.json``). ``downloader(repo, fname,
+    repo_type)`` is injectable for tests (no network).
     """
     raw = str(tokenizer_path or "").strip()
     if not raw:
@@ -370,22 +372,36 @@ def resolve_pinned_tokenizer_path(
         raise FileNotFoundError(f"pinned tokenizer release dir {local} has no tokenizer.json")
     filename = raw if raw.endswith("tokenizer.json") else f"{raw.rstrip('/')}/tokenizer.json"
     if downloader is None:
-        def _default_downloader(repo: str, fname: str) -> str:
+        def _default_downloader(repo: str, fname: str, repo_type: str = "model") -> str:
             from huggingface_hub import hf_hub_download
 
-            return hf_hub_download(repo, fname, repo_type="model")
+            return hf_hub_download(repo, fname, repo_type=repo_type)
 
         downloader = _default_downloader
-    try:
-        downloaded = downloader(upload_repo, filename)
-    except Exception as exc:  # noqa: BLE001 - re-raised as an operator error below
-        raise ValueError(
-            f"cannot resolve pinned tokenizer {raw!r} locally or as {upload_repo}:{filename}: {exc}"
-        ) from exc
-    path = Path(str(downloaded))
-    if not path.is_file():
-        raise FileNotFoundError(f"pinned tokenizer download did not produce a file: {path}")
-    return path
+    attempts = [(upload_repo, filename, "model"), (dataset_repo, filename, "dataset")]
+    # Explicit hf://datasets/<repo>/<subpath> URI selects the dataset repo only.
+    if raw.startswith("hf://datasets/"):
+        rest = raw[len("hf://datasets/"):]
+        parts = rest.split("/", 1)
+        if len(parts) == 2:
+            attempts = [(parts[0], parts[1] if parts[1].endswith("tokenizer.json") else f"{parts[1].rstrip('/')}/tokenizer.json", "dataset")]
+        filename = attempts[0][1]
+    errors: list[str] = []
+    for repo, fname, repo_type in attempts:
+        try:
+            downloaded = downloader(repo, fname, repo_type)
+        except TypeError:
+            downloaded = downloader(repo, fname)  # legacy test doubles
+        except Exception as exc:  # noqa: BLE001 - collect and try next repo
+            errors.append(f"{repo}:{fname} ({repo_type}): {exc}")
+            continue
+        path = Path(str(downloaded))
+        if path.is_file():
+            return path
+        errors.append(f"{repo}:{fname} did not produce a file")
+    raise ValueError(
+        f"cannot resolve pinned tokenizer {raw!r} locally or via HF ({'; '.join(errors)})"
+    )
 
 
 def source_attribution(source: Any = None, license_review_ref: str = "") -> str:
