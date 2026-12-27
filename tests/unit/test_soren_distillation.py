@@ -135,7 +135,9 @@ def test_unapproved_teacher_is_refused_before_any_backend(monkeypatch):
 
 
 def test_unpinned_teacher_is_refused(monkeypatch):
-    with pytest.raises(TeacherNotApproved, match="revision is not pinned"):
+    # Qwen3-1.7B is pinned (WP47, from HF API metadata) but still unapproved:
+    # pinning is not approval, and the license gate must refuse it.
+    with pytest.raises(TeacherNotApproved, match="license has not been verified"):
         HuggingFaceTeacher("Qwen/Qwen3-1.7B")
 
 

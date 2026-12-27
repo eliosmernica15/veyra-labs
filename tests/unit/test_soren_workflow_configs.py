@@ -126,7 +126,11 @@ def test_workflow_uses_only_the_automatic_github_token(
 ) -> None:
     path, _ = workflow
     names = set(SECRET_EXPRESSION.findall(_read(path)))
-    assert names <= {"GITHUB_TOKEN"}, f"{path.name}: unexpected secret references {sorted(names)}"
+    # Sanctioned secrets: the automatic GITHUB_TOKEN, plus HF_TOKEN only in the
+    # free-training workflow (checkpoint upload to the owner's private HF repo;
+    # the value lives in repo secrets and is never printed or committed).
+    allowed = {"GITHUB_TOKEN", "HF_TOKEN"} if path.name == "free-remote-train.yml" else {"GITHUB_TOKEN"}
+    assert names <= allowed, f"{path.name}: unexpected secret references {sorted(names)}"
 
 
 def test_workflow_declares_minimal_permissions(workflow: tuple[Path, dict[str, Any]]) -> None:
