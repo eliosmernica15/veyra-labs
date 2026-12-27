@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Tests for the WP50 production streaming training path (no network).
+
+Covers the streaming consumer (dedup / withdrawal / cursor arithmetic with
+fake records), resume tokenizer reuse selection, corpus-source refusals,
+NOTICE generation, and checkpoint metadata cursor fields.
+"""
+from __future__ import annotations
+
+import pytest
+
+from ml.data.corpus_sources import get_source
+from ml.data.withdrawal import WithdrawalLedger, normalized_content_sha256
+from scripts.free_remote_train import (
+    build_notice,
+    consume_streamed_records,
+    corpus_metadata_fields,
+    effective_corpus_offset,
+    main,
+    resolve_pinned_tokenizer_path,
+    select_tokenizer_mode,
+    source_attribution,
+    validate_stream_corpus_args,
+    write_notice_files,
+)
+from scripts.free_training_loop import dispatch_command
+
+
+def _long(word: str) -> str:
+    return (word + " ") * 120  # > STREAM_MIN_CHARS (200)
+
+
+def test_streaming_consumer_dedup_short_withdrawn_cursor(tmp_path):
+    source = get_source("finemath-4plus")
+    kept_a, kept_b, withdrawn = _long("alpha"), _long("beta"), _long("gamma")
+    ledger = WithdrawalLedger(tmp_path / "ledger.jsonl")
+    ledger.record_request(
+        normalized_content_sha256(withdrawn),
+        source_id="finemath-4plus",
+        reason="test withdrawal",
+        requester="unit-test",
+        timestamp="2026-12-27T00:00:00Z",
+    )
+    records = [
+        {"text": _long("skipped")},   # consumed by offset=1
+        {"text": kept_a},
+        {"text": kept_a},             # duplicate (within run)
+        {"text": "too short"},
+        {"text": withdrawn},          # withdrawn via real ledger denylist
+        {"text": kept_b},
+    ]
+    texts, stats = consume_streamed_records(source, records, offset=1, max_bytes=10**9, ledger=ledger)
+    assert texts == [kept_a, kept_b]
+    assert stats["kept"] == 2
+    assert stats["duplicate"] == 1
+    assert stats["short"] == 1
+    assert stats["withdrawn"] == 1
+    assert stats["seen_this_run"] == 5
+    assert stats["records_skipped"] == 1
+    # Cursor = offset + every post-offset record that got a keep/drop decision.
+    assert stats["cursor_records"] == 6
+    assert stats["bytes_kept_this_run"] == len(kept_a.encode()) + len(kept_b.encode())
+
+
+def test_streaming_consumer_fake_is_withdrawn_ledger():
+    source = get_source("smollm-cosmopedia-v2")
+    target = _long("target")
+
+    class FakeLedger:
+        def is_withdrawn(self, digest: str) -> bool:
+            from scripts.free_remote_train import _document_hash
+
+            return digest == _document_hash(target)
+
+    texts, stats = consume_streamed_records(
+        source, [{"text": target}, {"text": _long("ok")}], max_bytes=10**9, ledger=FakeLedger()
+    )
+    assert stats["withdrawn"] == 1 and texts == [_long("ok")]
+
+
+def test_cursor_cap_boundary_record_not_lost_and_chaining():
+    """The record that hits the byte cap stays unconsumed: next slice re-reads it."""
+    source = get_source("finemath-4plus")
+    docs = [_long("one"), _long("two"), _long("three")]
+    records = [{"text": d} for d in docs]
+    cap = len(docs[0].encode())  # fits exactly one document
+
+    texts1, stats1 = consume_streamed_records(source, records, offset=0, max_bytes=cap)
+    assert texts1 == [docs[0]]
+    assert stats1["cursor_records"] == 1  # docs[1] NOT counted: resume re-reads it
+
+    texts2, stats2 = consume_streamed_records(source, records, offset=stats1["cursor_records"], max_bytes=cap)
+    assert texts2 == [docs[1]]
+    assert stats2["cursor_records"] == 2
+
+    texts3, stats3 = consume_streamed_records(source, records, offset=stats2["cursor_records"], max_bytes=10**9)
+    assert texts3 == [docs[2]]
+    assert stats3["cursor_records"] == 3
+    assert texts1 + texts2 + texts3 == docs  # chaining is disjoint and complete
+
+
+def test_streaming_offset_beyond_end_keeps_nothing():
+    source = get_source("finemath-4plus")
+    texts, stats = consume_streamed_records(source, [{"text": _long("x")}], offset=5, max_bytes=10**9)
+    assert texts == []
+    assert stats["records_skipped"] == 1
+    assert stats["cursor_records"] == 5  # stays at requested offset; main() refuses empty texts
+
+
+def test_validate_stream_refusals():
+    with pytest.raises(ValueError, match="requires --corpus-source"):
+        validate_stream_corpus_args(stream_corpus=True, tokenizer_path="tok", license_review_ref="r1")
+    with pytest.raises(ValueError, match="requires --tokenizer-path"):
+        validate_stream_corpus_args(stream_corpus=True, corpus_source="finemath-4plus", license_review_ref="r1")
+    with pytest.raises(ValueError, match="SOREN_LICENSE_REVIEW_REF"):
+        validate_stream_corpus_args(
+            stream_corpus=True, corpus_source="finemath-4plus", tokenizer_path="tok"
+        )
+    with pytest.raises(ValueError, match="requires --stream-corpus"):
+        validate_stream_corpus_args(corpus_source="finemath-4plus", tokenizer_path="tok", license_review_ref="r1")
+    with pytest.raises(ValueError, match="--corpus-offset"):
+        validate_stream_corpus_args(stream_corpus=True, corpus_source="finemath-4plus",
+                                    tokenizer_path="tok", license_review_ref="r1", corpus_offset=-1)
+    with pytest.raises(ValueError, match="--corpus-max-mb"):
+        validate_stream_corpus_args(stream_corpus=True, corpus_source="finemath-4plus",
+                                    tokenizer_path="tok", license_review_ref="r1", corpus_max_mb=0)
+    # Valid streaming config and plain repo mode both pass.
+    validate_stream_corpus_args(stream_corpus=True, corpus_source="finemath-4plus",
+                                tokenizer_path="tok", license_review_ref="r1")
+    validate_stream_corpus_args()
+
+
+def test_main_refuses_corpus_source_without_tokenizer_or_review(tmp_path, monkeypatch):
+    monkeypatch.delenv("SOREN_LICENSE_REVIEW_REF", raising=False)
+    # No tokenizer path (and validation happens before any clone/download).
+    rc = main(["--stream-corpus", "--corpus-source", "finemath-4plus",
+               "--license-review-ref", "review-x", "--workdir", str(tmp_path / "w"), "--no-upload"])
+    assert rc == 2
+    # Tokenizer present but review ref missing everywhere.
+    rc = main(["--stream-corpus", "--corpus-source", "finemath-4plus",
+               "--tokenizer-path", "some/release", "--workdir", str(tmp_path / "w"), "--no-upload"])
+    assert rc == 2
+    # Unknown catalog key refused before cloning.
+    rc = main(["--stream-corpus", "--corpus-source", "no-such-key",
+               "--tokenizer-path", "some/release", "--license-review-ref", "review-x",
+               "--workdir", str(tmp_path / "w"), "--no-upload"])
+    assert rc == 2
+    # Non-streamable catalog entry refused.
+    rc = main(["--stream-corpus", "--corpus-source", "pile",
+               "--tokenizer-path", "some/release", "--license-review-ref", "review-x",
+               "--workdir", str(tmp_path / "w"), "--no-upload"])
+    assert rc == 2
+
+
+def test_resume_tokenizer_reuse_selection():
+    assert select_tokenizer_mode(stream_corpus=True, has_resume_tokenizer=True) == "resume"
+    assert select_tokenizer_mode(stream_corpus=True, has_resume_tokenizer=False) == "pinned"
+    assert select_tokenizer_mode(stream_corpus=False, has_resume_tokenizer=True) == "resume"
+    assert select_tokenizer_mode(stream_corpus=False, has_resume_tokenizer=False) == "train"
+
+
+def test_effective_offset_resume_cursor_and_mismatch():
+    meta = {"training": {"corpus_source": "finemath-4plus", "corpus_cursor_records": 1234,
+                         "corpus_bytes_kept": 999}}
+    # Offset 0 + resume continues at the checkpoint cursor (chaining default).
+    assert effective_corpus_offset(requested_offset=0, resume_meta=meta, corpus_source="finemath-4plus") == 1234
+    # Explicit positive offset wins (operator rewind/ffwd).
+    assert effective_corpus_offset(requested_offset=10, resume_meta=meta, corpus_source="finemath-4plus") == 10
+    # Fresh run: requested offset only.
+    assert effective_corpus_offset(requested_offset=7, resume_meta=None, corpus_source="finemath-4plus") == 7
+    assert effective_corpus_offset(requested_offset=0, resume_meta=None, corpus_source="finemath-4plus") == 0
+    # Mixing sources / repo checkpoint -> streaming resume refuses.
+    with pytest.raises(ValueError, match="refusing to mix corpora"):
+        effective_corpus_offset(requested_offset=0, resume_meta=meta, corpus_source="smollm-cosmopedia-v2")
+    repo_meta = {"training": {"steps": 60}}
+    with pytest.raises(ValueError, match="refusing to mix corpora"):
+        effective_corpus_offset(requested_offset=0, resume_meta=repo_meta, corpus_source="finemath-4plus")
+
+
+def test_pinned_tokenizer_resolution_local_and_fake_hf(tmp_path):
+    release = tmp_path / "soren-bpe-32768-tok-test"
+    release.mkdir()
+    (release / "tokenizer.json").write_text("{}", encoding="utf-8")
+    assert resolve_pinned_tokenizer_path(str(release)) == release / "tokenizer.json"
+    assert resolve_pinned_tokenizer_path(str(release / "tokenizer.json")) == release / "tokenizer.json"
+
+    captured = {}
+
+    def fake_downloader(repo, filename):
+        captured["repo"], captured["filename"] = repo, filename
+        return release / "tokenizer.json"
+
+    got = resolve_pinned_tokenizer_path(
+        "soren-bpe-32768-tok-test", upload_repo="eliosmernica15/soren-models", downloader=fake_downloader
+    )
+    assert got == release / "tokenizer.json"
+    assert captured == {"repo": "eliosmernica15/soren-models",
+                        "filename": "soren-bpe-32768-tok-test/tokenizer.json"}
+
+    def failing_downloader(repo, filename):
+        raise RuntimeError("404")
+
+    with pytest.raises(ValueError, match="cannot resolve pinned tokenizer"):
+        resolve_pinned_tokenizer_path("missing/release", downloader=failing_downloader)
+    with pytest.raises(ValueError, match="--tokenizer-path is required"):
+        resolve_pinned_tokenizer_path("")
+
+
+def test_notice_generation_odcby(tmp_path):
+    source = get_source("finemath-4plus")
+    notice = build_notice(source, license_review_ref="review-2026-12-27-finemath",
+                          cursor_records=42, bytes_kept=12345)
+    for needle in (source.key, source.hf_dataset_id, source.revision, "ODC-By",
+                   "review-2026-12-27-finemath", "corpus_cursor_records"):
+        assert needle in notice, needle
+    assert "ODC-By 1.0 attribution" in source_attribution(source, "review-x")
+    assert "attribution" in source_attribution(source).lower()
+
+    written = write_notice_files(tmp_path / "ckpt", notice)
+    names = sorted(p.name for p in written)
+    assert names == ["NOTICE", "data-attribution.txt"]
+    for p in written:
+        assert p.read_text(encoding="utf-8") == notice
+
+
+def test_metadata_cursor_fields():
+    source = get_source("smollm-cosmopedia-v2")
+    sha = "ab" * 32
+    fields = corpus_metadata_fields(
+        source, license_review_ref="review-1", cursor_records=777,
+        bytes_kept_this_run=1000, prior_bytes_kept=250, actual_vocab=32768, tokenizer_sha256=sha,
+    )
+    assert fields["corpus_source"] == "smollm-cosmopedia-v2"
+    assert fields["hf_dataset_id"] == source.hf_dataset_id
+    assert fields["revision"] == source.revision
+    assert fields["license"] == source.license == "ODC-By-1.0"
+    assert fields["license_review_ref"] == "review-1"
+    assert fields["corpus_cursor_records"] == 777
+    assert fields["corpus_bytes_kept"] == 1250  # cumulative across chained runs
+    assert fields["corpus_bytes_kept_this_run"] == 1000
+    assert fields["actual_vocab"] == 32768
+    assert fields["tokenizer_sha256"] == sha
+    assert source.hf_dataset_id in fields["attribution"]
+    assert "ODC-By" in fields["attribution"]
+
+
+def test_dispatch_command_corpus_passthrough_and_backward_compat():
+    legacy = dispatch_command(steps=240, seq_len=128, vocab_size=4096,
+                              resume_from="soren-125m-v0.1", target_steps=300, save_interval=60)
+    assert "steps=240" in legacy
+    assert not any(c.startswith("corpus_source=") for c in legacy)
+
+    cmd = dispatch_command(
+        steps=300, seq_len=256, vocab_size=32768, resume_from="soren-125m-v0.1",
+        target_steps=600, save_interval=60, corpus_source="finemath-4plus",
+        corpus_max_mb="50", corpus_offset="1234", tokenizer_path="soren-bpe-32768-x",
+        license_review_ref="review-2026-12-27-finemath",
+    )
+    for needle in ("corpus_source=finemath-4plus", "corpus_max_mb=50", "corpus_offset=1234",
+                   "tokenizer_path=soren-bpe-32768-x", "license_review_ref=review-2026-12-27-finemath",
+                   "resume_from=soren-125m-v0.1"):
+        assert needle in cmd, needle
+
+
+def test_workflow_wires_corpus_flags_conditionally():
+    from pathlib import Path
+
+    text = Path(".github/workflows/free-remote-train.yml").read_text(encoding="utf-8")
+    for needle in ("corpus_source:", "corpus_max_mb:", "corpus_offset:", "tokenizer_path:",
+                   "license_review_ref:", "timeout-minutes: 330",
+                   "SOREN_LICENSE_REVIEW_REF", "--stream-corpus", "--corpus-source",
+                   'if [ -n "$INPUT_CORPUS_SOURCE" ]', "datasets",
+                   "secrets.HF_TOKEN"):
+        assert needle in text, needle
