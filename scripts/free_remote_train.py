@@ -58,6 +58,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+import torch
 from typing import Any, Iterable, Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -521,6 +523,103 @@ def corpus_metadata_fields(
     }
 
 
+class PeriodicCheckpointer:
+    """Write + upload complete resumable checkpoints during training.
+
+    ``--save-interval`` previously saved only ``optimizer.pt`` locally, so a
+    lost GitHub runner discarded all progress since the last completed job.
+    This helper writes the same manifest-verified artifact set as the final
+    save (weights, tokenizer, optimizer, history, NOTICE where applicable)
+    and uploads it when enabled. A later resume therefore continues from the
+    newest periodic checkpoint instead of the last completed long run.
+    """
+
+    def __init__(self, workdir: Path, *, upload_repo: str, upload_enabled: bool) -> None:
+        self.out_dir = workdir / "soren-125m-v0.1"
+        self.upload_repo = upload_repo
+        self.upload_enabled = bool(upload_enabled)
+        self.uploaded_steps: set[int] = set()
+
+    def build_metadata(
+        self,
+        model_config: Any,
+        *,
+        actual_vocab: int,
+        tokenizer_sha256: str,
+        corpus_fields: dict[str, Any],
+        training: dict[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "architecture_version": str(getattr(model_config, "architecture_version", "veyra-007")),
+            "model_id": "soren-125m-v0.1",
+            "config": model_config.to_dict(),
+            "vocab_size": actual_vocab,
+            "actual_vocab": actual_vocab,
+            "tokenizer_sha256": tokenizer_sha256,
+            **corpus_fields,
+            "training": training,
+        }
+
+    def save_and_upload(
+        self,
+        model: Any,
+        optimizer: Any,
+        metadata: dict[str, Any],
+        tok_path: Path,
+        tokenizer_config_text: str,
+        *,
+        notice_text: str | None,
+        history: dict[str, Any],
+    ) -> None:
+        from ml.models.loader import save_safetensors_checkpoint
+
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        save_safetensors_checkpoint(
+            self.out_dir,
+            model,
+            metadata,
+            overwrite=True,
+        )
+        shutil.copy2(tok_path, self.out_dir / "tokenizer.json")
+        torch.save(optimizer.state_dict(), self.out_dir / "optimizer.pt")
+        (self.out_dir / "tokenizer_config.json").write_text(
+            tokenizer_config_text, encoding="utf-8"
+        )
+        (self.out_dir / "training_history.json").write_text(
+            json.dumps(history, indent=2), encoding="utf-8"
+        )
+        if notice_text is not None:
+            write_notice_files(self.out_dir, notice_text)
+        manifest = {
+            p.relative_to(self.out_dir).as_posix(): {
+                "sha256": _sha256(p),
+                "bytes": p.stat().st_size,
+            }
+            for p in sorted(self.out_dir.rglob("*"))
+            if p.is_file()
+        }
+        (self.out_dir / "manifest.json").write_text(
+            json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        step = int((metadata.get("training") or {}).get("steps") or 0)
+        if self.upload_enabled:
+            if not os.environ.get("HF_TOKEN"):
+                raise RuntimeError("HF_TOKEN secret required for periodic checkpoint upload")
+            for path in sorted(self.out_dir.rglob("*")):
+                if path.is_file():
+                    rel = path.relative_to(self.out_dir).as_posix()
+                    subprocess.run(
+                        [
+                            "hf", "upload", self.upload_repo, str(path),
+                            f"soren-125m-v0.1/{rel}", "--repo-type", "model",
+                            "--commit-message", f"Soren periodic checkpoint step {step} (WP56)",
+                        ],
+                        check=True,
+                    )
+                    print(f"periodic uploaded soren-125m-v0.1/{rel}", flush=True)
+            self.uploaded_steps.add(step)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=120)
@@ -535,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-upload", action="store_true")
     ap.add_argument("--resume-from", default="", help="HF repo subdir to resume from, e.g. soren-125m-v0.1 (weights-only if no optimizer.pt)")
     ap.add_argument("--target-steps", type=int, default=0, help="cumulative step target; 0 = run --steps more steps")
-    ap.add_argument("--save-interval", type=int, default=0, help="also save optimizer.pt every N steps (0 = final only)")
+    ap.add_argument("--save-interval", type=int, default=0, help="upload a complete resumable checkpoint every N steps (0 = final only)")
     ap.add_argument("--stream-corpus", action="store_true", help="production path: stream a pinned licensed corpus instead of the repo corpus")
     ap.add_argument("--corpus-source", default="", help="corpus catalog key (ml.data.corpus_sources), requires --stream-corpus")
     ap.add_argument("--corpus-max-mb", type=float, default=DEFAULT_CORPUS_MAX_MB, help="cap on corpus bytes KEPT this run, in MiB")
@@ -763,6 +862,25 @@ def main(argv: list[str] | None = None) -> int:
     model.train()
     losses: list[float] = []
     step_t0 = time.time()
+    periodic = PeriodicCheckpointer(
+        workdir,
+        upload_repo=args.upload_repo,
+        upload_enabled=not args.no_upload,
+    )
+    tokenizer_config_text = json.dumps(
+        {
+            "tokenizer_class": "PreTrainedTokenizerFast",
+            "eos_token": "</s>",
+            "pad_token": "<pad>",
+            "bos_token": "<s>",
+            "unk_token": "<unk>",
+            "chat_template": (
+                "{% for m in messages %}<|" + "{{ m.role }}|>" + "{{ m.content }}"
+                + "<|eot|>\n{% endfor %}{% if add_generation_prompt %}<|assistant|>{% endif %}"
+            ),
+        },
+        indent=2,
+    )
     for step in range(steps_to_run):
         window = chunks[rng.randrange(len(chunks))]
         x = torch.tensor([window], dtype=torch.long)
@@ -775,11 +893,69 @@ def main(argv: list[str] | None = None) -> int:
         losses.append(float(loss.detach()))
         if (step + 1) % 10 == 0 or step == 0:
             print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s", flush=True)
-        if args.save_interval > 0 and (step + 1) % args.save_interval == 0:
-            mid = workdir / "soren-125m-v0.1" / "optimizer.pt"
-            mid.parent.mkdir(parents=True, exist_ok=True)
-            torch.save(opt.state_dict(), mid)
-            print(f"saved optimizer.pt at step {step+1}", flush=True)
+        if args.save_interval > 0 and (step + 1) % args.save_interval == 0 and step + 1 < steps_to_run:
+            periodic_fields = corpus_metadata_fields(
+                source if args.stream_corpus else None,
+                license_review_ref=license_review_ref,
+                cursor_records=corpus_cursor_records,
+                bytes_kept_this_run=corpus_bytes_kept_this_run,
+                prior_bytes_kept=prior_bytes_kept if args.stream_corpus else 0,
+                actual_vocab=actual_vocab,
+                tokenizer_sha256=tok_sha,
+            )
+            periodic_metadata = periodic.build_metadata(
+                config,
+                actual_vocab=actual_vocab,
+                tokenizer_sha256=tok_sha,
+                corpus_fields=periodic_fields,
+                training={
+                    "source": "free remote CPU training (GitHub-hosted runner, free public-repo minutes)",
+                    "corpus_bytes": corpus_size_for_meta,
+                    "tokens": len(ids),
+                    "steps": prior_steps + step + 1,
+                    "steps_this_run": step + 1,
+                    "prior_steps": prior_steps,
+                    "seq_len": seq,
+                    "final_loss": losses[-1],
+                    "mean_loss_last_10": sum(losses[-10:]) / min(10, len(losses)),
+                    "wall_time_s": round(time.time() - started, 1),
+                    "periodic_checkpoint": True,
+                    **periodic_fields,
+                    "stream_corpus": bool(args.stream_corpus),
+                    "corpus_offset": corpus_offset_used,
+                    "corpus_max_mb": args.corpus_max_mb if args.stream_corpus else None,
+                    "stream_stats": corpus_stats,
+                },
+            )
+            periodic_notice = None
+            if args.stream_corpus:
+                periodic_notice = build_notice(
+                    source,
+                    license_review_ref=license_review_ref,
+                    cursor_records=corpus_cursor_records,
+                    bytes_kept=int(periodic_fields["corpus_bytes_kept"]),
+                )
+            periodic.save_and_upload(
+                model,
+                opt,
+                periodic_metadata,
+                tok_path,
+                tokenizer_config_text,
+                notice_text=periodic_notice,
+                history={
+                    "prior_steps": prior_steps,
+                    "cumulative_steps": prior_steps + step + 1,
+                    "losses": losses,
+                    "final_loss": losses[-1],
+                    **periodic_fields,
+                    "corpus_offset": corpus_offset_used,
+                    "stream_corpus": bool(args.stream_corpus),
+                    "stream_stats": corpus_stats,
+                    "tokens": len(ids),
+                    "periodic_checkpoint": True,
+                },
+            )
+            print(f"periodic checkpoint saved+uploaded at cumulative step {prior_steps + step + 1}", flush=True)
 
     cumulative_steps = prior_steps + len(losses)
 
@@ -851,23 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     write_notice_files(out_dir, notice_text)
     print(f"wrote NOTICE/data-attribution.txt (corpus_cursor_records={corpus_cursor_records})", flush=True)
-    (out_dir / "tokenizer_config.json").write_text(
-        json.dumps(
-            {
-                "tokenizer_class": "PreTrainedTokenizerFast",
-                "eos_token": "</s>",
-                "pad_token": "<pad>",
-                "bos_token": "<s>",
-                "unk_token": "<unk>",
-                "chat_template": (
-                    "{% for m in messages %}<|" + "{{ m.role }}|>" + "{{ m.content }}"
-                    + "<|eot|>\n{% endfor %}{% if add_generation_prompt %}<|assistant|>{% endif %}"
-                ),
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+    (out_dir / "tokenizer_config.json").write_text(tokenizer_config_text, encoding="utf-8")
     manifest = {
         p.relative_to(out_dir).as_posix(): {"sha256": _sha256(p), "bytes": p.stat().st_size}
         for p in sorted(out_dir.rglob("*"))

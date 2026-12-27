@@ -206,6 +206,64 @@ def test_pinned_tokenizer_resolution_local_and_fake_hf(tmp_path):
         resolve_pinned_tokenizer_path("")
 
 
+def test_periodic_checkpointer_writes_complete_resumable_set(tmp_path):
+    """A periodic save must contain weights+optimizer+manifest, not just optimizer.pt."""
+    import json as _json
+
+    import torch
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from ml.models.loader import load_any_checkpoint
+    from ml.models.veyra007_008 import Veyra007Config, Veyra007ForCausalLM
+    from scripts.free_remote_train import PeriodicCheckpointer
+
+    vocab = {"<pad>": 0, "</s>": 1, "<unk>": 2, "hello": 3, "world": 4}
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tok.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok_path = tmp_path / "tokenizer.json"
+    tok.save(str(tok_path))
+    cfg = Veyra007Config(
+        architecture_version="veyra-007", vocab_size=5, context_length=16,
+        embed_dim=32, num_layers=1, num_heads=4, num_kv_heads=2,
+        intermediate_dim=64, tie_word_embeddings=True, mtp_num_heads=0,
+    )
+    torch.manual_seed(7)
+    model = Veyra007ForCausalLM(cfg)
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-5)
+    checkpointer = PeriodicCheckpointer(
+        tmp_path / "work", upload_repo="owner/repo", upload_enabled=False
+    )
+    metadata = checkpointer.build_metadata(
+        cfg,
+        actual_vocab=5,
+        tokenizer_sha256="0" * 64,
+        corpus_fields={"corpus_source": "finemath-4plus", "corpus_cursor_records": 42},
+        training={"steps": 123, "periodic_checkpoint": True},
+    )
+    checkpointer.save_and_upload(
+        model,
+        opt,
+        metadata,
+        tok_path,
+        '{"tokenizer_class":"PreTrainedTokenizerFast"}',
+        notice_text="notice",
+        history={"cumulative_steps": 123, "losses": [1.0]},
+    )
+
+    out = tmp_path / "work" / "soren-125m-v0.1"
+    for name in (
+        "model.safetensors", "metadata.json", "tokenizer.json",
+        "tokenizer_config.json", "optimizer.pt", "training_history.json",
+        "manifest.json", "NOTICE",
+    ):
+        assert (out / name).is_file(), name
+    manifest = _json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert "optimizer.pt" in manifest["files"]
+    loaded, state, loaded_cfg = load_any_checkpoint(out, device="cpu")
+    assert loaded_cfg.vocab_size == 5
+    assert state["training"]["steps"] == 123
+
+
 def test_notice_generation_odcby(tmp_path):
     source = get_source("finemath-4plus")
     notice = build_notice(source, license_review_ref="review-2026-12-27-finemath",
