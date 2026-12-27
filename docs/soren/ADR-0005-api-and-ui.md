@@ -52,3 +52,13 @@ default while it still points at a selectable record.
 
 Training-job routes are read-only, tenant-scoped views of the existing
 `TrainingJobManager` store; there is no admin route that starts or cancels a job.
+
+## Deployment tiers (WP48 pointer)
+
+Where this API/UI surface actually runs is specified separately in
+[`SOREN_DEPLOYMENT.md`](SOREN_DEPLOYMENT.md): tier 0 local CPU (current),
+tier 1 HF Space CPU Basic (UI only, free), tier 2 single-GPU inference
+endpoint, tier 3 multi-GPU large model. Capacity/cost estimates come
+from `ml.serving.capacity` (see `configs/serve/soren_large.yaml` for the
+large-tier example). Nothing above tier 0 is deployed; paid tiers remain
+gated on owner budget approval per ADR-0004.

@@ -1,0 +1,81 @@
+# Example large-tier serving config (WP48, tier 3). TEMPLATE ONLY.
+#
+# Status: NOT DEPLOYED. Nothing in this file has been run against a GPU.
+# Every endpoint/repo/version below is a clearly-marked placeholder to
+# be replaced after (a) a vLLM build verified to support deepseek_v41,
+# (b) a measured kv_bytes_per_token, and (c) written owner budget
+# approval. See docs/soren/SOREN_DEPLOYMENT.md.
+#
+# Capacity numbers are produced by ml.serving.capacity.estimate_footprint
+# from the spec below (763B FP8 weights = 763 GB; with the default 1.20
+# overhead and KV counted as 0 the estimate is 915.6 GB, i.e. 13 x 80 GB
+# GPUs / >= 2 nodes at ~$32.50/hr at the 2026-12 a100-large anchor).
+# That is a LOWER BOUND until kv_bytes_per_token is measured.
+
+status: TEMPLATE_UNTESTED_NOT_DEPLOYED
+deployment_tier: 3
+
+model:
+  # PLACEHOLDER: replace with the exact HF repo id + pinned revision.
+  hf_repo: "<PLACEHOLDER_HF_REPO_ID>"
+  revision: "<PLACEHOLDER_PINNED_REVISION>"
+  architecture: deepseek_v41
+  license: MIT
+
+# Model spec for ml/serving/capacity.py. Keep in sync with the real
+# architecture config; pp_* values are the estimator's inputs.
+capacity:
+  params_total: 763000000000
+  # Optional in the estimator (defaults to params_total). Left null on
+  # purpose: the MoE active-parameter count is not asserted here.
+  params_active: null
+  quant_bytes_per_param: 1.0  # FP8 (E4M3/I8 class)
+  context_length: 1000000  # 1M-class; verify exact value from the model card
+  # UNKNOWN today: derive as 2 * layers * kv_heads * head_dim *
+  # kv_element_bytes (times any MLA/ compression factor) from the real
+  # config and measure again with a running engine. 0 = not counted.
+  kv_bytes_per_token: 0
+  overhead_factor: 1.20
+  usable_fraction: 0.90
+  concurrent_sequences: 1
+
+serving:
+  image: Dockerfile.serve-large
+  # PLACEHOLDER: pin a digest verified to support deepseek_v41.
+  base_image: "<PLACEHOLDER_VLLM_IMAGE_WITH_DIGEST>"
+  # Runtime env (no secrets in this file; inject via orchestrator):
+  env:
+    SERVE_MODEL: "<PLACEHOLDER_HF_REPO_ID_OR_/models/PATH>"
+    SERVE_HOST: "0.0.0.0"
+    SERVE_PORT: "8000"
+    SERVE_MAX_MODEL_LEN: "<PLACEHOLDER_OR_EMPTY>"
+    SERVE_DTYPE: "<PLACEHOLDER_OR_EMPTY>"
+    SERVE_QUANTIZATION: "<PLACEHOLDER_OR_EMPTY_fp8>"
+    # Estimator recommendation is 13 x 80 GB across >= 2 nodes, which a
+    # single tensor-parallel group cannot span. Topology (tensor vs
+    # pipeline vs data parallel, node count) is TBD at deployment time.
+    SERVE_TENSOR_PARALLEL_SIZE: "<PLACEHOLDER_TOPOLOGY_TBD>"
+    SERVE_PIPELINE_PARALLEL_SIZE: "<PLACEHOLDER_TOPOLOGY_TBD>"
+    SERVE_GPU_MEMORY_UTILIZATION: "0.90"
+    SERVE_API_KEY: ""  # runtime secret only; empty here by design
+    HF_TOKEN: ""  # runtime secret only; empty here by design
+  healthcheck_path: /health
+
+endpoint:
+  # PLACEHOLDER: no endpoint exists. Fill in only after a real deploy.
+  url: "<PLACEHOLDER_NOT_DEPLOYED>"
+  api_key_env: SERVE_API_KEY
+
+budget:
+  # No spend is approved. mirrors configs/remote/soren_budget.yaml.
+  approved_cap_usd: 0
+  per_job_cap_usd: 0
+  currency: USD
+  approval_ref: ""
+  # Estimator output at 2026-12 anchor prices (13 x a100-large $2.50/hr).
+  # ESTIMATE ONLY - re-verify pricing, and re-run the estimator with a
+  # measured kv_bytes_per_token, before requesting approval.
+  estimated_hourly_usd: 32.50
+  estimated_monthly_usd_730h: 23725.00
+  storage_usd_per_month_estimate: "6.10-9.16 (763 GB weights at $8-12/TB/mo)"
+  price_table_as_of: "2026-12 (planning estimates; re-verify)"
