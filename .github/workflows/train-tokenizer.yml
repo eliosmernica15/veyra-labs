@@ -26,9 +26,9 @@ on:
           - starcoderdata-python
           - gsm8k-main
       max_mb:
-        description: "Streamed corpus cap in MiB (bounded: > 0 and <= 200)"
+        description: "Streamed corpus cap in MiB (bounded: > 0 and <= 100)"
         required: true
-        default: "200"
+        default: "100"
       vocab_size:
         description: "Requested tokenizer vocab size (actual may be smaller)"
         required: true
@@ -75,8 +75,8 @@ jobs:
               value = float(raw)
           except ValueError:
               sys.exit(f"max_mb must be a number, got {raw!r}")
-          if not (0 < value <= 200):
-              sys.exit(f"max_mb is bounded to (0, 200], got {value}")
+          if not (0 < value <= 100):
+              sys.exit(f"max_mb is bounded to (0, 100], got {value}")
           if not os.environ.get("LICENSE_REVIEW_REF", "").strip():
               sys.exit("license_review_ref input is required (recorded human license review)")
           vocab = int(os.environ["VOCAB_SIZE_INPUT"])
@@ -92,7 +92,8 @@ jobs:
       - name: Install tokenizer training dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "tokenizers<1.0" datasets huggingface_hub
+          python -m pip install "tokenizers==0.21.0" datasets huggingface_hub
+          python -c "import tokenizers; assert tokenizers.__version__ == '0.21.0', tokenizers.__version__; print('tokenizers', tokenizers.__version__)"
 
       - name: Stream slice and train production tokenizer (--execute)
         shell: bash
