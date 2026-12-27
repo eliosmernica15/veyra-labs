@@ -1,0 +1,6 @@
+{"id": "chat-greeting-01", "suite": "chat", "prompt": "Say hello to the user in one short sentence.", "checker": {"type": "regex", "pattern": "hello|hi there", "flags": "i"}}
+{"id": "chat-capital-france-02", "suite": "chat", "prompt": "What is the capital of France? Reply with the city name only.", "checker": {"type": "exact_match", "expected": "Paris"}}
+{"id": "chat-capital-japan-03", "suite": "chat", "prompt": "What is the capital of Japan? Reply with the city name only.", "checker": {"type": "exact_match", "expected": "Tokyo"}}
+{"id": "chat-water-04", "suite": "chat", "prompt": "In one sentence, what is water made of? Mention its chemical formula.", "checker": {"type": "regex", "pattern": "H2O|hydrogen.*oxygen", "flags": "i"}}
+{"id": "chat-photosynthesis-05", "suite": "chat", "prompt": "In one sentence, explain photosynthesis in simple words.", "checker": {"type": "regex", "pattern": "plants.*(?:sunlight|light).*(?:food|energy|sugar)", "flags": "i"}}
+{"id": "chat-thanks-06", "suite": "chat", "prompt": "Respond politely when someone says thank you.", "checker": {"type": "regex", "pattern": "you're welcome|you are welcome|my pleasure", "flags": "i"}}
