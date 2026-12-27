@@ -30,8 +30,11 @@ def test_pinned_revision_is_required_for_use() -> None:
     # Qwen3-0.6B has a pinned revision but no rights review -> refused.
     with pytest.raises(TeacherNotApproved, match="license has not been verified"):
         require_approved_teacher("Qwen/Qwen3-0.6B")
-    # Unpinned entries are refused too.
-    with pytest.raises(TeacherNotApproved, match="revision is not pinned"):
+    # Qwen3-1.7B is pinned (WP47, from HF API metadata) but still unapproved:
+    # pinning is not approval, and the license gate must still refuse it.
+    pinned = get_teacher("Qwen/Qwen3-1.7B")
+    assert pinned.revision is not None
+    with pytest.raises(TeacherNotApproved, match="license has not been verified"):
         require_approved_teacher("Qwen/Qwen3-1.7B")
     assert get_teacher("Qwen/Qwen3-0.6B").revision is not None
 
