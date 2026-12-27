@@ -184,6 +184,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | WP53 | Held-out eval suites + honest GGUF-export stub | `feature/soren-wp53-eval-independent-serve` | merged |
 | WP54 | Remote SFT from complete teacher answers only (57 usable; 179 truncated discarded) | direct to master (`120e210`) | run `52083291633`; held-out score still 0.000 |
 | WP56 | Periodic full-checkpoint uploads + final-save overwrite + manifest self-hash fix | direct to master | TRAIN5K saved at 4,750 despite runner loss; short run `52106900736` reached verified 5,000 steps |
+| WP57 | SFT efficiency: causal-padding trim, per-epoch checkpoint uploads, GSM8K annotation strip + direct-answer format, held-out prompt decontamination | direct to master | SFT2 run `52084851605` cancelled before its 330-min timeout (old script: 512-token padding × ~16k steps, final-only save, would have produced nothing); superseded by the WP57 script |
 
 ## Measured production checkpoints (held-out suite, 21 tasks, temp 0, max 48 tokens)
 
@@ -194,6 +195,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | Production base (continued) | FineMath cursor 24,633→49,209 | 4,000 steps | 7.606 ΓåÆ 6.807 (second run) | **0.000** on every suite |
 | Production base (periodic-resumed) | FineMath cursor 49,209→67,898 | 5,000 steps / 8.83M tok this segment | 6.322 ΓåÆ 6.533 (last segment; noisy) | **0.000** on every suite |
 | `soren-125m-sft-v0.1` | 57 complete teacher answers, 3 epochs, lr 1e-5 | SFT loss 7.12 ΓåÆ 6.36 | ΓÇö | **0.000** on every suite |
+| `soren-smollm-v0.1` (isolated lineage) | SmolLM-Cosmopedia-v2 streamed slice, 32,768 vocab, ctx 512, fresh run `52112892328` | 1,000 steps / 13.56M tok, cursor 16,823, bytes kept 62,913,940 | 12.272 ΓåÆ 7.687 | **0.000** on every suite |
 
 Loss falling on training text with held-out task accuracy stuck at zero means
 the model is learning FineMath problem *formatting*, not general chat/QA. More

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import json
 
-from scripts.free_remote_sft import final_answer, load_usable
+from scripts.free_remote_sft import (
+    final_answer,
+    format_gsm8k_rows,
+    gsm8k_final_number,
+    load_usable,
+    normalize_prompt_text,
+)
 
 
 def test_final_answer_extracts_post_think_text():
@@ -35,6 +41,38 @@ def test_load_usable_counts_only_complete_answers(tmp_path):
     assert stats["truncated_think"] == 1
     assert usable[0]["answer"] == "Hello there."
     assert usable[1]["teacher_model_id"] == "Qwen/Qwen3-1.7B"
+
+
+def test_gsm8k_formatting_strips_annotations_and_extracts_number():
+    answer = "He has 2<<2*3=6>> boxes.\n#### 42"
+    assert gsm8k_final_number(answer) == "42"
+    full = format_gsm8k_rows("How many?", answer, "full")
+    assert len(full) == 1
+    assert "<<" not in full[0]["output"]
+    assert full[0]["output"].endswith("#### 42")
+    only = format_gsm8k_rows("How many?", answer, "answer")
+    assert only[0]["output"] == "42"
+    assert only[0]["prompt"].endswith("Reply with the number only.")
+    both = format_gsm8k_rows("How many?", answer, "both")
+    assert len(both) == 2
+
+
+def test_load_usable_excludes_eval_overlap(tmp_path):
+    path = tmp_path / "demo.jsonl"
+    rows = [
+        {"prompt": "What is the capital of France? Reply with the city name only.",
+         "output": "Paris.", "teacher_model_id": "T", "teacher_revision": "r",
+         "license_review_ref": "ref", "prompt_sha256": "p", "output_sha256": "o"},
+        {"prompt": "A different question entirely?", "output": "A fine answer.",
+         "teacher_model_id": "T", "teacher_revision": "r",
+         "license_review_ref": "ref", "prompt_sha256": "p2", "output_sha256": "o2"},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    eval_prompts = {normalize_prompt_text(rows[0]["prompt"])}
+    usable, stats = load_usable([path], eval_prompts=eval_prompts)
+    assert stats["excluded_eval_overlap"] == 1
+    assert stats["usable"] == 1
+    assert usable[0]["prompt"] == rows[1]["prompt"]
 
 
 def test_sft_workflow_yaml_and_separate_output():

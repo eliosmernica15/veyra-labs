@@ -19,6 +19,23 @@ on:
         description: "GSM8K train-split examples to include (0 = teacher data only)"
         required: false
         default: "2000"
+      gsm8k_format:
+        description: "GSM8K format: full solution, answer only, or both"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - full
+          - answer
+          - both
+      demonstrations_06:
+        description: "HF dataset subpath to Qwen3-0.6B demonstrations.jsonl"
+        required: false
+        default: "sft/Qwen/Qwen3-0.6B/52059729826/demonstrations.jsonl"
+      demonstrations_17:
+        description: "HF dataset subpath to Qwen3-1.7B demonstrations.jsonl"
+        required: false
+        default: "sft/Qwen/Qwen3-1.7B/52068543900/demonstrations.jsonl"
       out_subdir:
         description: "Output checkpoint subdir in the model repo (base is never overwritten)"
         required: false
@@ -65,9 +82,10 @@ jobs:
         run: |
           python scripts/free_remote_sft.py \
             --base "${{ inputs.base }}" \
-            --demonstrations "sft/Qwen/Qwen3-0.6B/52059729826/demonstrations.jsonl" \
-            --demonstrations "sft/Qwen/Qwen3-1.7B/52068543900/demonstrations.jsonl" \
+            --demonstrations "${{ inputs.demonstrations_06 }}" \
+            --demonstrations "${{ inputs.demonstrations_17 }}" \
             --gsm8k-max "${{ inputs.gsm8k_max }}" \
+            --gsm8k-format "${{ inputs.gsm8k_format }}" \
             --out-subdir "${{ inputs.out_subdir }}" \
             --epochs "${{ inputs.epochs }}" \
             --lr "${{ inputs.lr }}" \
