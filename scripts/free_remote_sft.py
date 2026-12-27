@@ -128,12 +128,57 @@ def download_demonstrations(upload_repo: str, refs: list[str], workdir: Path) ->
     return paths
 
 
+def download_gsm8k(workdir: Path, *, max_examples: int = 2000) -> Path:
+    """Download GSM8K *train* split only and emit SFT demonstration rows.
+
+    The answer field ends with ``#### <number>``; we keep the full worked
+    solution and append the final numeric answer on its own line so the
+    student learns both reasoning text and the answer format. The test
+    split is never touched.
+    """
+    from datasets import load_dataset
+
+    dataset = load_dataset(
+        "openai/gsm8k", "main", split="train", revision="740312add88f781978c0658806c59bc2815b9866"
+    )
+    out = workdir / "gsm8k_train_demonstrations.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with out.open("w", encoding="utf-8") as fh:
+        for row in dataset:
+            if count >= max_examples:
+                break
+            question = str(row.get("question", "")).strip()
+            answer = str(row.get("answer", "")).strip()
+            if not question or not answer:
+                continue
+            fh.write(
+                json.dumps(
+                    {
+                        "prompt": question,
+                        "output": answer,
+                        "teacher_model_id": "openai/gsm8k-train",
+                        "teacher_revision": "740312add88f781978c0658806c59bc2815b9866",
+                        "license_review_ref": "owner-approval-2026-12-27 (MIT; train split only)",
+                        "prompt_sha256": hashlib.sha256(question.encode()).hexdigest(),
+                        "output_sha256": hashlib.sha256(answer.encode()).hexdigest(),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+            count += 1
+    print(f"gsm8k train demonstrations: {count}", flush=True)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="soren-125m-v0.1")
     ap.add_argument("--demonstrations", action="append", required=True, help="HF dataset subpath(s) to demonstrations.jsonl")
-    ap.add_argument("--epochs", type=int, default=3)
-    ap.add_argument("--lr", type=float, default=1e-5)
+    ap.add_argument("--gsm8k-max", type=int, default=0, help="if >0, also train on this many GSM8K train-split examples")
+    ap.add_argument("--epochs", type=int, default=8)
+    ap.add_argument("--lr", type=float, default=5e-5)
     ap.add_argument("--max-length", type=int, default=512)
     ap.add_argument("--workdir", default="/tmp/soren-sft")
     ap.add_argument("--upload-repo", default=os.environ.get("SOREN_UPLOAD_REPO", "eliosmernica15/soren-models"))
@@ -147,6 +192,8 @@ def main() -> int:
     workdir.mkdir(parents=True, exist_ok=True)
 
     demo_paths = download_demonstrations(args.upload_repo, args.demonstrations, workdir)
+    if args.gsm8k_max > 0:
+        demo_paths.append(download_gsm8k(workdir, max_examples=args.gsm8k_max))
     rows, stats = load_usable(demo_paths)
     print(f"demonstrations: {json.dumps(stats)}", flush=True)
     if not rows:

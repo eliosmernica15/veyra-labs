@@ -10,11 +10,19 @@ on:
       epochs:
         description: "SFT epochs over usable demonstrations"
         required: true
-        default: "3"
+        default: "8"
       lr:
         description: "Learning rate"
         required: false
-        default: "0.00001"
+        default: "0.00005"
+      gsm8k_max:
+        description: "GSM8K train-split examples to include (0 = teacher data only)"
+        required: false
+        default: "2000"
+      out_subdir:
+        description: "Output checkpoint subdir in the model repo (base is never overwritten)"
+        required: false
+        default: "soren-125m-sft2-v0.1"
       base:
         description: "Base checkpoint subdir in the model repo"
         required: false
@@ -48,7 +56,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==2.8.0+cpu"
-          python -m pip install "tokenizers==0.21.0" safetensors numpy huggingface_hub psutil pyyaml
+          python -m pip install "tokenizers==0.21.0" safetensors numpy huggingface_hub psutil pyyaml datasets
           python -c "import tokenizers; assert tokenizers.__version__ == '0.21.0', tokenizers.__version__"
 
       - name: SFT from teacher demonstrations
@@ -59,6 +67,8 @@ jobs:
             --base "${{ inputs.base }}" \
             --demonstrations "sft/Qwen/Qwen3-0.6B/52059729826/demonstrations.jsonl" \
             --demonstrations "sft/Qwen/Qwen3-1.7B/52068543900/demonstrations.jsonl" \
+            --gsm8k-max "${{ inputs.gsm8k_max }}" \
+            --out-subdir "${{ inputs.out_subdir }}" \
             --epochs "${{ inputs.epochs }}" \
             --lr "${{ inputs.lr }}" \
             --workdir "${{ runner.temp }}/soren-sft"

@@ -455,11 +455,24 @@ class CpuTeacherGenerator:
         seed = normalized.get("seed")
         torch = self._torch
         if getattr(self._tokenizer, "chat_template", None):
-            text = self._tokenizer.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
+            # Disable Qwen3 thinking mode for SFT data: thinking blocks burn
+            # the token budget and mostly truncate before the final answer.
+            # The template accepts enable_thinking=False (documented kwargs).
+            try:
+                text = self._tokenizer.apply_chat_template(
+                    [{"role": "user", "content": prompt}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=False,
+                )
+            except TypeError:
+                text = self._tokenizer.apply_chat_template(
+                    [{"role": "user", "content": prompt}],
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+                if "<think>" in text:
+                    text = text.replace("<think>\n\n</think>\n\n", "")
             inputs = self._tokenizer(text, return_tensors="pt", add_special_tokens=False)
         else:
             inputs = self._tokenizer(prompt, return_tensors="pt", add_special_tokens=True)
