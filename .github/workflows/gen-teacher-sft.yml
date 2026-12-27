@@ -45,7 +45,6 @@ env:
   MKL_NUM_THREADS: "2"
   TOKENIZERS_PARALLELISM: "false"
   PYTHONPATH: "."
-  HF_HOME: "${{ runner.temp }}/hf-cache"
 
 jobs:
   generate:
@@ -69,6 +68,8 @@ jobs:
           python -m pip install "transformers>=4.51" huggingface_hub safetensors "tokenizers<1.0"
 
       - name: Generate teacher SFT demonstrations
+        env:
+          HF_HOME: ${{ runner.temp }}/hf-cache
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             echo "dry-run requested: printing plan only (no generation, no upload)"
