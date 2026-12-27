@@ -164,10 +164,15 @@ def load_usable(
                     stats["empty_answer"] += 1
                 continue
             answer = answer.strip()
-            if len(answer) < 5:
+            teacher = str(record.get("teacher_model_id", "unknown"))
+            # Short-answer filter guards against junk teacher text, but must
+            # not discard legitimate short answers: GSM8K direct-answer rows
+            # are bare numbers like "42" (found live in run 52122859302,
+            # where ~1,449 direct rows were wrongly dropped as "empty").
+            is_numeric = bool(re.fullmatch(r"-?[\d,\.]+", answer))
+            if len(answer) < 5 and teacher != "openai/gsm8k-train" and not is_numeric:
                 stats["empty_answer"] += 1
                 continue
-            teacher = str(record.get("teacher_model_id", "unknown"))
             stats["teachers"][teacher] = stats["teachers"].get(teacher, 0) + 1
             stats["usable"] += 1
             rows.append(

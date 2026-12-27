@@ -184,7 +184,7 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | WP53 | Held-out eval suites + honest GGUF-export stub | `feature/soren-wp53-eval-independent-serve` | merged |
 | WP54 | Remote SFT from complete teacher answers only (57 usable; 179 truncated discarded) | direct to master (`120e210`) | run `52083291633`; held-out score still 0.000 |
 | WP56 | Periodic full-checkpoint uploads + final-save overwrite + manifest self-hash fix | direct to master | TRAIN5K saved at 4,750 despite runner loss; short run `52106900736` reached verified 5,000 steps |
-| WP57 | SFT efficiency: causal-padding trim, per-epoch checkpoint uploads, GSM8K annotation strip + direct-answer format, held-out prompt decontamination | direct to master | SFT2 run `52084851605` cancelled before its 330-min timeout (old script: 512-token padding × ~16k steps, final-only save, would have produced nothing); superseded by the WP57 script |
+| WP57 | SFT efficiency: causal-padding trim, per-epoch checkpoint uploads, GSM8K annotation strip + direct-answer format, held-out prompt decontamination | direct to master | SFT2 run `52084851605` cancelled before its 330-min timeout (old script: 512-token padding × ~16k steps, final-only save, would have produced nothing). First WP57 dispatch `52122859302` uploaded an epoch-1 checkpoint (`soren-125m-sft2-v0.1`, 1,608 usable rows) then was cancelled when live stats showed the <5-char filter had wrongly dropped ~1,449 bare-number direct-answer rows; filter fixed and corrected run dispatched as `soren-125m-sft3-v0.1` |
 
 ## Measured production checkpoints (held-out suite, 21 tasks, temp 0, max 48 tokens)
 

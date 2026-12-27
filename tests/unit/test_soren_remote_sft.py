@@ -43,6 +43,24 @@ def test_load_usable_counts_only_complete_answers(tmp_path):
     assert usable[1]["teacher_model_id"] == "Qwen/Qwen3-1.7B"
 
 
+def test_load_usable_keeps_short_numeric_answers(tmp_path):
+    """Regression (run 52122859302): bare-number GSM8K answers are usable."""
+    path = tmp_path / "demo.jsonl"
+    rows = [
+        {"prompt": "How many apples?\nReply with the number only.", "output": "42",
+         "teacher_model_id": "openai/gsm8k-train", "teacher_revision": "r",
+         "license_review_ref": "ref", "prompt_sha256": "p", "output_sha256": "o"},
+        {"prompt": "Tiny junk?", "output": "ok", "teacher_model_id": "Qwen/Qwen3-0.6B",
+         "teacher_revision": "r", "license_review_ref": "ref",
+         "prompt_sha256": "p2", "output_sha256": "o2"},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    usable, stats = load_usable([path])
+    assert stats["usable"] == 1
+    assert stats["empty_answer"] == 1
+    assert usable[0]["answer"] == "42"
+
+
 def test_gsm8k_formatting_strips_annotations_and_extracts_number():
     answer = "He has 2<<2*3=6>> boxes.\n#### 42"
     assert gsm8k_final_number(answer) == "42"
