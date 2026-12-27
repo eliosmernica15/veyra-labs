@@ -173,4 +173,32 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | WP42 | MoE-350M CPU smoke (honestly refused: 5,732.8 MB needed vs 2,090.9 MB free; no fake run) | `feature/soren-wp42-moe-smoke` | merged |
 | WP43 | Live HTTP server smoke over real TCP (uvicorn subprocess, Studio client) | `feature/soren-wp43-live-server` | merged |
 | WP44 | HF manifest/provenance upload to `soren-datasets` (9 files, read-back SHA-256 verified) | `feature/soren-wp44-hf-manifests` | merged |
+| WP45 | Free remote training on GitHub-hosted runners (repo corpus, 60→10,000 steps chained) | `feature/soren-wp45*` (direct to master) | runs `52026190386`, `52030037723`, `52031277232`, `52035427286` completed |
+| WP46 | Resumable free training loop + periodic full-checkpoint uploads | `feature/soren-wp46-free-remote-loop` | merged; periodic uploads verified live at step 4,250 |
+| WP47 | Large-teacher catalog + remote-specialist backend (no weights downloaded) | `feature/soren-wp47-teacher-candidates` | merged |
+| WP48 | Large-model capacity estimator + deployment tiers | `feature/soren-wp48-large-serve` | merged |
+| WP49 | Licensed-corpus catalog + guarded ingestion pipeline | `feature/soren-wp49-licensed-corpora` | merged |
+| WP50 | Streamed production pretraining (cursor-resumable, pinned tokenizer, attribution) | `feature/soren-wp50-production-corpus-train` | merged; FineMath runs to 5,000 steps |
+| WP51 | Production 32k tokenizer from streamed FineMath slice (actual 32,768; sha `741b7eab…`) | `feature/soren-wp51-production-tokenizer` | merged; remote run `52047053400` |
+| WP52 | Teacher SFT generation (Qwen3-0.6B/1.7B, CPU-feasible pins only) | `feature/soren-wp52-teacher-sft-data` | merged; runs `52059729826`, `52068543900` |
+| WP53 | Held-out eval suites + honest GGUF-export stub | `feature/soren-wp53-eval-independent-serve` | merged |
+| WP54 | Remote SFT from complete teacher answers only (57 usable; 179 truncated discarded) | direct to master (`120e210`) | run `52083291633`; held-out score still 0.000 |
+| WP56 | Periodic full-checkpoint uploads + final-save overwrite + manifest self-hash fix | direct to master | TRAIN5K saved at 4,750 despite runner loss; short run `52106900736` reached verified 5,000 steps |
+
+## Measured production checkpoints (held-out suite, 21 tasks, temp 0, max 48 tokens)
+
+| Checkpoint | Training data | Steps / tokens seen | Loss (first10 ΓåÆ last10) | Held-out score |
+|---|---|---|---|---|
+| `soren-125m-v0.1` (repo-text) | 2.99 MB repo text, 4,096 vocab, ctx 128 | 10,000 steps / 909,928 tok | 7.869 ΓåÆ 5.293 (run at 3,000) | not run on this suite |
+| Production base (FineMath) | FineMath-4plus streamed slices, 32,768 vocab, ctx 512 | 2,000 steps / 35.6M tok, cursor 24,633 | 12.013 ΓåÆ 7.335 | **0.000** on every suite |
+| Production base (continued) | FineMath cursor 24,633→49,209 | 4,000 steps | 7.606 ΓåÆ 6.807 (second run) | **0.000** on every suite |
+| Production base (periodic-resumed) | FineMath cursor 49,209→67,898 | 5,000 steps / 8.83M tok this segment | 6.322 ΓåÆ 6.533 (last segment; noisy) | **0.000** on every suite |
+| `soren-125m-sft-v0.1` | 57 complete teacher answers, 3 epochs, lr 1e-5 | SFT loss 7.12 ΓåÆ 6.36 | ΓÇö | **0.000** on every suite |
+
+Loss falling on training text with held-out task accuracy stuck at zero means
+the model is learning FineMath problem *formatting*, not general chat/QA. More
+steps on the same narrow data will not fix that; the next levers are broader
+general/code corpora (SmolLM slices), a stronger SFT mixture (WP52 regenerated
+with thinking disabled + GSM8K train), and promotion only on measured held-out
+improvement. No capability claim is made for any checkpoint above.
 
