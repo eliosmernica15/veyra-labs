@@ -999,6 +999,7 @@ def main(argv: list[str] | None = None) -> int:
                 "stream_stats": corpus_stats,
             },
         },
+        overwrite=True,
     )
     shutil.copy2(tok_path, out_dir / "tokenizer.json")
     torch.save(opt.state_dict(), out_dir / "optimizer.pt")

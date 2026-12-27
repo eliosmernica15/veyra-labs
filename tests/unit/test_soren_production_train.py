@@ -263,6 +263,29 @@ def test_periodic_checkpointer_writes_complete_resumable_set(tmp_path):
     assert loaded_cfg.vocab_size == 5
     assert state["training"]["steps"] == 123
 
+    # Regression (TRAIN5K 52096582911): after a periodic save, the final save
+    # in the same directory must overwrite cleanly instead of raising
+    # FileExistsError and discarding the completed run.
+    final_metadata = checkpointer.build_metadata(
+        cfg,
+        actual_vocab=5,
+        tokenizer_sha256="0" * 64,
+        corpus_fields={"corpus_source": "finemath-4plus", "corpus_cursor_records": 43},
+        training={"steps": 124, "periodic_checkpoint": False},
+    )
+    checkpointer.save_and_upload(
+        model,
+        opt,
+        final_metadata,
+        tok_path,
+        '{"tokenizer_class":"PreTrainedTokenizerFast"}',
+        notice_text="notice-final",
+        history={"cumulative_steps": 124, "losses": [1.0, 0.5]},
+    )
+    loaded, state, loaded_cfg = load_any_checkpoint(out, device="cpu")
+    assert state["training"]["steps"] == 124
+    assert (out / "NOTICE").read_text(encoding="utf-8") == "notice-final"
+
 
 def test_notice_generation_odcby(tmp_path):
     source = get_source("finemath-4plus")
