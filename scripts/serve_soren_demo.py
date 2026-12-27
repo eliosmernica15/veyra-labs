@@ -71,7 +71,10 @@ def main() -> None:
         model_id="soren-125m-v0.1",
         name="Soren",
         publisher="Veyra Labs",
-        revision="d931c209a7bf",
+        # The checkpoint's recorded revision is the pinned corpus revision for
+        # streamed runs (or the training commit for repo runs); mirror it so
+        # the registry record and checkpoint agree by construction.
+        revision=str(meta.get("revision") or "unpinned"),
         architecture="veyra007",
         architecture_version=cfg["architecture_version"],
         parameter_count=parameter_count,
