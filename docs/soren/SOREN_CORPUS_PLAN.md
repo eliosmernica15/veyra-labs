@@ -1,7 +1,19 @@
 # Soren corpus plan (WP49)
 
 **Date:** 2026-12-27
-**Status:** pipeline implemented; **no corpus ingested** ΓÇö every source below is license-unverified pending owner sign-off.
+**Status:** pipeline implemented; **no corpus ingested yet**.
+
+**Owner approval recorded 2026-12-27 (build-mode session):** the owner approved
+ingestion of FineMath-4plus (`finemath-4plus`), SmolLM-Cosmopedia-v2
+(`smollm-cosmopedia-v2`), SmolLM FineWeb-Edu dedup (`smollm-fineweb-edu-dedup`,
+capped slices only), Cosmopedia web samples / OpenStax pilot, and GSM8K
+**train split only** (`gsm8k-main`, MIT), with attribution/license notices
+recorded in every manifest and checkpoint. Review reference used by pipelines:
+`owner-approval-2026-12-27` (recorded verbatim in ingest manifests and
+checkpoint metadata; the catalog dataclass still keeps
+`license_verified=False` in code ΓÇö verification is this recorded owner action,
+not a code flag flip). Wikipedia (CC-BY-SA/GFDL), Pile, and StarCoderData remain
+**excluded** pending separate review.
 
 ## Why this exists
 
@@ -55,5 +67,7 @@ third-party content in a compilation is not cleared by the compilation's tag.
 
 ## Gate
 
-No source in the catalog may be ingested until the owner records a license review
-per source. This document is not that sign-off.
+Owner approval for the sources listed in the header box above was recorded
+2026-12-27 (`owner-approval-2026-12-27`). Any other source still requires an
+explicit recorded review before ingestion; this document is the record for
+the approved set only.
