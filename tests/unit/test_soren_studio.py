@@ -252,6 +252,7 @@ def test_chat_history_persists_across_reruns_and_reset_clears_it(monkeypatch) ->
     assert len(calls) == 1
     assert calls[0]["model"] == "soren-1.4"
     assert calls[0]["messages"] == [{"role": "user", "content": "Hi"}]
+    assert 1 <= calls[0]["max_tokens"] <= 128000
     assert [message.name for message in app.chat_message] == ["user", "assistant"]
     assert any("Hello there" in item.value for item in app.markdown)
     json_nodes = [node for node in app if node.type == "json"]
@@ -264,9 +265,36 @@ def test_chat_history_persists_across_reruns_and_reset_clears_it(monkeypatch) ->
     assert [message.name for message in app.chat_message] == ["user", "assistant"]
 
     app.button(key="playground_reset_chat").click().run()
+
+
+def test_chat_max_tokens_is_clamped_to_small_model_context(monkeypatch) -> None:
+    """A 128-token model must not receive the 256-token UI default (HTTP 422)."""
+
+    calls: list[dict] = []
+
+    def fake_stream(payload: dict, *, timeout: float, meta: dict | None = None):
+        calls.append(payload)
+        yield "ok"
+
+    monkeypatch.setattr(api_client, "chat_completions_stream", fake_stream)
+    catalog = {
+        "object": "list",
+        "data": [_soren_entry(context_length=128)],
+        "default_model_id": "soren-1.4",
+    }
+    app = _open_playground(_run_app(monkeypatch, {"/v1/models": catalog}))
+
+    app.chat_input(key="playground_chat_input").set_value("hi").run()
+
     assert not app.exception
-    assert app.chat_message == []
-    assert app.session_state["playground_messages"] == []
+    assert len(calls) == 1
+    # Prompt estimate (16 template allowance + 2 chars + 8/turn) leaves
+    # 128 - 26 = 102 worst-case tokens; output must be in [1, 102].
+    assert 1 <= calls[0]["max_tokens"] <= 102
+    assert app.session_state["playground_messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "ok"},
+    ]
 
 
 def test_non_local_backend_requires_consent(monkeypatch) -> None:

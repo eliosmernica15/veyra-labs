@@ -279,6 +279,35 @@ def _conversation_messages(history: list[Any]) -> list[dict[str, str]]:
     return messages
 
 
+def _bounded_max_tokens(
+    requested: int,
+    *,
+    context_length: Any,
+    history: list[Any],
+) -> int:
+    """Clamp output tokens so prompt + template + output fits the context.
+
+    The backend rejects requests where input + output exceeds the model's
+    context. The Studio does not know the model's tokenizer, so estimate
+    conservatively: one token per character is an upper bound for BPE text.
+    The chat template also adds role markers/newlines per turn; reserving one
+    token per character plus a fixed allowance per message keeps ordinary
+    messages safely inside the limit. If the prompt estimate alone fills the
+    context, still allow one output token and let the backend produce its
+    precise context error.
+    """
+
+    if isinstance(context_length, int) and context_length > 0:
+        limit = context_length
+    else:
+        limit = 8192
+    prompt_estimate = 16
+    for message in _conversation_messages(history):
+        prompt_estimate += len(message["content"]) + 8
+    available = max(1, limit - prompt_estimate)
+    return max(1, min(int(requested), available))
+
+
 with st.sidebar:
     st.header("Workspace")
     section = st.radio("Navigate", SECTIONS, key="studio_section")
@@ -719,9 +748,8 @@ elif section == "Playground":
             )
 
         with st.expander("Generation settings", expanded=False):
-            # Clamp to the model's context window: asking for more new tokens
-            # than the context allows makes the backend correctly reject the
-            # request with 422 (prompt + requested > context).
+            # Bound output to the context window. The precise prompt-aware
+            # clamp happens at send time in _bounded_max_tokens.
             ctx_raw = selected_entry.get("context_length")
             ctx_cap = ctx_raw if isinstance(ctx_raw, int) and ctx_raw > 0 else 8192
             max_tokens = st.number_input(
@@ -794,7 +822,11 @@ elif section == "Playground":
                     "max_new_tokens",
                     "max_completion_tokens",
                 ):
-                    payload["max_tokens"] = max(1, min(int(max_tokens), ctx_cap))
+                    payload["max_tokens"] = _bounded_max_tokens(
+                        int(max_tokens),
+                        context_length=selected_entry.get("context_length"),
+                        history=history,
+                    )
                 if _supports(selected_entry, "temperature"):
                     payload["temperature"] = float(temperature)
                 if top_p is not None:
