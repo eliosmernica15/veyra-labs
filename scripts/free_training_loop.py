@@ -50,6 +50,9 @@ def dispatch_command(
     steps: int,
     seq_len: int,
     vocab_size: int,
+    batch_size: int = 1,
+    lr: float | None = None,
+    warmup_steps: int = 0,
     resume_from: str = "",
     target_steps: int = 0,
     save_interval: int = 0,
@@ -70,7 +73,12 @@ def dispatch_command(
     cmd = [
         "gh", "workflow", "run", "free-remote-train.yml",
         "-f", f"steps={steps}", "-f", f"seq_len={seq_len}", "-f", f"vocab_size={vocab_size}",
+        "-f", f"batch_size={batch_size}",
     ]
+    if lr is not None:
+        cmd += ["-f", f"lr={lr:g}"]
+    if warmup_steps:
+        cmd += ["-f", f"warmup_steps={warmup_steps}"]
     if resume_from:
         cmd += ["-f", f"resume_from={resume_from}"]
     if target_steps:
@@ -106,6 +114,9 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--steps", type=int, default=240)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--warmup-steps", type=int, default=0)
     parser.add_argument("--seq-len", type=int, default=128)
     parser.add_argument("--vocab-size", type=int, default=4096)
     parser.add_argument("--max-runs", type=int, default=1)
@@ -124,6 +135,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None) -> int:
 
     cmd = dispatch_command(
         steps=args.steps, seq_len=args.seq_len, vocab_size=args.vocab_size,
+        batch_size=args.batch_size, lr=args.lr, warmup_steps=args.warmup_steps,
         resume_from=args.resume_from, target_steps=args.target_steps, save_interval=args.save_interval,
         corpus_source=args.corpus_source, corpus_max_mb=args.corpus_max_mb, corpus_offset=args.corpus_offset,
         tokenizer_path=args.tokenizer_path,

@@ -12,6 +12,18 @@ on:
         description: "Optimizer steps"
         required: true
         default: "60"
+      batch_size:
+        description: "Windows per optimizer step"
+        required: false
+        default: "1"
+      lr:
+        description: "Peak learning rate"
+        required: false
+        default: "0.0003"
+      warmup_steps:
+        description: "Linear warmup steps before cosine decay (0 = constant LR)"
+        required: false
+        default: "0"
       seq_len:
         description: "Sequence length"
         required: true
@@ -97,9 +109,15 @@ jobs:
           INPUT_CORPUS_OFFSET: ${{ inputs.corpus_offset }}
           INPUT_TOKENIZER_PATH: ${{ inputs.tokenizer_path }}
           INPUT_OUT_SUBDIR: ${{ inputs.out_subdir }}
+          INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
+          INPUT_LR: ${{ inputs.lr }}
+          INPUT_WARMUP_STEPS: ${{ inputs.warmup_steps }}
         run: |
           ARGS=(
             --steps "${{ inputs.steps }}"
+            --batch-size "$INPUT_BATCH_SIZE"
+            --lr "$INPUT_LR"
+            --warmup-steps "$INPUT_WARMUP_STEPS"
             --seq-len "${{ inputs.seq_len }}"
             --vocab-size "${{ inputs.vocab_size }}"
             --resume-from "${{ inputs.resume_from }}"

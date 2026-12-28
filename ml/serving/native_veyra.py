@@ -478,6 +478,8 @@ class NativeVeyraBackend:
         recurrent_states: Optional[Dict[int, torch.Tensor]] = {} if hybrid else None
         kv_cache = None
         eos_id = self._tokenizer.token_to_id("</s>")
+        eot_id = self._tokenizer.token_to_id("<|eot|>")
+        stop_ids = {tid for tid in (eos_id, eot_id) if tid is not None}
         markers = tuple(marker for marker in stop if marker)
         generated: List[int] = []
         emitted = ""
@@ -507,10 +509,11 @@ class NativeVeyraBackend:
                 break
             delta = text[len(emitted):]
             emitted = text
-            yield GenerationChunk(text=delta, token_count=1)
-            if eos_id is not None and token_id == eos_id:
+            if token_id in stop_ids:
                 finish_reason = "stop"
+                yield GenerationChunk(text=delta, token_count=1)
                 break
+            yield GenerationChunk(text=delta, token_count=1)
 
         yield GenerationChunk(text="", finish_reason=finish_reason, token_count=0)
 
