@@ -368,7 +368,7 @@ def cursor_after_consumed_tokens(
     document_spans: list[tuple[int, int]],
     consumed_end: int,
 ) -> int:
-    """Record cursor after consuming token prefix ``[0, consumed_end)``.
+    """Record cursor after consuming token prefix ``[0, consumed_end)`` (legacy).
 
     A record is fully consumed only when every one of its tokens lies before
     the consumed end. If consumption stops mid-document, the cursor stays at
@@ -376,12 +376,52 @@ def cursor_after_consumed_tokens(
     repeated tokens are preferable to silently skipping half a document).
     Without span metadata, fall back to the pre-loaded slice end (offset +
     kept records) for backward compatibility with old checkpoints.
+
+    NOTE: prefix semantics are only valid for sequential consumption. The
+    training loop consumes *shuffled* windows, so production cursor
+    accounting uses :func:`cursor_after_touched_windows` instead.
     """
     if not record_spans:
         return int(offset) + len(document_spans)
     cursor = int(offset)
     for doc_index, (_start, end) in enumerate(document_spans):
         if end > consumed_end:
+            break
+        cursor = int(record_spans[doc_index][1])
+    return cursor
+
+
+def cursor_after_touched_windows(
+    *,
+    offset: int,
+    record_spans: list[tuple[int, int]] | None,
+    document_spans: list[tuple[int, int]],
+    touched_windows: Iterable[int],
+    seq_len: int,
+) -> int:
+    """Record cursor after training on a *set* of windows (shuffled epochs).
+
+    Windows are the non-overlapping chunks ``ids[j*seq:(j+1)*seq]``. A
+    document is fully consumed only when every window overlapping its token
+    span was touched at least once. The cursor advances over the longest
+    fully-consumed document prefix only: the first not-fully-consumed
+    document stops the cursor, so no untrained document is ever skipped,
+    however scattered the touched windows are. Without span metadata, fall
+    back to the pre-loaded slice end (offset + kept records).
+    """
+    if not record_spans:
+        return int(offset) + len(document_spans)
+    if int(seq_len) <= 0:
+        raise ValueError("seq_len must be > 0")
+    touched = {int(w) for w in touched_windows}
+    cursor = int(offset)
+    for doc_index, (start, end) in enumerate(document_spans):
+        if end <= start:
+            cursor = int(record_spans[doc_index][1])
+            continue
+        first_window = int(start) // int(seq_len)
+        last_window = (int(end) - 1) // int(seq_len)
+        if any(w not in touched for w in range(first_window, last_window + 1)):
             break
         cursor = int(record_spans[doc_index][1])
     return cursor
@@ -1035,12 +1075,16 @@ def main(argv: list[str] | None = None) -> int:
     step_t0 = time.time()
     # Shuffled epoch iteration without replacement (WP58): each optimizer
     # step consumes the next ``batch_size`` windows; epochs repeat the slice
-    # only after every window was seen once. ``consumed_end`` tracks the
-    # highest token offset touched so the record cursor advances only over
-    # documents actually trained on in stream mode.
-    window_order = shuffled_window_order(len(chunks), 42)
+    # only after every window was seen once. ``touched_windows`` records the
+    # exact window set trained on, so the stream record cursor advances only
+    # over documents whose windows were all touched (WP60) -- a token-prefix
+    # cursor would wrongly skip untrained documents under shuffling. The
+    # shuffle seed includes prior_steps so a resumed run that reloads the
+    # same slice does not retrain the identical subset.
+    window_seed = 42 + int(prior_steps)
+    window_order = shuffled_window_order(len(chunks), window_seed)
     window_cursor = 0
-    consumed_end = 0
+    touched_windows: set[int] = set()
     tokens_processed = 0
     scheduler_step = int(scheduler_state.get("step", prior_steps)) if isinstance(scheduler_state, dict) else prior_steps
     periodic = PeriodicCheckpointer(
@@ -1065,17 +1109,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     for step in range(steps_to_run):
         if window_cursor >= len(window_order):
-            window_order = shuffled_window_order(len(chunks), 42 + step)
+            window_order = shuffled_window_order(len(chunks), window_seed + step)
             window_cursor = 0
         batch_indices = []
         for _ in range(args.batch_size):
             if window_cursor >= len(window_order):
-                window_order = shuffled_window_order(len(chunks), 42 + step)
+                window_order = shuffled_window_order(len(chunks), window_seed + step)
                 window_cursor = 0
             idx = window_order[window_cursor]
             window_cursor += 1
             batch_indices.append(idx)
-            consumed_end = max(consumed_end, (idx + 1) * seq)
+            touched_windows.add(int(idx))
         batch_windows = [chunks[i] for i in batch_indices]
         x = torch.tensor(batch_windows, dtype=torch.long)
         y = torch.tensor([w[1:] + [eos_id] for w in batch_windows], dtype=torch.long)
@@ -1101,11 +1145,12 @@ def main(argv: list[str] | None = None) -> int:
         if (step + 1) % 10 == 0 or step == 0:
             print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s rss_mb={_rss_mb()}", flush=True)
         if args.save_interval > 0 and (step + 1) % args.save_interval == 0 and step + 1 < steps_to_run:
-            current_cursor = cursor_after_consumed_tokens(
+            current_cursor = cursor_after_touched_windows(
                 offset=corpus_offset_used,
                 record_spans=record_spans,
                 document_spans=document_spans,
-                consumed_end=consumed_end,
+                touched_windows=touched_windows,
+                seq_len=seq,
             ) if args.stream_corpus else corpus_cursor_records
             current_scheduler_state = {
                 "step": scheduler_step,
@@ -1135,6 +1180,7 @@ def main(argv: list[str] | None = None) -> int:
                     "tokens_loaded": len(ids),
                     "tokens_processed": tokens_processed,
                     "tokens_processed_this_run": tokens_processed,
+                    "windows_touched_this_run": len(touched_windows),
                     "batch_size": args.batch_size,
                     "scheduler_state": current_scheduler_state,
                     "lr": args.lr,
@@ -1188,11 +1234,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"periodic checkpoint saved+uploaded at cumulative step {prior_steps + step + 1}", flush=True)
 
     cumulative_steps = prior_steps + len(losses)
-    final_cursor = cursor_after_consumed_tokens(
+    final_cursor = cursor_after_touched_windows(
         offset=corpus_offset_used,
         record_spans=record_spans,
         document_spans=document_spans,
-        consumed_end=consumed_end,
+        touched_windows=touched_windows,
+        seq_len=seq,
     ) if args.stream_corpus else corpus_cursor_records
     final_scheduler_state = {
         "step": scheduler_step,
@@ -1231,6 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
                 "tokens_loaded": len(ids),
                 "tokens_processed": tokens_processed,
                 "tokens_processed_this_run": tokens_processed,
+                "windows_touched_this_run": len(touched_windows),
                 "batch_size": args.batch_size,
                 "scheduler_state": final_scheduler_state,
                 "lr": args.lr,
