@@ -336,7 +336,7 @@ def test_workflow_dispatches_training_and_uploads_release():
     ).read_text(encoding="utf-8")
     assert "workflow_dispatch" in workflow
     assert "runs-on: ubuntu-22.04" in workflow
-    assert '"tokenizers<1.0"' in workflow
+    assert '"tokenizers==0.21.0"' in workflow
     assert "datasets" in workflow and "huggingface_hub" in workflow
     assert "train_prod_tokenizer.py" in workflow and "--execute" in workflow
     assert "license_review_ref" in workflow
@@ -344,7 +344,7 @@ def test_workflow_dispatches_training_and_uploads_release():
     assert "hf upload eliosmernica15/soren-datasets" in workflow
     assert "tokenizers/$VERSION/" in workflow or 'tokenizers/${VERSION}' in workflow or "tokenizers/$VERSION" in workflow
     assert "sha256sum" in workflow
-    assert 'default: "200"' in workflow  # bounded max-mb default
+    assert 'default: "100"' in workflow  # bounded max-mb default
 
 
 def test_tokenizer_artifacts_are_gitignored():
