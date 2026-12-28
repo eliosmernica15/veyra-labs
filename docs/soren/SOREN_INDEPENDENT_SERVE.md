@@ -15,7 +15,7 @@ mechanics, the code named below wins.
 The supported serving path is the native backend:
 
 - `ml/serving/native_veyra.py` (`NativeVeyraBackend`) loads an exact local
-  checkpoint directory through `ml/models/loader.py:load_any_checkpoint`. There
+  checkpoint directory through `ml/models/loader.py` (`load_any_checkpoint`). There
   is no random-weight fallback and no download: weights and tokenizer are read
   from the local checkpoint directory, and the loader/backend verify the
   weights SHA-256 recorded in `metadata.json`, the tokenizer file hash, the
@@ -33,7 +33,7 @@ The supported serving path is the native backend:
   the checkpoint the same way, runs the JSONL suites with deterministic
   checkers (`ml/evaluation/soren_eval_runner.py`), and executes `python_test`
   checkers only inside the local subprocess sandbox
-  (`ml/post_training/grpo.py:SubprocessSandbox`) - never unsandboxed in the
+  (`ml/post_training/grpo.py`, `SubprocessSandbox`) - never unsandboxed in the
   evaluation process. `--list` loads no backend at all.
 
 Nothing in the WP53 evaluation or export paths calls a hosted API, downloads
