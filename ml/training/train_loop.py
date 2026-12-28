@@ -265,7 +265,7 @@ def train(
     best_val_loss = float("inf")
     best_step = 0
     patience_left = early_stop_patience
-    use_warmup_cosine = False
+    use_warmup_cosine = warmup_steps > 0
     if resume_from is not None:
         logger.info(f"Resuming from checkpoint: {resume_from}")
         state = torch.load(str(resume_from), weights_only=False, map_location="cpu")
@@ -273,7 +273,9 @@ def train(
         optimizer_state = state.get("optimizer_state_dict", None)
         scheduler_state = state.get("scheduler_state_dict")
         data_rng_state = state.get("data_rng_state")
-        use_warmup_cosine = isinstance(scheduler_state, dict) and "total_steps" in scheduler_state
+        use_warmup_cosine = isinstance(scheduler_state, dict) and (
+            "total_steps" in scheduler_state or "current_step" in scheduler_state
+        )
         completed_steps = state.get("step", 0)
         tokens_seen = state.get("meaningful_tokens_seen", 0)
         total_optimizer_steps = state.get("optimizer_steps", 0)

@@ -26,23 +26,32 @@ def test_approval_binding_cannot_be_omitted_reused_or_reapproved():
         approval.request_approval("a", "overwrite", "restricted")
 
 
-def test_agent_loop_checks_read_binding_before_real_access(tmp_path):
+def test_agent_loop_checks_read_binding_before_real_access(tmp_path, monkeypatch):
+    from agent.core import loop as loop_module
     from agent.core.agent_state import AgentContext, AgentTask
     from agent.core.audit_crypto import CryptographicAuditLogger
     from agent.core.loop import AgentLoop
+    monkeypatch.setattr(loop_module, "AGENT_MOCK_ONLY", False)
     (tmp_path / "one.txt").write_text("one")
     (tmp_path / "two.txt").write_text("two")
     task = AgentTask(task_id="read-test", objective="read", permission_level="restricted", mock_only=False)
     loop = AgentLoop(task, AgentContext(), audit_logger=CryptographicAuditLogger(log_path=tmp_path / "audit.jsonl"),
                      workspace_path=str(tmp_path))
     loop.propose_action("read_file", {"path": "one.txt", "command": "read_file"})
-    assert loop.authorize_action(approval=True, approved_by="human")["status"] == "authorized"
+    # Signed-token path: same exact-binding/replay assertions, but approval
+    # requires a verified HMAC token - a bare approval=True can never succeed.
+    approval_id = loop.task.proposed_action["approval_id"]
+    token = loop.approval_system.issue_human_approval_token(approval_id, principal="human")
+    assert loop.authorize_action(
+        approval=True, approved_by="human", auth_token=token
+    )["status"] == "authorized"
     task.authorized_action["details"]["path"] = "two.txt"
     denied = loop.execute_action(mock_only=False)
     assert denied["executed"] is False and denied["execution_result"]["status"] == "denied"
     task.authorized_action["details"]["path"] = "one.txt"
     permitted = loop.execute_action(mock_only=False)
-    assert permitted["executed"] is True and permitted["execution_result"]["content"] == "one"
+    # File content is returned as wrapped untrusted data (WP33), never raw.
+    assert permitted["executed"] is True and permitted["execution_result"]["content"].endswith("one\n[UNTRUSTED_EXTERNAL_CONTENT_END]")
     replay = loop.execute_action(mock_only=False)
     assert replay["executed"] is False and replay["execution_result"]["status"] == "denied"
 
@@ -126,15 +135,22 @@ def test_registry_seed_is_non_destructive(tmp_path, monkeypatch):
     assert record.sha256 == "original-hash" and record.evaluation_results["user_recorded"] == "preserve"
 
 
-def test_restricted_agent_cannot_create_even_with_approval(tmp_path):
+def test_restricted_agent_cannot_create_even_with_approval(tmp_path, monkeypatch):
+    from agent.core import loop as loop_module
     from agent.core.agent_state import AgentContext, AgentTask
     from agent.core.audit_crypto import CryptographicAuditLogger
     from agent.core.loop import AgentLoop
+    monkeypatch.setattr(loop_module, "AGENT_MOCK_ONLY", False)
     task = AgentTask(task_id="write-test", objective="create", permission_level="restricted", mock_only=False)
     loop = AgentLoop(task, AgentContext(), audit_logger=CryptographicAuditLogger(log_path=tmp_path / "audit.jsonl"),
                      workspace_path=str(tmp_path))
     loop.propose_action("create_file", {"path": "not-created.txt", "content": "x", "command": "create_file"})
-    assert loop.authorize_action(approval=True, approved_by="human")["status"] == "authorized"
+    # Even with a verified signed token, restricted level denies creation.
+    approval_id = loop.task.proposed_action["approval_id"]
+    token = loop.approval_system.issue_human_approval_token(approval_id, principal="human")
+    assert loop.authorize_action(
+        approval=True, approved_by="human", auth_token=token
+    )["status"] == "authorized"
     result = loop.execute_action(mock_only=False)
     assert result["executed"] is False and result["execution_result"]["status"] == "denied"
     assert not (tmp_path / "not-created.txt").exists()

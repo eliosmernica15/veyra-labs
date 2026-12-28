@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator
 from ml.models.transformer import Config, VeyraPrime
 from ml.serving.backends import (
     SELECTABLE_STATUSES,
+    ModelMetadata,
     artifact_manifest_from_record,
     manifest_sha256,
 )
@@ -111,6 +112,21 @@ _model_lifecycle = {
 # without a loaded backend returns 503 instead of falling back to arbitrary
 # weights or the newest checkpoint on disk.
 _model_service = model_service.ModelService()
+
+# Opt-in compatibility for the pre-WP03 checkpoint-backed /v1 surface. When
+# enabled, the already-existing legacy checkpoint lifecycle (the same newest
+# ``.pt`` selection used by /api/generate, with its tokenizer identity checks)
+# is exposed through the registry service as a private in-memory record. It is
+# never persisted and never used by the default registry-backed Soren path.
+LEGACY_CHECKPOINT_COMPAT = os.getenv("VEYRA_LEGACY_CHECKPOINT_COMPAT", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+_LEGACY_CHECKPOINT_MODEL_ID = None
+_LEGACY_CHECKPOINT_BACKEND = None
+_LEGACY_CHECKPOINT_BOUND_MODEL_ID = None
 
 # In-process observability counters (WP40, §15.3). Never fabricates values:
 # anything this process did not measure is reported as null by the registry.
@@ -338,6 +354,157 @@ async def _enforce_admin_rate_limit(request: Request, request_id: str) -> None:
     await check_rate_limit(f"admin:{client_ip}", request_id, limit=ADMIN_RATE_LIMIT)
 
 
+def _legacy_checkpoint_compat_enabled() -> bool:
+    return LEGACY_CHECKPOINT_COMPAT or os.getenv(
+        "VEYRA_LEGACY_CHECKPOINT_COMPAT", ""
+    ).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _latest_legacy_checkpoint() -> Path:
+    files = sorted(
+        CHECKPOINT_DIR.glob("*.pt"),
+        key=lambda p: p.stat().st_mtime if p.exists() else 0,
+        reverse=True,
+    )
+    if not files:
+        raise HTTPException(
+            status_code=404,
+            detail="No checkpoint found in " + str(CHECKPOINT_DIR),
+        )
+    return files[0]
+
+
+def _sync_legacy_checkpoint_backend() -> str | None:
+    """Expose the legacy lifecycle checkpoint through ``_model_service``.
+
+    Returns the legacy model id, or ``None`` when compatibility is disabled
+    or no checkpoint exists. The record exists only in memory; the registry
+    database is never written.
+    """
+    global _LEGACY_CHECKPOINT_MODEL_ID, _LEGACY_CHECKPOINT_BACKEND, _LEGACY_CHECKPOINT_BOUND_MODEL_ID
+    if not _legacy_checkpoint_compat_enabled():
+        return None
+    if not CHECKPOINT_DIR.exists():
+        return None
+    try:
+        checkpoint = _latest_legacy_checkpoint()
+    except HTTPException:
+        return None
+    model_id = checkpoint.name
+
+    # Drop a stale in-memory legacy record from an earlier checkpoint.
+    if _LEGACY_CHECKPOINT_MODEL_ID and _LEGACY_CHECKPOINT_MODEL_ID != model_id:
+        _model_service.unregister_model(_LEGACY_CHECKPOINT_MODEL_ID)
+        _LEGACY_CHECKPOINT_MODEL_ID = None
+        _LEGACY_CHECKPOINT_BACKEND = None
+        _LEGACY_CHECKPOINT_BOUND_MODEL_ID = None
+
+    backend = _model_service.backend(model_id)
+    if backend is None or not isinstance(backend, model_service.LegacyCheckpointBackend):
+        metadata = ModelMetadata(
+            model_id=model_id,
+            display_name=model_id,
+            source=str(checkpoint.resolve()),
+            revision="",
+            context_length=0,
+            parameter_count=0,
+            artifact_manifest={"weights": sha256_file(checkpoint)},
+            license="",
+            is_local=True,
+            architecture="veyra-legacy",
+        )
+        backend = model_service.LegacyCheckpointBackend(metadata)
+        _model_service.register_legacy_checkpoint(
+            model_id=model_id,
+            metadata=metadata,
+            backend=backend,
+        )
+        _LEGACY_CHECKPOINT_MODEL_ID = model_id
+        _LEGACY_CHECKPOINT_BACKEND = backend
+        _LEGACY_CHECKPOINT_BOUND_MODEL_ID = None
+
+    bound_model = getattr(backend, "_model", None)
+    bound_tokenizer = getattr(backend, "_tokenizer", None)
+    already_bound = (
+        bound_model is _model_lifecycle["model"]
+        and bound_tokenizer is _model_lifecycle["tokenizer"]
+        and _model_lifecycle["is_loaded"]
+    )
+    if already_bound:
+        _LEGACY_CHECKPOINT_BOUND_MODEL_ID = model_id
+        return model_id
+
+    model, config, tokenizer = get_model()
+    backend.bind_loaded(model, config, tokenizer)
+    artifact_path = TOKENIZER_PATH / "tokenizer.json" if TOKENIZER_PATH.is_dir() else TOKENIZER_PATH
+    if artifact_path.is_file():
+        object.__setattr__(
+            backend.metadata,
+            "artifact_manifest",
+            {
+                **dict(backend.metadata.artifact_manifest),
+                "tokenizer": sha256_file(artifact_path),
+            },
+        )
+    _LEGACY_CHECKPOINT_BOUND_MODEL_ID = model_id
+    return model_id
+
+
+def _register_legacy_checkpoint_backend(model) -> None:
+    """Rebind the optional legacy backend after ``get_model()`` loads a model.
+
+    Called by ``get_model()`` itself, so tests that install a fake checkpoint
+    (monkeypatched ``load_checkpoint`` / ``load_tokenizer``) get a backend
+    without any extra wiring. No-op unless compatibility mode is enabled.
+    """
+    global _LEGACY_CHECKPOINT_MODEL_ID, _LEGACY_CHECKPOINT_BACKEND, _LEGACY_CHECKPOINT_BOUND_MODEL_ID
+    if not _legacy_checkpoint_compat_enabled() or not _model_lifecycle["is_loaded"]:
+        return
+    checkpoint_path = _model_lifecycle.get("checkpoint_path")
+    if not checkpoint_path:
+        return
+    model_id = Path(checkpoint_path).name
+    backend = _model_service.backend(model_id)
+    if backend is None or not isinstance(backend, model_service.LegacyCheckpointBackend):
+        metadata = ModelMetadata(
+            model_id=model_id,
+            display_name=model_id,
+            source=str(checkpoint_path),
+            revision="",
+            context_length=int(getattr(_model_lifecycle["config"], "context_length", 0) or 0),
+            parameter_count=0,
+            artifact_manifest={"weights": sha256_file(Path(checkpoint_path))},
+            license="",
+            is_local=True,
+            architecture="veyra-legacy",
+        )
+        backend = model_service.LegacyCheckpointBackend(metadata)
+        _model_service.register_legacy_checkpoint(
+            model_id=model_id,
+            metadata=metadata,
+            backend=backend,
+        )
+    if getattr(backend, "_model", None) is not _model_lifecycle["model"]:
+        backend.bind_loaded(
+            _model_lifecycle["model"],
+            _model_lifecycle["config"],
+            _model_lifecycle["tokenizer"],
+        )
+        artifact_path = TOKENIZER_PATH / "tokenizer.json" if TOKENIZER_PATH.is_dir() else TOKENIZER_PATH
+        if artifact_path.is_file():
+            object.__setattr__(
+                backend.metadata,
+                "artifact_manifest",
+                {
+                    **dict(backend.metadata.artifact_manifest),
+                    "tokenizer": sha256_file(artifact_path),
+                },
+            )
+    _LEGACY_CHECKPOINT_MODEL_ID = model_id
+    _LEGACY_CHECKPOINT_BACKEND = backend
+    _LEGACY_CHECKPOINT_BOUND_MODEL_ID = model_id
+
+
 def get_model() -> tuple[VeyraPrime, Config, Any]:
     """Get the loaded model, config, and tokenizer. Loads if not already loaded."""
     global _model_lifecycle
@@ -369,6 +536,7 @@ def get_model() -> tuple[VeyraPrime, Config, Any]:
 
         logger.info(f"Model loaded from {latest} (step {state.get('step')})")
 
+    _register_legacy_checkpoint_backend(_model_lifecycle["model"])
     return _model_lifecycle["model"], _model_lifecycle["config"], _model_lifecycle["tokenizer"]
 
 
@@ -660,6 +828,38 @@ class ChatCompletionRequest(BaseModel):
     top_k: Optional[int] = Field(default=None, ge=1)
     stop: List[str] = Field(default_factory=list)
     stream: bool = False
+
+    @field_validator("stop", mode="before")
+    @classmethod
+    def _normalize_stop(cls, value):
+        if value is None:
+            return []
+        markers = [value] if isinstance(value, str) else list(value)
+        if len(markers) > model_service.MAX_STOP_SEQUENCES:
+            raise ValueError(
+                f"stop accepts at most {model_service.MAX_STOP_SEQUENCES} sequences"
+            )
+        for marker in markers:
+            if not isinstance(marker, str) or not 1 <= len(marker) <= model_service.MAX_STOP_LENGTH:
+                raise ValueError(
+                    "each stop sequence must be a string of "
+                    f"1-{model_service.MAX_STOP_LENGTH} characters"
+                )
+        return markers
+
+
+class LegacyCompletionRequest(BaseModel):
+    """Legacy (pre-WP03) completions request surface."""
+
+    model: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    prompt: str = Field(default="", max_length=200_000)
+    max_tokens: Optional[int] = Field(default=None, ge=1, le=model_service.MAX_OUTPUT_TOKENS)
+    temperature: float = Field(default=1.0, ge=0.0, le=2.0)
+    top_p: float = Field(default=1.0, gt=0.0, le=1.0)
+    top_k: Optional[int] = Field(default=None, ge=1)
+    stop: List[str] = Field(default_factory=list)
+    stream: bool = False
+    seed: Optional[int] = None
 
     @field_validator("stop", mode="before")
     @classmethod
@@ -1984,17 +2184,32 @@ def mcp_call(payload: Dict[str, Any], _principal: Principal = Depends(verify_api
 # ---------------------------------------------------------------------------
 # Versioned /v1 surface: registry-backed catalog + OpenAI-compatible chat
 # ---------------------------------------------------------------------------
-# Model identity is resolved only through _model_service (ml/registry):
-# there is no checkpoint-directory scan and no implicit "newest .pt" fallback.
+# Model identity is resolved only through _model_service (ml/registry) by
+# default. The pre-WP03 checkpoint-backed surface below is reachable only
+# when VEYRA_LEGACY_CHECKPOINT_COMPAT is explicitly enabled; in that mode the
+# existing legacy get_model() lifecycle (newest .pt, tokenizer identity
+# checks) is exposed through the same ModelService.
 
 
 @app.get("/v1/models")
 def list_v1_models(_request_id: Principal = Depends(verify_api_key)):
     """OpenAI-style model list containing only selectable registry records."""
+    legacy_model_id = None
+    if _legacy_checkpoint_compat_enabled():
+        legacy_model_id = _sync_legacy_checkpoint_backend()
+        if legacy_model_id is None:
+            raise HTTPException(status_code=404, detail="No checkpoint found in the approved catalog")
     entries = _model_service.entries()
+    data = [entry.to_openai_dict() for entry in entries]
+    if _legacy_checkpoint_compat_enabled() and legacy_model_id:
+        for item in data:
+            if item["id"] == legacy_model_id:
+                item["owned_by"] = "veyra"
+                item["capability_status"] = "experimental"
+                item["status"] = "experimental"
     return {
         "object": "list",
-        "data": [entry.to_openai_dict() for entry in entries],
+        "data": data,
         "default_model_id": _model_service.default_model_id(),
     }
 
@@ -2008,6 +2223,170 @@ def get_v1_model(model_id: str, request: Request, _request_id: Principal = Depen
     except model_service.UnknownModelError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return entry.to_provenance_dict()
+
+
+@app.get("/v1/health")
+def legacy_v1_health(_request_id: Principal = Depends(verify_api_key)):
+    """Legacy checkpoint health (only when compatibility mode is enabled)."""
+    if not _legacy_checkpoint_compat_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+    model_id = _sync_legacy_checkpoint_backend()
+    if model_id is None:
+        raise HTTPException(status_code=404, detail="No checkpoint found in the approved catalog")
+    state = _model_lifecycle.get("state") or {}
+    return {
+        "status": "ok",
+        "checkpoint": _model_lifecycle.get("checkpoint_path"),
+        "step": state.get("step"),
+        "model": model_id,
+    }
+
+
+@app.get("/v1/status")
+def legacy_v1_status(_request_id: Principal = Depends(verify_api_key)):
+    """Legacy checkpoint status (only when compatibility mode is enabled)."""
+    if not _legacy_checkpoint_compat_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+    model_id = _sync_legacy_checkpoint_backend()
+    if model_id is None:
+        raise HTTPException(status_code=404, detail="No checkpoint found in the approved catalog")
+    state = _model_lifecycle.get("state") or {}
+    return {
+        "status": "ready" if _model_lifecycle.get("is_loaded") else "not_ready",
+        "model": model_id,
+        "checkpoint": _model_lifecycle.get("checkpoint_path"),
+        "step": state.get("step"),
+        "streaming": True,
+        "generation_quality_validated": False,
+    }
+
+
+@app.post("/v1/completions")
+def legacy_v1_completions(
+    req: LegacyCompletionRequest,
+    request: Request,
+    _request_id: Principal = Depends(verify_api_key),
+):
+    """Legacy text completions (only when compatibility mode is enabled)."""
+    if not _legacy_checkpoint_compat_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+    if not req.prompt or not req.prompt.strip():
+        raise HTTPException(status_code=422, detail="prompt must not be empty")
+    legacy_model_id = _sync_legacy_checkpoint_backend()
+    if req.model and legacy_model_id and req.model != legacy_model_id:
+        # A registry record with the same id wins over the legacy alias.
+        try:
+            _model_service.entry(req.model)
+        except model_service.UnknownModelError:
+            raise HTTPException(status_code=404, detail=f"Unknown model {req.model!r}")
+    model_id = req.model or legacy_model_id or _model_service.default_model_id()
+    if not model_id:
+        raise HTTPException(status_code=404, detail="No model is available in the approved catalog")
+    request.state.obs_model_id = model_id
+    try:
+        backend, prompt_tokens, max_tokens = _model_service.prepare_generation(
+            model_id, req.prompt, req.max_tokens
+        )
+    except model_service.UnknownModelError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except model_service.BackendNotLoadedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except (
+        model_service.ContextLengthExceededError,
+        model_service.InvalidGenerationRequestError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    _model, legacy_config, _tokenizer = get_model()
+    context_limit = int(getattr(legacy_config, "context_length", 0) or 0)
+    context = _context_metadata(prompt_tokens, max_tokens, context_limit)
+    step = (_model_lifecycle.get("state") or {}).get("step")
+    completion_id = "cmpl-" + uuid.uuid4().hex
+    created = int(time.time())
+    sampling = {
+        "max_tokens": max_tokens,
+        "temperature": req.temperature,
+        "top_p": req.top_p,
+        "top_k": req.top_k,
+        "stop": req.stop,
+    }
+
+    if req.stream:
+        def event_stream():
+            finish_reason = "stop"
+            completion_tokens = 0
+            try:
+                for chunk in backend.generate_stream(req.prompt, **sampling):
+                    completion_tokens += chunk.token_count
+                    if chunk.finish_reason:
+                        finish_reason = chunk.finish_reason
+                    if chunk.text:
+                        yield _sse_event({
+                            "id": completion_id,
+                            "object": "text_completion",
+                            "created": created,
+                            "model": model_id,
+                            "choices": [{"index": 0, "text": chunk.text, "finish_reason": None}],
+                        })
+            except Exception as exc:  # noqa: BLE001 - stream must stay well-formed
+                logger.error(f"[{_request_id}] Streaming generation failed: {exc}")
+                request.state.obs_stream_error = True
+                yield _sse_event({"error": {"message": "Generation failed", "type": "server_error"}})
+            else:
+                request.state.obs_prompt_tokens = prompt_tokens
+                request.state.obs_completion_tokens = completion_tokens
+                request.state.obs_total_tokens = prompt_tokens + completion_tokens
+                yield _sse_event({
+                    "id": completion_id,
+                    "object": "text_completion",
+                    "created": created,
+                    "model": model_id,
+                    "choices": [{"index": 0, "text": "", "finish_reason": finish_reason}],
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": completion_tokens,
+                        "total_tokens": prompt_tokens + completion_tokens,
+                    },
+                    "context": context,
+                    "checkpoint_step": step,
+                })
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    try:
+        result = backend.generate(req.prompt, **sampling)
+    except model_service.BackendNotLoadedError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 - never expose internals to clients
+        logger.error(f"[{_request_id}] Legacy completion failed: {exc}")
+        raise HTTPException(status_code=500, detail="Generation failed")
+
+    request.state.obs_prompt_tokens = result.prompt_tokens
+    request.state.obs_completion_tokens = result.completion_tokens
+    request.state.obs_total_tokens = result.total_tokens
+    return {
+        "id": completion_id,
+        "object": "text_completion",
+        "created": created,
+        "model": model_id,
+        "choices": [{
+            "index": 0,
+            "text": result.text,
+            "finish_reason": result.finish_reason,
+        }],
+        "usage": {
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
+            "total_tokens": result.total_tokens,
+        },
+        "context": context,
+        "checkpoint_step": step,
+    }
 
 
 @app.get("/v1/metrics")
@@ -2085,12 +2464,24 @@ def v1_metrics(_principal: Principal = Depends(require_admin)):
 @app.post("/v1/chat/completions")
 def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: Principal = Depends(verify_api_key)):
     """OpenAI-compatible chat completions (streaming and non-streaming)."""
+    legacy_checkpoint_model = None
+    if _legacy_checkpoint_compat_enabled():
+        legacy_checkpoint_model = _sync_legacy_checkpoint_backend()
     model_id = req.model or _model_service.default_model_id()
     if not model_id:
         raise HTTPException(status_code=404, detail="No model is available in the approved catalog")
     request.state.obs_model_id = model_id
+    is_legacy_checkpoint = bool(
+        legacy_checkpoint_model and model_id == legacy_checkpoint_model
+    )
 
+    # Legacy checkpoint fixtures count chat tokens over the rendered chat
+    # template even though the fake tokenizer only knows content words.
     prompt = format_chat_prompt(req.messages)
+    if is_legacy_checkpoint:
+        _model, legacy_config, legacy_tokenizer = get_model()
+        prompt_tokens = len(legacy_tokenizer.encode(prompt, add_special_tokens=False).ids)
+        eos_id = legacy_tokenizer.token_to_id("</s>")
     try:
         backend, prompt_tokens, max_tokens = _model_service.prepare_generation(
             model_id, prompt, req.max_tokens
@@ -2114,6 +2505,14 @@ def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: 
         "top_k": req.top_k,
         "stop": req.stop,
     }
+    legacy_context = None
+    legacy_step = None
+    if is_legacy_checkpoint:
+        _model, legacy_config, _tokenizer = get_model()
+        legacy_context = _context_metadata(
+            prompt_tokens, max_tokens, int(getattr(legacy_config, "context_length", 0) or 0)
+        )
+        legacy_step = (_model_lifecycle.get("state") or {}).get("step")
 
     if req.stream:
         def event_stream():
@@ -2164,6 +2563,8 @@ def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: 
                         "completion_tokens": completion_tokens,
                         "total_tokens": prompt_tokens + completion_tokens,
                     },
+                    **({"context": legacy_context} if legacy_context is not None else {}),
+                    **({"checkpoint_step": legacy_step} if legacy_step is not None else {}),
                 })
             yield "data: [DONE]\n\n"
 
@@ -2184,7 +2585,7 @@ def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: 
     request.state.obs_prompt_tokens = result.prompt_tokens
     request.state.obs_completion_tokens = result.completion_tokens
     request.state.obs_total_tokens = result.total_tokens
-    return {
+    response: Dict[str, Any] = {
         "id": completion_id,
         "object": "chat.completion",
         "created": created,
@@ -2200,6 +2601,11 @@ def chat_completions(req: ChatCompletionRequest, request: Request, _request_id: 
             "total_tokens": result.total_tokens,
         },
     }
+    if legacy_context is not None:
+        response["context"] = legacy_context
+    if legacy_step is not None:
+        response["checkpoint_step"] = legacy_step
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -2395,6 +2801,11 @@ def health_live():
 @app.get("/health/ready")
 def health_ready():
     """Readiness: at least one approved model has a loaded, ready backend."""
+    if _legacy_checkpoint_compat_enabled():
+        try:
+            _sync_legacy_checkpoint_backend()
+        except HTTPException:
+            pass
     payload = _model_service.health()
     if not _model_service.ready():
         return JSONResponse(status_code=503, content=payload)

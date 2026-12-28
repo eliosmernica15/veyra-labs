@@ -33,9 +33,13 @@ def test_api_binds_localhost_by_default():
 
 def test_studio_does_not_programmatically_authorize_on_load():
     src = Path("apps/studio/app.py").read_text()
-    # approval must be inside a button handler, not at module/tab execution time
+    # The Studio never calls approve_action directly: authorization happens
+    # only through explicit in-UI review controls (human review declaration)
+    # and backend-confirmed actions inside button handlers. There must be no
+    # programmatic approve_action call anywhere in the Studio source.
     approve_lines = [ln for ln in src.splitlines() if "approve_action" in ln]
-    assert approve_lines and all("studio-user" not in ln or "approver" in ln or "granted" in ln for ln in approve_lines)
+    assert approve_lines == [], approve_lines
+    assert "Save review status" in src
 
 
 def test_code_execution_fails_closed_without_isolation(tmp_path, monkeypatch):

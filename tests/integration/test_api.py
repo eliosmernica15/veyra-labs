@@ -75,6 +75,8 @@ def install_fake_checkpoint(tmp_path, monkeypatch):
 
     monkeypatch.setattr(api, "CHECKPOINT_DIR", tmp_path)
     monkeypatch.setattr(api, "TOKENIZER_PATH", tmp_path / "tokenizer.json")
+    monkeypatch.setenv("VEYRA_LEGACY_CHECKPOINT_COMPAT", "1")
+    monkeypatch.setattr(api, "LEGACY_CHECKPOINT_COMPAT", True)
     monkeypatch.setattr(api, "load_checkpoint", lambda _path: (model, state, config))
     monkeypatch.setattr(api, "load_tokenizer", lambda _path: tokenizer)
     monkeypatch.delenv("VEYRA_TOKENIZER_PATH", raising=False)
@@ -520,6 +522,14 @@ def test_legacy_generate_rejects_context_overflow(tmp_path, monkeypatch):
 
 def test_v1_missing_checkpoint_fails_clearly(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "CHECKPOINT_DIR", tmp_path)
+    monkeypatch.setenv("VEYRA_LEGACY_CHECKPOINT_COMPAT", "1")
+    monkeypatch.setattr(api, "LEGACY_CHECKPOINT_COMPAT", True)
+    # Drop any in-memory legacy record from earlier tests in this process.
+    if api._LEGACY_CHECKPOINT_MODEL_ID:
+        api._model_service.unregister_model(api._LEGACY_CHECKPOINT_MODEL_ID)
+        api._LEGACY_CHECKPOINT_MODEL_ID = None
+        api._LEGACY_CHECKPOINT_BACKEND = None
+        api._LEGACY_CHECKPOINT_BOUND_MODEL_ID = None
     api._model_lifecycle["is_loaded"] = False
     r = client.get("/v1/models")
     assert r.status_code == 404
