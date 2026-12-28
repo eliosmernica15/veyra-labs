@@ -169,6 +169,47 @@ def test_streaming_offset_beyond_end_keeps_nothing():
     assert stats["cursor_records"] == 5  # stays at requested offset; main() refuses empty texts
 
 
+class _SkippableStream:
+    """Fake datasets-style stream exposing skip(n) (whole-shard skip)."""
+
+    def __init__(self, rows):
+        self._rows = rows
+        self.skip_calls = []
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def skip(self, n):
+        self.skip_calls.append(n)
+        return iter(self._rows[n:])
+
+
+def test_streaming_consumer_prefers_dataset_level_skip():
+    source = get_source("finemath-4plus")
+    rows = [{"text": _long(w)} for w in ("zero", "one", "two", "three")]
+    stream = _SkippableStream(rows)
+    texts, stats = consume_streamed_records(source, stream, offset=2, max_bytes=10**9)
+    assert stream.skip_calls == [2]
+    assert texts == [rows[2]["text"], rows[3]["text"]]
+    assert stats["records_skipped"] == 2
+    assert stats["cursor_records"] == 4
+    assert stats["record_cursors"] == [(2, 3), (3, 4)]
+
+
+def test_streaming_consumer_falls_back_when_skip_raises():
+    source = get_source("finemath-4plus")
+    rows = [{"text": _long(w)} for w in ("zero", "one", "two")]
+
+    class _BrokenSkip(_SkippableStream):
+        def skip(self, n):
+            raise RuntimeError("skip unsupported")
+
+    texts, stats = consume_streamed_records(source, _BrokenSkip(rows), offset=1, max_bytes=10**9)
+    assert texts == [rows[1]["text"], rows[2]["text"]]
+    assert stats["records_skipped"] == 1
+    assert stats["cursor_records"] == 3
+
+
 def test_validate_stream_refusals():
     with pytest.raises(ValueError, match="requires --corpus-source"):
         validate_stream_corpus_args(stream_corpus=True, tokenizer_path="tok", license_review_ref="r1")
