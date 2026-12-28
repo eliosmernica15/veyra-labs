@@ -16,6 +16,7 @@ from scripts.free_remote_train import (
     consume_streamed_records,
     corpus_metadata_fields,
     cursor_after_consumed_tokens,
+    cursor_after_touched_windows,
     effective_corpus_offset,
     main,
     resolve_pinned_tokenizer_path,
@@ -141,6 +142,38 @@ def test_consumed_token_cursor_never_skips_unseen_documents():
     assert cursor_after_consumed_tokens(
         offset=10, record_spans=None, document_spans=spans, consumed_end=0
     ) == 13
+
+
+def test_touched_window_cursor_under_shuffled_consumption():
+    """Shuffled touches must not let the cursor jump over untrained docs."""
+    spans = [(0, 5), (5, 10), (10, 15)]  # one doc per seq=5 window
+    record_spans = [(10, 11), (11, 12), (12, 13)]
+    kw = dict(offset=10, record_spans=record_spans, document_spans=spans, seq_len=5)
+    # Only the last window touched: a prefix cursor would jump to 13; the
+    # touched-window cursor must stay at the slice start.
+    assert cursor_after_touched_windows(touched_windows={2}, **kw) == 10
+    # First doc fully touched, second untouched: advance past doc 0 only,
+    # even though window 2 (doc 2) was also touched.
+    assert cursor_after_touched_windows(touched_windows={0, 2}, **kw) == 11
+    # All windows touched: full loaded slice.
+    assert cursor_after_touched_windows(touched_windows={0, 1, 2}, **kw) == 13
+    # Nothing touched: stay at offset.
+    assert cursor_after_touched_windows(touched_windows=set(), **kw) == 10
+
+
+def test_touched_window_cursor_document_spanning_windows():
+    # Doc 0 spans windows 0-1 (seq=4), doc 1 lies in window 2.
+    spans = [(0, 7), (7, 12)]
+    record_spans = [(0, 1), (1, 2)]
+    kw = dict(offset=0, record_spans=record_spans, document_spans=spans, seq_len=4)
+    # Only one of doc 0's two windows touched: not fully consumed.
+    assert cursor_after_touched_windows(touched_windows={1, 2}, **kw) == 0
+    assert cursor_after_touched_windows(touched_windows={0, 1}, **kw) == 1
+    assert cursor_after_touched_windows(touched_windows={0, 1, 2}, **kw) == 2
+    # Legacy fallback without record spans: offset + kept count.
+    assert cursor_after_touched_windows(
+        offset=3, record_spans=None, document_spans=spans, touched_windows=set(), seq_len=4
+    ) == 5
 
 
 def test_shuffled_window_order_is_permutation_and_deterministic():
