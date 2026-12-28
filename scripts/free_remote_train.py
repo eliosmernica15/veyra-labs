@@ -211,6 +211,16 @@ def resolve_corpus_source(key: str):
     return source
 
 
+def _rss_mb() -> float | None:
+    """Process RSS in MiB when psutil is available (stage diagnostics)."""
+    try:
+        import psutil
+
+        return round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+    except Exception:  # noqa: BLE001 - diagnostics must never break training
+        return None
+
+
 def consume_streamed_records(
     source: Any,
     records: Iterable[Any],
@@ -219,6 +229,7 @@ def consume_streamed_records(
     max_bytes: int = 50_000_000,
     min_chars: int = STREAM_MIN_CHARS,
     ledger: Any = None,
+    progress_every: int = 2000,
 ) -> tuple[list[str], dict[str, int]]:
     """Filter a stream starting at record ``offset``; return kept texts + stats.
 
@@ -238,14 +249,34 @@ def consume_streamed_records(
     if int(max_bytes) <= 0:
         raise ValueError("max_bytes must be > 0")
     text_fields = getattr(source, "text_fields", ("text",)) or ("text",)
-    iterator = iter(records)
+    iterator: Any = records
     skipped = 0
-    for _ in range(int(offset)):
+    # Prefer dataset-level skip(): datasets can skip whole shards without
+    # materialising every skipped record in Python (a manual per-record
+    # skip of a large cursor was killed with exit 137 on a free runner).
+    # Falls back to manual iteration for plain iterables / test fakes.
+    skip_fn = getattr(records, "skip", None)
+    if int(offset) > 0 and callable(skip_fn):
         try:
-            next(iterator)
-        except StopIteration:
-            break
-        skipped += 1
+            iterator = skip_fn(int(offset))
+            skipped = int(offset)
+            print(f"stream: dataset-level skip({int(offset)}) applied rss_mb={_rss_mb()}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - fall back to manual skip below
+            print(f"stream: dataset-level skip failed ({exc}); falling back to manual skip", flush=True)
+            iterator = records
+            skipped = 0
+    if skipped < int(offset):
+        iterator = iter(iterator)
+        for _ in range(int(offset) - skipped):
+            try:
+                next(iterator)
+            except StopIteration:
+                break
+            skipped += 1
+            if progress_every and skipped % int(progress_every) == 0:
+                print(f"stream: skipping {skipped}/{int(offset)} records rss_mb={_rss_mb()}", flush=True)
+    else:
+        iterator = iter(iterator)
 
     texts: list[str] = []
     seen_hashes: set[str] = set()
@@ -257,6 +288,11 @@ def consume_streamed_records(
         if text is None or len(text) < min_chars:
             seen_this_run += 1
             short += 1
+            if progress_every and seen_this_run % int(progress_every) == 0:
+                print(
+                    f"stream: kept={kept} seen_this_run={seen_this_run} short={short} rss_mb={_rss_mb()}",
+                    flush=True,
+                )
             continue
         digest = _document_hash(text)
         if digest in seen_hashes:
@@ -276,6 +312,11 @@ def consume_streamed_records(
         seen_this_run += 1
         kept += 1
         bytes_kept += encoded
+        if progress_every and seen_this_run % int(progress_every) == 0:
+            print(
+                f"stream: kept={kept} seen_this_run={seen_this_run} bytes_kept={bytes_kept} rss_mb={_rss_mb()}",
+                flush=True,
+            )
     stats = {
         "seen": seen_this_run,
         "seen_this_run": seen_this_run,
@@ -879,7 +920,13 @@ def main(argv: list[str] | None = None) -> int:
 
         from datasets import load_dataset
 
+        print(
+            f"stream: opening {source.hf_dataset_id}@{source.revision} config={source.config!r} "
+            f"split={source.split!r} offset={corpus_offset_used} rss_mb={_rss_mb()}",
+            flush=True,
+        )
         stream = load_dataset(source.hf_dataset_id, source.config, split=source.split, streaming=True, revision=source.revision)
+        print(f"stream: dataset opened, consuming rss_mb={_rss_mb()}", flush=True)
         texts, corpus_stats = consume_streamed_records(
             source, stream, offset=corpus_offset_used, max_bytes=max_bytes, ledger=ledger
         )
@@ -896,7 +943,10 @@ def main(argv: list[str] | None = None) -> int:
         if not texts:
             print("ERROR: streamed corpus yielded no kept records at/after the cursor (check --corpus-offset / --corpus-max-mb)", flush=True)
             return 2
+        print(f"stream: tokenizing {len(texts)} kept docs rss_mb={_rss_mb()}", flush=True)
         ids, document_spans = token_spans_for_texts(texts, tokenizer, eos_token_id)
+        print(f"stream: tokenized tokens_loaded={len(ids)} rss_mb={_rss_mb()}", flush=True)
+        texts = []  # raw strings no longer needed once ids/spans exist
         eos_id = eos_token_id or 0
     else:
         corpus = REPO_ROOT / "corpus.txt"
@@ -931,7 +981,7 @@ def main(argv: list[str] | None = None) -> int:
     if not chunks:
         print("ERROR: corpus too small for one training window", flush=True)
         return 2
-    print(f"tokens={len(ids)} windows={len(chunks)} seq_len={seq}", flush=True)
+    print(f"tokens={len(ids)} windows={len(chunks)} seq_len={seq} rss_mb={_rss_mb()}", flush=True)
 
     config = Veyra007Config(
         architecture_version="veyra-007",
@@ -1049,7 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
         tokens_processed += len(batch_windows) * seq
         losses.append(float(loss.detach()))
         if (step + 1) % 10 == 0 or step == 0:
-            print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s", flush=True)
+            print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s rss_mb={_rss_mb()}", flush=True)
         if args.save_interval > 0 and (step + 1) % args.save_interval == 0 and step + 1 < steps_to_run:
             current_cursor = cursor_after_consumed_tokens(
                 offset=corpus_offset_used,
