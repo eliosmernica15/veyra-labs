@@ -172,6 +172,7 @@ class AgentLoop:
         note: str = "",
         approval: Optional[bool] = None,
         approved_by: Optional[str] = None,
+        auth_token: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         # CRITICAL: never authorize any action while autonomous execution is enabled.
         if AGENT_AUTONOMOUS_EXECUTION:
@@ -187,23 +188,53 @@ class AgentLoop:
             # Legacy boolean/principal compatibility: accept the keywords so old
             # callers get an explicit denial instead of TypeError, but never treat
             # a bare boolean or a caller-supplied principal as external approval.
-            self.task.status = AgentStatus.STOPPED
-            reason = (
-                "A bare approval boolean or caller-supplied principal cannot authorize an action; "
-                "a verified external approval receipt or signed HMAC approval token is required"
-            )
-            self.task.error_message = f"Action not authorized: {reason}"
-            self.task.add_audit("authorize_denied", {"note": reason, "approved_by": approved_by})
-            return {"status": "denied", "reason": reason}
+            # The signed-token path below is the only legacy-style alternative:
+            # it still requires a verified HMAC token bound to this proposal.
+            if not (approval is True and auth_token is not None and approved_by):
+                self.task.status = AgentStatus.STOPPED
+                reason = (
+                    "A bare approval boolean or caller-supplied principal cannot authorize an action; "
+                    "a verified external approval receipt or signed HMAC approval token is required"
+                )
+                self.task.error_message = f"Action not authorized: {reason}"
+                self.task.add_audit("authorize_denied", {"note": reason, "approved_by": approved_by})
+                return {"status": "denied", "reason": reason}
         proposal = self.task.proposed_action
-        if proposal is None or not isinstance(approval_receipt, dict):
+        if proposal is None:
             self.task.status = AgentStatus.STOPPED
             reason = note or "A verified external approval receipt is required"
             self.task.error_message = f"Action not authorized: {reason}"
             self.task.add_audit("authorize_denied", {"note": reason})
             return {"status": "denied", "reason": reason}
         approval_id = proposal.get("approval_id")
-        if not approval_id or approval_receipt.get("action_id") != approval_id:
+        if not approval_id:
+            return {"status": "denied", "reason": "Proposal has no approval request"}
+        action_binding = self._action_binding(proposal["description"], proposal["details"])
+        if action_binding != proposal.get("approval_binding"):
+            return {"status": "denied", "reason": "Proposed action changed after approval was requested"}
+        if auth_token is not None and approved_by:
+            if approval_receipt is not None:
+                return {"status": "denied", "reason": "Provide either an approval receipt or a signed token, not both"}
+            approval_result = self.approval_system.approve_action(
+                approval_id, approved_by, note, auth_token=auth_token
+            )
+            if not approval_result["approved"]:
+                return {"status": "denied", "reason": approval_result["reason"]}
+            if not self.approval_system.verify_approval(approval_id, action_binding):
+                return {"status": "denied", "reason": "Approval is not bound to this exact action"}
+            self.task.authorized_action = copy.deepcopy(proposal)
+            self._authorized_action_id = approval_id
+            self.task.status = AgentStatus.AUTHORIZED
+            self.task.add_audit("authorize_granted", {"note": note, "action": self.task.authorized_action})
+            self.task_state.transition_to(TaskState.EXECUTING, f"Authorized: {note}")
+            return {"status": "authorized", "action": self.task.authorized_action}
+        if not isinstance(approval_receipt, dict):
+            self.task.status = AgentStatus.STOPPED
+            reason = note or "A verified external approval receipt is required"
+            self.task.error_message = f"Action not authorized: {reason}"
+            self.task.add_audit("authorize_denied", {"note": reason})
+            return {"status": "denied", "reason": reason}
+        if approval_receipt.get("action_id") != approval_id:
             return {"status": "denied", "reason": "Approval receipt does not identify the proposed action"}
         action_binding = self._action_binding(proposal["description"], proposal["details"])
         if action_binding != proposal.get("approval_binding"):
@@ -248,6 +279,7 @@ class AgentLoop:
                 result = {
                     "executed": False,
                     "executed_action": action,
+                    "execution_result": {"status": "denied", "reason": "No authorization"},
                     "mock_execution_note": "No authorization found; execution blocked.",
                     "permission_level": self.task.permission_level,
                     "iteration": self.iteration,
@@ -262,7 +294,8 @@ class AgentLoop:
                 proposal["details"],
             )
             if (
-                current_binding != proposal.get("approval_binding")
+                self.task.authorized_action != proposal
+                or current_binding != proposal.get("approval_binding")
                 or not self.approval_system.verify_approval(
                     self._authorized_action_id,
                     current_binding,
@@ -271,6 +304,7 @@ class AgentLoop:
                 result = {
                     "executed": False,
                     "executed_action": action,
+                    "execution_result": {"status": "denied", "reason": "Approval binding changed or is no longer valid"},
                     "mock_execution_note": "Approval binding changed or is no longer valid; execution blocked.",
                     "permission_level": self.task.permission_level,
                     "iteration": self.iteration,

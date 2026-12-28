@@ -283,11 +283,15 @@ def test_warmup_cosine_scheduler_state_restores_on_resume(tmp_path, monkeypatch)
     checkpoint_path = tmp_path / "first" / "checkpoint_step_1.pt"
     first_state = torch.load(checkpoint_path, weights_only=True, map_location="cpu")
     assert first_state["lr_schedule"] == "warmup_cosine"
+    # Current WarmupCosineScheduler state contract (see
+    # tests/unit/test_training_engine_v5.py): exact step/LR semantics, with
+    # max_lr/min_lr/current_step instead of the legacy step/base_lr names.
     assert first_state["scheduler_state_dict"] == {
-        "step": 1,
+        "current_step": 1,
         "total_steps": 3,
         "warmup_steps": 1,
-        "base_lr": 0.01,
+        "max_lr": 0.01,
+        "min_lr": 0.001,
     }
 
     resumed_path, _, _ = train(
@@ -300,7 +304,7 @@ def test_warmup_cosine_scheduler_state_restores_on_resume(tmp_path, monkeypatch)
         seed=3,
     )
     resumed_state = torch.load(resumed_path, weights_only=True, map_location="cpu")
-    assert resumed_state["scheduler_state_dict"]["step"] == 2
+    assert resumed_state["scheduler_state_dict"]["current_step"] == 2
     assert resumed_state["scheduler_state_dict"]["total_steps"] == 3
     assert resumed_state["lr_schedule"] == "warmup_cosine"
 

@@ -17,6 +17,16 @@ from agent.core.workspace_sandbox import WorkspaceSandbox
 
 
 class TestAdversarialSymlinkAndSandbox:
+    def _symlink(self, target: str, link: str) -> None:
+        try:
+            os.symlink(target, link)
+        except OSError as exc:
+            # Windows without Developer Mode / SeCreateSymbolicLink privilege
+            # cannot create symlinks at all; skip rather than error.
+            if exc.winerror == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                pytest.skip(f"symlink creation not permitted on this host: {exc}")
+            raise
+
     def test_symlink_escape_blocked_before_resolve(self, tmp_path: Path):
         workspace = tmp_path / "ws"
         workspace.mkdir()
@@ -26,7 +36,7 @@ class TestAdversarialSymlinkAndSandbox:
         tests_dir = workspace / "tests"
         tests_dir.mkdir()
         symlink_file = tests_dir / "escape_link.txt"
-        os.symlink(str(outside), str(symlink_file))
+        self._symlink(str(outside), str(symlink_file))
 
         sandbox = WorkspaceSandbox(workspace_roots=[str(workspace)], allowed_subpaths=["tests/"], allow_symlinks=False)
         res = sandbox.resolve_path("tests/escape_link.txt", str(workspace))
@@ -40,7 +50,7 @@ class TestAdversarialSymlinkAndSandbox:
         real_file = workspace / "real.txt"
         real_file.write_text("hello", encoding="utf-8")
         link_file = workspace / "link.txt"
-        os.symlink(str(real_file), str(link_file))
+        self._symlink(str(real_file), str(link_file))
 
         sandbox = WorkspaceSandbox(workspace_roots=[str(workspace)], allowed_subpaths=["."], allow_symlinks=False)
         res = sandbox.resolve_path("link.txt", str(workspace))
@@ -98,9 +108,33 @@ class TestAdversarialHMACApproval:
         # Single-use: second consume fails
         assert approval.consume_approval("act_strict", action_binding=binding_a) is False
 
-        # Replay of same token nonce on a new request fails
-        approval.request_approval("act_strict", "Edit tests/a.py", "standard", action_binding=binding_a)
-        replay = approval.approve_action("act_strict", approved_by="alice", auth_token=valid_token)
+        # Replay of same token nonce on a new request fails. Action ids are
+        # single-use (re-requesting "act_strict" raises, see
+        # test_agent_loop_checks_read_binding_before_real_access's companion
+        # approval-binding test), so the replay probe uses a fresh request id
+        # with the same nonce - the nonce replay check itself is unchanged.
+        approval.request_approval("act_strict_replay", "Edit tests/a.py", "standard", action_binding=binding_a)
+        replay_token = dict(valid_token)
+        replay_token["action_id"] = "act_strict_replay"
+        # Re-sign for the new action id with the same nonce so only the
+        # nonce-replay guard can reject it.
+        import hashlib as _hashlib
+        import hmac as _hmac
+
+        payload = "|".join([
+            replay_token["action_id"],
+            replay_token["principal"],
+            replay_token["binding_hash"],
+            f"{replay_token['issued_at']:.6f}",
+            f"{replay_token['expires_at']:.6f}",
+            replay_token["nonce"],
+        ])
+        replay_token["signature"] = _hmac.new(
+            authority._secret, payload.encode("utf-8"), _hashlib.sha256
+        ).hexdigest()
+        replay = approval.approve_action(
+            "act_strict_replay", approved_by="alice", auth_token=replay_token
+        )
         assert replay["approved"] is False
 
 

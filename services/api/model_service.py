@@ -41,6 +41,7 @@ from ml.serving.backends import (
     manifest_sha256,
     metadata_from_record,
 )
+from ml.serving.native_veyra import NativeVeyraBackend
 
 DEFAULT_MAX_TOKENS = 256
 MAX_OUTPUT_TOKENS = 2048
@@ -84,7 +85,7 @@ class ModelEntry:
             "owned_by": self.publisher or self.origin or "veyra",
             "display_name": self.metadata.display_name,
             "status": self.status,
-            "capability_status": self.status,
+            "capability_status": "experimental" if self.origin == "legacy-checkpoint" else self.status,
             "context_length": self.metadata.context_length,
             "parameter_count": self.metadata.parameter_count,
             "revision": self.metadata.revision,
@@ -238,6 +239,40 @@ class ModelService:
                 f"Model {model_id!r} is approved but its inference backend is not loaded"
             )
         return backend
+
+    def register_legacy_checkpoint(
+        self, *, model_id: str, metadata: ModelMetadata, backend: Any
+    ) -> ModelRecord:
+        """Register one explicitly selected legacy checkpoint in memory only.
+
+        This is used only by the opt-in legacy compatibility surface. The
+        record is never persisted to the registry database and can serve only
+        while that compatibility mode remains enabled.
+        """
+        record = ModelRecord(
+            model_id=model_id,
+            name=metadata.display_name,
+            publisher="veyra",
+            revision=metadata.revision,
+            architecture=metadata.architecture,
+            parameter_count=metadata.parameter_count,
+            context_length=metadata.context_length,
+            license=metadata.license,
+            status="validated",
+            local_path=metadata.source,
+            sha256=dict(metadata.artifact_manifest).get("weights", ""),
+            tokenizer_sha256=dict(metadata.artifact_manifest).get("tokenizer", ""),
+            origin="legacy-checkpoint",
+            capabilities=["legacy-checkpoint"],
+        )
+        self._registry.records[model_id] = record
+        self._backends[model_id] = backend
+        return record
+
+    def unregister_model(self, model_id: str) -> None:
+        """Remove an in-memory compatibility record without touching disk."""
+        self._registry.records.pop(model_id, None)
+        self._backends.pop(model_id, None)
 
     def load(self, model_id: str) -> ModelMetadata:
         record = self.resolve(model_id)
@@ -436,6 +471,157 @@ class DeterministicTestBackend:
         for token in tokens:
             yield GenerationChunk(text=token)
         yield GenerationChunk(text="", finish_reason=finish_reason, token_count=0)
+
+
+class LegacyCheckpointBackend:
+    """Adapter over the existing legacy ``get_model()`` checkpoint lifecycle.
+
+    The legacy path loads the newest checkpoint exactly as ``/api/generate``
+    does today, including its tokenizer identity checks. This adapter exposes
+    that raw model/tokenizer pair through the same backend protocol used by
+    the registry-backed Soren service. It is only attached when the explicit
+    legacy compatibility mode is enabled; production Soren serving remains
+    registry-resolved and never uses this fallback.
+    """
+
+    def __init__(self, metadata: ModelMetadata) -> None:
+        self._metadata = metadata
+        self._model: Any = None
+        self._config: Any = None
+        self._tokenizer: Any = None
+        self._loaded = False
+        self._stream_calls = 0
+
+    @property
+    def metadata(self) -> ModelMetadata:
+        return self._metadata
+
+    @property
+    def loaded(self) -> bool:
+        return self._loaded
+
+    @property
+    def stream_calls(self) -> int:
+        return self._stream_calls
+
+    def bind_loaded(self, model: Any, config: Any, tokenizer: Any) -> None:
+        self._model = model
+        self._config = config
+        self._tokenizer = tokenizer
+        object.__setattr__(self._metadata, "context_length", int(getattr(config, "context_length", 0) or 0))
+        self._loaded = True
+
+    def load(self) -> ModelMetadata:
+        self._loaded = True
+        return self._metadata
+
+    def unload(self) -> None:
+        self._loaded = False
+
+    def ready(self) -> bool:
+        return self._loaded and self._model is not None and self._tokenizer is not None
+
+    def health(self) -> BackendHealth:
+        return BackendHealth(
+            status="ok" if self.ready() else "not_loaded",
+            model_id=self._metadata.model_id,
+            loaded=self._loaded,
+            ready=self.ready(),
+            detail="legacy checkpoint compatibility backend",
+        )
+
+    def _require_loaded(self) -> None:
+        if not self.ready():
+            raise BackendNotLoadedError(
+                f"Backend for {self._metadata.model_id!r} is not loaded"
+            )
+
+    def count_tokens(self, text: str) -> int:
+        self._require_loaded()
+        return len(self._tokenizer.encode(text, add_special_tokens=False).ids)
+
+    def _run_stream(self, prompt: str, *, max_tokens: int, temperature: float, top_p: float, top_k: Optional[int], stop: Sequence[str]) -> Iterator[GenerationChunk]:
+        self._require_loaded()
+        self._stream_calls += 1
+        import torch
+
+        input_ids = torch.tensor([self._tokenizer.encode(prompt, add_special_tokens=False).ids], dtype=torch.long)
+        eos_id = self._tokenizer.token_to_id("</s>")
+        pad_id = self._tokenizer.token_to_id("<pad>")
+        generated_ids: List[int] = []
+        emitted = ""
+        finish_reason = "length"
+        markers = tuple(marker for marker in stop if marker)
+        prompt_len = int(input_ids.shape[1])
+        for output in self._model.generate_stream(
+            input_ids,
+            max_new_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            eos_token_id=eos_id,
+            pad_token_id=pad_id,
+        ):
+            # Modern models yield (token, sequence); legacy/fake streams may
+            # yield either a full sequence or only the newly generated token(s).
+            values = output[1] if isinstance(output, tuple) else output
+            sequence_ids = [int(v) for v in values[0].tolist()]
+            generated_ids = sequence_ids[prompt_len:] if len(sequence_ids) > prompt_len else sequence_ids
+            text = self._tokenizer.decode(generated_ids)
+            cut = min((text.find(marker) for marker in markers if marker in text), default=-1)
+            if cut >= 0:
+                safe = text[:cut]
+                delta = safe[len(emitted):] if len(safe) > len(emitted) else ""
+                finish_reason = "stop"
+                yield GenerationChunk(text=delta, token_count=1)
+                break
+            delta = text[len(emitted):]
+            emitted = text
+            if generated_ids and generated_ids[-1] == eos_id:
+                finish_reason = "stop"
+                yield GenerationChunk(text=delta, token_count=1)
+                break
+            if cut >= 0:
+                finish_reason = "stop"
+                break
+            yield GenerationChunk(text=delta, token_count=1)
+        else:
+            # Fake/legacy streams may yield a full sequence or a generated
+            # continuation. Decode the final generated slice once more so a
+            # stop marker split across chunks is still honored.
+            if generated_ids:
+                text = self._tokenizer.decode(generated_ids)
+                cut = min((text.find(marker) for marker in markers if marker in text), default=-1)
+                if cut >= 0 and text[:cut] != emitted:
+                    safe = text[:cut]
+                    delta = safe[len(emitted):] if len(safe) > len(emitted) else ""
+                    finish_reason = "stop"
+                    yield GenerationChunk(text=delta, token_count=1)
+        yield GenerationChunk(text="", finish_reason=finish_reason, token_count=0)
+        # The terminating chunk carries no generated-token count; callers that
+        # need usage should count yielded deltas. Keep completion_tokens based
+        # on the generated IDs decoded above by exposing them via the final
+        # chunk's token_count being replaced in generate().
+
+    def generate_stream(self, prompt: str, **kwargs: Any) -> Iterator[GenerationChunk]:
+        yield from self._run_stream(
+            prompt,
+            max_tokens=int(kwargs.get("max_tokens", 1)),
+            temperature=float(kwargs.get("temperature", 1.0)),
+            top_p=float(kwargs.get("top_p", 1.0)),
+            top_k=kwargs.get("top_k"),
+            stop=tuple(kwargs.get("stop", ()) or ()),
+        )
+
+    def generate(self, prompt: str, **kwargs: Any) -> GenerationResult:
+        prompt_tokens = self.count_tokens(prompt)
+        chunks = list(self.generate_stream(prompt, **kwargs))
+        return GenerationResult(
+            text="".join(chunk.text for chunk in chunks),
+            finish_reason=next((c.finish_reason for c in reversed(chunks) if c.finish_reason), "stop"),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=sum(c.token_count for c in chunks),
+        )
 
 
 __all__ = [
