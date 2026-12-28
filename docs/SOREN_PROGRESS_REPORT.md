@@ -196,6 +196,13 @@ Tracked baseline artifacts are listed in `docs/SOREN_BASELINE_AUDIT.md` Section 
 | Production base (periodic-resumed) | FineMath cursor 49,209→67,898 | 5,000 steps / 8.83M tok this segment | 6.322 ΓåÆ 6.533 (last segment; noisy) | **0.000** on every suite |
 | `soren-125m-sft-v0.1` | 57 complete teacher answers, 3 epochs, lr 1e-5 | SFT loss 7.12 ΓåÆ 6.36 | ΓÇö | **0.000** on every suite |
 | `soren-smollm-v0.1` (isolated lineage) | SmolLM-Cosmopedia-v2 streamed slice, 32,768 vocab, ctx 512, fresh run `52112892328` | 1,000 steps / 13.56M tok, cursor 16,823, bytes kept 62,913,940 | 12.272 ΓåÆ 7.687 | **0.000** on every suite |
+| `soren-125m-sft3-v0.1` | 57 complete teacher answers + 3,000 GSM8K-train rows (full + direct-answer formats), 4 epochs, lr 5e-5, run `52125793002` | 12,228 steps; SFT loss 7.497 ΓåÆ 1.633 | ΓÇö | **0.000** on every suite ΓÇö model learned GSM8K style (`####` endings even for capitals/code) but arithmetic/comprehension still wrong; GSM8K rows drowned chat rows 3000:57 |
+
+Teacher regeneration with thinking disabled (run `52122854803`, Qwen3-1.7B): 118/118
+kept answers usable (0 truncated-thinking, 0 held-out overlaps) vs 21/118 from the
+thinking-enabled run. Next SFT variants use that balanced chat/code/general set
+with answer-only GSM8K (800 rows) at 3 epochs, lr 3e-5, on both the FineMath and
+SmolLM bases; promotion still requires a measured held-out improvement.
 
 Loss falling on training text with held-out task accuracy stuck at zero means
 the model is learning FineMath problem *formatting*, not general chat/QA. More
