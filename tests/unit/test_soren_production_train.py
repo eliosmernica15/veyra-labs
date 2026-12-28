@@ -15,12 +15,16 @@ from scripts.free_remote_train import (
     build_notice,
     consume_streamed_records,
     corpus_metadata_fields,
+    cursor_after_consumed_tokens,
     effective_corpus_offset,
     main,
     resolve_pinned_tokenizer_path,
     select_tokenizer_mode,
+    shuffled_window_order,
     source_attribution,
+    token_spans_for_texts,
     validate_stream_corpus_args,
+    warmup_cosine_lr,
     write_notice_files,
 )
 from scripts.free_training_loop import dispatch_command
@@ -88,15 +92,73 @@ def test_cursor_cap_boundary_record_not_lost_and_chaining():
     texts1, stats1 = consume_streamed_records(source, records, offset=0, max_bytes=cap)
     assert texts1 == [docs[0]]
     assert stats1["cursor_records"] == 1  # docs[1] NOT counted: resume re-reads it
+    assert stats1["record_cursors"] == [(0, 1)]
 
     texts2, stats2 = consume_streamed_records(source, records, offset=stats1["cursor_records"], max_bytes=cap)
     assert texts2 == [docs[1]]
     assert stats2["cursor_records"] == 2
+    assert stats2["record_cursors"] == [(1, 2)]
 
     texts3, stats3 = consume_streamed_records(source, records, offset=stats2["cursor_records"], max_bytes=10**9)
     assert texts3 == [docs[2]]
     assert stats3["cursor_records"] == 3
     assert texts1 + texts2 + texts3 == docs  # chaining is disjoint and complete
+
+
+def test_consumed_token_cursor_never_skips_unseen_documents():
+    """A short run that only touched early windows must not advance past unseen docs."""
+
+    class _Tok:
+        def encode(self, text):
+            class _Enc:
+                ids = [1] * len(text.split())
+
+            return _Enc()
+
+    texts = ["a b c d", "e f g h", "i j k l"]
+    ids, spans = token_spans_for_texts(texts, _Tok(), eos_token_id=99)
+    # Each doc: 4 word tokens + EOS.
+    assert spans == [(0, 5), (5, 10), (10, 15)] and len(ids) == 15
+    record_spans = [(10, 11), (11, 12), (12, 13)]
+    # Nothing consumed -> cursor stays at the loaded offset.
+    assert cursor_after_consumed_tokens(
+        offset=10, record_spans=record_spans, document_spans=spans, consumed_end=0
+    ) == 10
+    # First document fully consumed (end=5) -> cursor advances past it only.
+    assert cursor_after_consumed_tokens(
+        offset=10, record_spans=record_spans, document_spans=spans, consumed_end=5
+    ) == 11
+    # Mid-second-document (shuffled consumption reached it): cursor stays at
+    # that document so the next run re-reads it whole instead of skipping.
+    assert cursor_after_consumed_tokens(
+        offset=10, record_spans=record_spans, document_spans=spans, consumed_end=7
+    ) == 11
+    # All consumed -> full loaded cursor.
+    assert cursor_after_consumed_tokens(
+        offset=10, record_spans=record_spans, document_spans=spans, consumed_end=15
+    ) == 13
+    # Legacy fallback without spans: offset + kept count.
+    assert cursor_after_consumed_tokens(
+        offset=10, record_spans=None, document_spans=spans, consumed_end=0
+    ) == 13
+
+
+def test_shuffled_window_order_is_permutation_and_deterministic():
+    first = shuffled_window_order(10, 42)
+    second = shuffled_window_order(10, 42)
+    assert sorted(first) == list(range(10))
+    assert first == second
+    assert shuffled_window_order(0, 42) == []
+
+
+def test_warmup_cosine_lr_shape():
+    kw = dict(total_steps=100, warmup_steps=10, peak_lr=1e-3, min_lr_ratio=0.1)
+    assert warmup_cosine_lr(0, **kw) == pytest.approx(1e-4)
+    assert warmup_cosine_lr(9, **kw) == pytest.approx(1e-3)
+    assert warmup_cosine_lr(50, **kw) > warmup_cosine_lr(99, **kw)
+    assert warmup_cosine_lr(100, **kw) == pytest.approx(1e-4)
+    # No warmup: starts at peak and decays to the floor.
+    assert warmup_cosine_lr(0, total_steps=10, warmup_steps=0, peak_lr=2e-3) == pytest.approx(2e-3)
 
 
 def test_streaming_offset_beyond_end_keeps_nothing():

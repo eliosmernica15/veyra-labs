@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import random
 import shutil
@@ -250,6 +251,7 @@ def consume_streamed_records(
     seen_hashes: set[str] = set()
     seen_this_run = kept = short = duplicate = withdrawn = 0
     bytes_kept = 0
+    record_spans: list[tuple[int, int]] = []
     for record in iterator:
         text = _record_text(record, text_fields)
         if text is None or len(text) < min_chars:
@@ -270,6 +272,7 @@ def consume_streamed_records(
             break  # terminating record: not consumed, not in cursor (see docstring)
         seen_hashes.add(digest)
         texts.append(text)
+        record_spans.append((int(offset) + seen_this_run, int(offset) + seen_this_run + 1))
         seen_this_run += 1
         kept += 1
         bytes_kept += encoded
@@ -287,11 +290,90 @@ def consume_streamed_records(
         "records_skipped": skipped,
         "cursor_records": int(offset) + seen_this_run,
     }
+    if record_spans:
+        stats["record_cursors"] = record_spans
     return texts, stats
 
 
 # Alias: the streaming consumer under its other natural name.
 consume_corpus_stream = consume_streamed_records
+
+
+def token_spans_for_texts(
+    texts: list[str], tokenizer: Any, eos_token_id: int | None
+) -> tuple[list[int], list[tuple[int, int]]]:
+    """Tokenize kept texts and return ``(ids, per-text [start, end) spans)``.
+
+    Each kept document contributes its tokens plus one EOS token. The spans
+    let training advance the record cursor only over documents whose tokens
+    were actually consumed, instead of jumping past a whole loaded slice
+    after a short run.
+    """
+    ids: list[int] = []
+    spans: list[tuple[int, int]] = []
+    for text in texts:
+        start = len(ids)
+        ids.extend(tokenizer.encode(text).ids)
+        if eos_token_id is not None:
+            ids.append(int(eos_token_id))
+        spans.append((start, len(ids)))
+    return ids, spans
+
+
+def cursor_after_consumed_tokens(
+    *,
+    offset: int,
+    record_spans: list[tuple[int, int]] | None,
+    document_spans: list[tuple[int, int]],
+    consumed_end: int,
+) -> int:
+    """Record cursor after consuming token prefix ``[0, consumed_end)``.
+
+    A record is fully consumed only when every one of its tokens lies before
+    the consumed end. If consumption stops mid-document, the cursor stays at
+    that document's stream index so the next run re-reads it whole (some
+    repeated tokens are preferable to silently skipping half a document).
+    Without span metadata, fall back to the pre-loaded slice end (offset +
+    kept records) for backward compatibility with old checkpoints.
+    """
+    if not record_spans:
+        return int(offset) + len(document_spans)
+    cursor = int(offset)
+    for doc_index, (_start, end) in enumerate(document_spans):
+        if end > consumed_end:
+            break
+        cursor = int(record_spans[doc_index][1])
+    return cursor
+
+
+def shuffled_window_order(num_windows: int, seed: int) -> list[int]:
+    """Deterministic shuffled epoch order over window indices (no replacement)."""
+    order = list(range(int(num_windows)))
+    random.Random(int(seed)).shuffle(order)
+    return order
+
+
+def warmup_cosine_lr(
+    step: int,
+    *,
+    total_steps: int,
+    warmup_steps: int,
+    peak_lr: float,
+    min_lr_ratio: float = 0.1,
+) -> float:
+    """Linear warmup then cosine decay (mirrors the existing LambdaLR shape)."""
+    if total_steps <= 0:
+        return float(peak_lr)
+    warmup = max(0, min(int(warmup_steps), int(total_steps)))
+    if warmup and step < warmup:
+        return float(peak_lr) * float(step + 1) / float(warmup)
+    if step >= total_steps:
+        return float(peak_lr) * float(min_lr_ratio)
+    decay_span = max(1, int(total_steps) - warmup)
+    progress = float(step - warmup) / float(decay_span)
+    cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+    floor = float(peak_lr) * float(min_lr_ratio)
+    return floor + (float(peak_lr) - floor) * cosine
 
 
 def prior_cursor_fields(resume_meta: Mapping[str, Any] | None) -> tuple[int, int, str]:
@@ -642,6 +724,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--vocab-size", type=int, default=4096)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--warmup-steps", type=int, default=0, help="linear LR warmup steps before cosine decay (0 = constant LR)")
+    ap.add_argument("--min-lr-ratio", type=float, default=0.1, help="cosine floor as a fraction of peak LR")
     ap.add_argument("--workdir", default="/tmp/soren-run")
     ap.add_argument("--commit", default=os.environ.get("SOREN_SOURCE_COMMIT", "master"))
     ap.add_argument("--repo-url", default="https://github.com/eliosmernica15/veyra-labs.git")
@@ -679,6 +763,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         return 2
 
+    if args.batch_size < 1:
+        print("ERROR: --batch-size must be >= 1", flush=True)
+        return 2
+    if args.warmup_steps < 0 or not (0.0 <= args.min_lr_ratio <= 1.0):
+        print("ERROR: --warmup-steps must be >= 0 and --min-lr-ratio within [0, 1]", flush=True)
+        return 2
     started = time.time()
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -737,6 +827,9 @@ def main(argv: list[str] | None = None) -> int:
     corpus_bytes_kept_this_run = 0
     prior_bytes_kept = 0
     corpus_cursor_records = 0
+    corpus_loaded_cursor_records = 0
+    document_spans: list[tuple[int, int]] = []
+    record_spans: list[tuple[int, int]] | None = None
     corpus_offset_used = int(args.corpus_offset or 0)
     corpus_size_for_meta = 0
     ids: list[int] = []
@@ -791,6 +884,8 @@ def main(argv: list[str] | None = None) -> int:
             source, stream, offset=corpus_offset_used, max_bytes=max_bytes, ledger=ledger
         )
         corpus_cursor_records = int(corpus_stats["cursor_records"])
+        corpus_loaded_cursor_records = corpus_cursor_records
+        record_spans = corpus_stats.get("record_cursors")  # type: ignore[assignment]
         corpus_bytes_kept_this_run = int(corpus_stats["bytes_kept_this_run"])
         corpus_size_for_meta = corpus_bytes_kept_this_run
         print(
@@ -801,10 +896,7 @@ def main(argv: list[str] | None = None) -> int:
         if not texts:
             print("ERROR: streamed corpus yielded no kept records at/after the cursor (check --corpus-offset / --corpus-max-mb)", flush=True)
             return 2
-        for doc in texts:
-            ids.extend(tokenizer.encode(doc).ids)
-            if eos_token_id is not None:
-                ids.append(eos_token_id)
+        ids, document_spans = token_spans_for_texts(texts, tokenizer, eos_token_id)
         eos_id = eos_token_id or 0
     else:
         corpus = REPO_ROOT / "corpus.txt"
@@ -832,6 +924,7 @@ def main(argv: list[str] | None = None) -> int:
 
         text = corpus.read_text(encoding="utf-8", errors="replace")
         ids = tokenizer.encode(text).ids
+        document_spans = [(0, len(ids))] if ids else []
 
     seq = args.seq_len
     chunks = [ids[i : i + seq] for i in range(0, max(0, len(ids) - seq), seq)]
@@ -871,20 +964,35 @@ def main(argv: list[str] | None = None) -> int:
         print(f"resume weights loaded missing={list(incompatible.missing_keys)} unexpected={list(incompatible.unexpected_keys)}", flush=True)
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    scheduler_state = None
     if resume_opt_path is not None:
         try:
             opt.load_state_dict(torch.load(str(resume_opt_path), map_location="cpu", weights_only=False))
             print("resume optimizer state restored", flush=True)
         except Exception as exc:  # noqa: BLE001 - weights-only resume is still valid
             print(f"WARNING: optimizer resume failed ({exc}); continuing weights-only", flush=True)
+        # Scheduler position lives in checkpoint metadata (not optimizer.pt).
+        scheduler_state = (resume_meta.get("training") or {}).get("scheduler_state")
+        if not isinstance(scheduler_state, dict):
+            scheduler_state = None
     steps_to_run = args.steps
     if args.target_steps > 0:
         steps_to_run = max(0, args.target_steps - prior_steps)
-    print(f"prior_steps={prior_steps} steps_to_run={steps_to_run} target={args.target_steps or 'n/a'}", flush=True)
+    print(f"prior_steps={prior_steps} steps_to_run={steps_to_run} target={args.target_steps or 'n/a'} batch_size={args.batch_size}", flush=True)
     rng = random.Random(42)
     model.train()
     losses: list[float] = []
     step_t0 = time.time()
+    # Shuffled epoch iteration without replacement (WP58): each optimizer
+    # step consumes the next ``batch_size`` windows; epochs repeat the slice
+    # only after every window was seen once. ``consumed_end`` tracks the
+    # highest token offset touched so the record cursor advances only over
+    # documents actually trained on in stream mode.
+    window_order = shuffled_window_order(len(chunks), 42)
+    window_cursor = 0
+    consumed_end = 0
+    tokens_processed = 0
+    scheduler_step = int(scheduler_state.get("step", prior_steps)) if isinstance(scheduler_state, dict) else prior_steps
     periodic = PeriodicCheckpointer(
         workdir,
         upload_repo=args.upload_repo,
@@ -906,22 +1014,61 @@ def main(argv: list[str] | None = None) -> int:
         indent=2,
     )
     for step in range(steps_to_run):
-        window = chunks[rng.randrange(len(chunks))]
-        x = torch.tensor([window], dtype=torch.long)
-        y = torch.tensor([window[1:] + [eos_id]], dtype=torch.long)
+        if window_cursor >= len(window_order):
+            window_order = shuffled_window_order(len(chunks), 42 + step)
+            window_cursor = 0
+        batch_indices = []
+        for _ in range(args.batch_size):
+            if window_cursor >= len(window_order):
+                window_order = shuffled_window_order(len(chunks), 42 + step)
+                window_cursor = 0
+            idx = window_order[window_cursor]
+            window_cursor += 1
+            batch_indices.append(idx)
+            consumed_end = max(consumed_end, (idx + 1) * seq)
+        batch_windows = [chunks[i] for i in batch_indices]
+        x = torch.tensor(batch_windows, dtype=torch.long)
+        y = torch.tensor([w[1:] + [eos_id] for w in batch_windows], dtype=torch.long)
+        # Warmup-cosine LR for this optimizer step (schedule length counts
+        # cumulative steps so resumed runs continue the same schedule).
+        global_step = prior_steps + step
+        for group in opt.param_groups:
+            group["lr"] = warmup_cosine_lr(
+                global_step,
+                total_steps=max(1, prior_steps + steps_to_run),
+                warmup_steps=args.warmup_steps,
+                peak_lr=args.lr,
+                min_lr_ratio=args.min_lr_ratio,
+            )
         loss = model.compute_loss((x, y))
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
+        scheduler_step = global_step + 1
+        tokens_processed += len(batch_windows) * seq
         losses.append(float(loss.detach()))
         if (step + 1) % 10 == 0 or step == 0:
             print(f"step {step+1}/{steps_to_run} loss={losses[-1]:.4f} elapsed={time.time()-step_t0:.1f}s", flush=True)
         if args.save_interval > 0 and (step + 1) % args.save_interval == 0 and step + 1 < steps_to_run:
+            current_cursor = cursor_after_consumed_tokens(
+                offset=corpus_offset_used,
+                record_spans=record_spans,
+                document_spans=document_spans,
+                consumed_end=consumed_end,
+            ) if args.stream_corpus else corpus_cursor_records
+            current_scheduler_state = {
+                "step": scheduler_step,
+                "total_steps": prior_steps + steps_to_run,
+                "warmup_steps": args.warmup_steps,
+                "peak_lr": args.lr,
+                "min_lr_ratio": args.min_lr_ratio,
+                "lr_schedule": "warmup_cosine" if args.warmup_steps > 0 else "constant",
+            }
             periodic_fields = corpus_metadata_fields(
                 source if args.stream_corpus else None,
                 license_review_ref=license_review_ref,
-                cursor_records=corpus_cursor_records,
+                cursor_records=current_cursor,
                 bytes_kept_this_run=corpus_bytes_kept_this_run,
                 prior_bytes_kept=prior_bytes_kept if args.stream_corpus else 0,
                 actual_vocab=actual_vocab,
@@ -935,7 +1082,12 @@ def main(argv: list[str] | None = None) -> int:
                 training={
                     "source": "free remote CPU training (GitHub-hosted runner, free public-repo minutes)",
                     "corpus_bytes": corpus_size_for_meta,
-                    "tokens": len(ids),
+                    "tokens_loaded": len(ids),
+                    "tokens_processed": tokens_processed,
+                    "tokens_processed_this_run": tokens_processed,
+                    "batch_size": args.batch_size,
+                    "scheduler_state": current_scheduler_state,
+                    "lr": args.lr,
                     "steps": prior_steps + step + 1,
                     "steps_this_run": step + 1,
                     "prior_steps": prior_steps,
@@ -947,6 +1099,7 @@ def main(argv: list[str] | None = None) -> int:
                     **periodic_fields,
                     "stream_corpus": bool(args.stream_corpus),
                     "corpus_offset": corpus_offset_used,
+                    "corpus_loaded_cursor_records": corpus_loaded_cursor_records,
                     "corpus_max_mb": args.corpus_max_mb if args.stream_corpus else None,
                     "stream_stats": corpus_stats,
                 },
@@ -956,7 +1109,7 @@ def main(argv: list[str] | None = None) -> int:
                 periodic_notice = build_notice(
                     source,
                     license_review_ref=license_review_ref,
-                    cursor_records=corpus_cursor_records,
+                    cursor_records=current_cursor,
                     bytes_kept=int(periodic_fields["corpus_bytes_kept"]),
                 )
             periodic.save_and_upload(
@@ -973,22 +1126,39 @@ def main(argv: list[str] | None = None) -> int:
                     "final_loss": losses[-1],
                     **periodic_fields,
                     "corpus_offset": corpus_offset_used,
+                    "corpus_loaded_cursor_records": corpus_loaded_cursor_records,
+                    "tokens_processed": tokens_processed,
+                    "scheduler_state": current_scheduler_state,
                     "stream_corpus": bool(args.stream_corpus),
                     "stream_stats": corpus_stats,
-                    "tokens": len(ids),
+                    "tokens_loaded": len(ids),
                     "periodic_checkpoint": True,
                 },
             )
             print(f"periodic checkpoint saved+uploaded at cumulative step {prior_steps + step + 1}", flush=True)
 
     cumulative_steps = prior_steps + len(losses)
+    final_cursor = cursor_after_consumed_tokens(
+        offset=corpus_offset_used,
+        record_spans=record_spans,
+        document_spans=document_spans,
+        consumed_end=consumed_end,
+    ) if args.stream_corpus else corpus_cursor_records
+    final_scheduler_state = {
+        "step": scheduler_step,
+        "total_steps": prior_steps + steps_to_run,
+        "warmup_steps": args.warmup_steps,
+        "peak_lr": args.lr,
+        "min_lr_ratio": args.min_lr_ratio,
+        "lr_schedule": "warmup_cosine" if args.warmup_steps > 0 else "constant",
+    }
 
     out_dir = workdir / out_subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     corpus_fields = corpus_metadata_fields(
         source if args.stream_corpus else None,
         license_review_ref=license_review_ref,
-        cursor_records=corpus_cursor_records,
+        cursor_records=final_cursor,
         bytes_kept_this_run=corpus_bytes_kept_this_run,
         prior_bytes_kept=prior_bytes_kept if args.stream_corpus else 0,
         actual_vocab=actual_vocab,
@@ -1008,7 +1178,12 @@ def main(argv: list[str] | None = None) -> int:
             "training": {
                 "source": "free remote CPU training (GitHub-hosted runner, free public-repo minutes)",
                 "corpus_bytes": corpus_size_for_meta,
-                "tokens": len(ids),
+                "tokens_loaded": len(ids),
+                "tokens_processed": tokens_processed,
+                "tokens_processed_this_run": tokens_processed,
+                "batch_size": args.batch_size,
+                "scheduler_state": final_scheduler_state,
+                "lr": args.lr,
                 "steps": cumulative_steps,
                 "steps_this_run": len(losses),
                 "prior_steps": prior_steps,
@@ -1019,6 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
                 **corpus_fields,
                 "stream_corpus": bool(args.stream_corpus),
                 "corpus_offset": corpus_offset_used,
+                "corpus_loaded_cursor_records": corpus_loaded_cursor_records,
                 "corpus_max_mb": args.corpus_max_mb if args.stream_corpus else None,
                 "stream_stats": corpus_stats,
             },
@@ -1036,9 +1212,13 @@ def main(argv: list[str] | None = None) -> int:
                 "final_loss": losses[-1] if losses else None,
                 **corpus_fields,
                 "corpus_offset": corpus_offset_used,
+                "corpus_loaded_cursor_records": corpus_loaded_cursor_records,
+                "tokens_processed": tokens_processed,
+                "scheduler_state": final_scheduler_state,
+                "batch_size": args.batch_size,
                 "stream_corpus": bool(args.stream_corpus),
                 "stream_stats": corpus_stats,
-                "tokens": len(ids),
+                "tokens_loaded": len(ids),
             },
             indent=2,
         ),
@@ -1047,11 +1227,11 @@ def main(argv: list[str] | None = None) -> int:
     notice_text = build_notice(
         source if args.stream_corpus else None,
         license_review_ref=license_review_ref,
-        cursor_records=corpus_cursor_records,
+        cursor_records=final_cursor,
         bytes_kept=int(corpus_fields["corpus_bytes_kept"]),
     )
     write_notice_files(out_dir, notice_text)
-    print(f"wrote NOTICE/data-attribution.txt (corpus_cursor_records={corpus_cursor_records})", flush=True)
+    print(f"wrote NOTICE/data-attribution.txt (corpus_cursor_records={final_cursor})", flush=True)
     (out_dir / "tokenizer_config.json").write_text(tokenizer_config_text, encoding="utf-8")
     manifest = {
         p.relative_to(out_dir).as_posix(): {"sha256": _sha256(p), "bytes": p.stat().st_size}
@@ -1061,7 +1241,9 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "manifest.json").write_text(json.dumps({"files": manifest}, indent=2, sort_keys=True), encoding="utf-8")
     print(json.dumps({"params": params, "actual_vocab": actual_vocab, "losses_tail": losses[-5:],
                       "corpus_source": corpus_fields["corpus_source"],
-                      "corpus_cursor_records": corpus_cursor_records,
+                      "corpus_cursor_records": final_cursor,
+                      "corpus_loaded_cursor_records": corpus_loaded_cursor_records,
+                      "tokens_processed": tokens_processed,
                       "corpus_bytes_kept": corpus_fields["corpus_bytes_kept"],
                       "out_dir": str(out_dir), "files": sorted(manifest)}, indent=2), flush=True)
 
