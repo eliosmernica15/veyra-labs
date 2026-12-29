@@ -211,3 +211,43 @@ general/code corpora (SmolLM slices), a stronger SFT mixture (WP52 regenerated
 with thinking disabled + GSM8K train), and promotion only on measured held-out
 improvement. No capability claim is made for any checkpoint above.
 
+## WP58-WP61 training-consumption fixes and SmolLM v0.2 (2026-12-28 to 2026-12-29)
+
+**Token-accounting correction:** earlier rows above that quote corpus volumes
+(e.g. "13.56M tok") were *loaded* corpus tokens, not tokens processed by
+optimizer steps. Production metadata now records `tokens_loaded` and
+`tokens_processed` separately; all rows below use processed tokens.
+
+| WP | Change | PR | Evidence |
+|---|---|---|---|
+| WP58 | Streaming pretraining: shuffled epoch windows without replacement, real `--batch-size`, warmup-cosine LR, consumed-token accounting; native serving stops on `<|eot|>` as well as `</s>` | #14 (`978b894`) | 39 targeted tests pass; EOT stop cut mean completion on `soren-smollm-sft-v0.1` to 18.6 tok (score unchanged, 1/21 raw) |
+| WP59 | Dataset-level `skip(offset)` for streaming resumes + progress/RSS stage logging | #15 (`cae4c9f`) | Run `52395437932` (batch 16 x seq 512) died exit 137 (SIGKILL/OOM) during manual per-record skip, before any step/upload; HF repo unchanged. After WP59 the same skip takes ~1.4 s |
+| WP60 | Cursor from the exact touched-window set, not a token prefix (prefix semantics silently skip untrained docs under shuffling) | #16 (`d314fa5`) | +2 unit tests (scattered touches cannot jump the cursor) |
+| WP61 | Persist cumulative touched windows in checkpoint metadata (slice-identity checked); resumes train remaining windows first; `corpus_bytes_at_cursor_this_run` | #17 (`f2eea6a`) | +4 unit tests (25 production-train tests pass). `soren-smollm-v0.2` predates the cumulative list, so its 1,200 touched windows are not recoverable; first WP61 resume starts cumulative fresh (no data loss, possible repeats) |
+
+| Checkpoint | Training data | Steps / tokens processed | Loss | Held-out score (21 tasks, greedy, 48 tok) |
+|---|---|---|---|---|
+| `soren-smollm-v0.1` (base, for comparison) | SmolLM-Cosmopedia-v2 slice, ctx 512 | 1,000 steps / 512,000 tok processed (13,562,295 loaded) | final 7.428 | **0/21 raw** |
+| `soren-smollm-sft-v0.1` (for comparison) | 954 SFT rows (Qwen3-0.6B 36 + Qwen3-1.7B no-think 118 + GSM8K answer-only 800), 3 epochs, lr 3e-5 | SFT final loss 0.928 | — | **1/21 raw** (chat greeting), 0/21 chat-wrapped |
+| `soren-smollm-v0.2` | Resumed from v0.1 (optimizer restored), next Cosmopedia slice at offset 16,823 (60 MiB cap), batch 4 x seq 512, lr 3e-4 warmup 50 cosine to cumulative step 1,300, run `52398605262` | 300 steps / **614,400 tok processed**, 1,200 distinct windows touched, 13,578,588 loaded; cursor stays 16,823 (no prefix doc fully touched in one run — WP61 now accumulates across runs); wall 2,902.8 s | 7.812 → 7.636 final (mean last 10: 7.455) | **0/21 raw** (same as base) |
+| `soren-smollm-v02-sft-v0.1` | Identical SFT recipe/data as `soren-smollm-sft-v0.1`, base = v0.2, run `52542104658` | 3 epochs, 954 usable rows | final 0.876 (mean last epoch 1.727) | **0/21 raw** — worse than v0.1+SFT (1/21); greeting regressed to garbage, most math replies are a bare number or empty |
+
+Checkpoint hashes (SHA-256 of `model.safetensors`, manifest-verified on
+download): `soren-smollm-v0.2`
+`f310a92ba785f6b0dbd07d77824600ea919b5e09403000d027a5e4dec5e786c6`;
+`soren-smollm-v02-sft-v0.1`
+`46c2f05d8ed8aede07dea3e0f7e3250cb4e2ac701a6736e09d9e08b04fda0a37`.
+HF model repo head after these uploads: `cb8f7b2c516e5ff6f3c75b45d16caddf9ce9be9d`.
+
+**Interpretation:** the WP58-WP61 fixes make training consumption exact and
+resumable (processed-token accounting, no skipped documents, cursor/epoch
+progress across runs), and v0.2's language-modeling loss did improve. But the
+extra 614k pretraining tokens did **not** improve held-out task accuracy, and
+SFT from v0.2 scored below SFT from v0.1. The binding constraint is SFT data
+scale/format (only 154 teacher demonstrations), not pretraining steps on the
+same slice. Next levers, in order: (1) generate a larger, broader teacher
+demonstration set (chat/math/code) with the pinned Qwen teachers; (2) SFT
+mixture/epoch tuning against the sealed suite; (3) continued pretraining
+across slices now that WP61 cursor progression works. No checkpoint above is
+promoted; no capability claim is made.
+
