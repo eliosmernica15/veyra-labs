@@ -15,8 +15,11 @@ from scripts.free_remote_train import (
     build_notice,
     consume_streamed_records,
     corpus_metadata_fields,
+    cumulative_touched_windows,
     cursor_after_consumed_tokens,
     cursor_after_touched_windows,
+    prefix_bytes_at_cursor,
+    remaining_window_order,
     effective_corpus_offset,
     main,
     resolve_pinned_tokenizer_path,
@@ -174,6 +177,51 @@ def test_touched_window_cursor_document_spanning_windows():
     assert cursor_after_touched_windows(
         offset=3, record_spans=None, document_spans=spans, touched_windows=set(), seq_len=4
     ) == 5
+
+
+def test_streaming_consumer_records_parallel_byte_lengths():
+    source = get_source("finemath-4plus")
+    a, b = _long("alpha"), _long("beta")
+    records = [{"text": a}, {"text": "short"}, {"text": b}]
+    texts, stats = consume_streamed_records(source, records, offset=0, max_bytes=10**9)
+    assert texts == [a, b]
+    assert stats["record_cursors"] == [(0, 1), (2, 3)]
+    assert stats["record_bytes"] == [len(a.encode()), len(b.encode())]
+    assert prefix_bytes_at_cursor(stats["record_cursors"], stats["record_bytes"], 1) == len(a.encode())
+
+
+def test_remaining_window_order_excludes_touched_and_is_deterministic():
+    order = remaining_window_order(10, touched={1, 4, 9}, seed=7)
+    assert sorted(order) == [0, 2, 3, 5, 6, 7, 8]
+    assert order == remaining_window_order(10, touched={1, 4, 9}, seed=7)
+    assert remaining_window_order(3, touched={0, 1, 2}, seed=7) == []
+
+
+def test_prefix_bytes_at_cursor():
+    spans = [(10, 11), (11, 12), (12, 13)]
+    sizes = [100, 250, 40]
+    assert prefix_bytes_at_cursor(spans, sizes, 10) == 0
+    assert prefix_bytes_at_cursor(spans, sizes, 11) == 100
+    assert prefix_bytes_at_cursor(spans, sizes, 12) == 350
+    assert prefix_bytes_at_cursor(spans, sizes, 99) == 390
+    assert prefix_bytes_at_cursor(None, sizes, 99) == 0
+
+
+def test_cumulative_touched_windows_slice_identity():
+    training = {
+        "corpus_offset": 16823,
+        "corpus_loaded_cursor_records": 33674,
+        "tokens_loaded": 13578588,
+        "windows_touched_cumulative": [0, 5, 5, 999999, -1],
+    }
+    kw = dict(offset=16823, loaded_cursor=33674, tokens_loaded=13578588, num_windows=26500)
+    assert cumulative_touched_windows(training, **kw) == {0, 5}
+    # Any identity mismatch (different slice) resets the epoch state.
+    assert cumulative_touched_windows(training, **{**kw, "offset": 0}) == set()
+    assert cumulative_touched_windows(training, **{**kw, "loaded_cursor": 1}) == set()
+    assert cumulative_touched_windows(training, **{**kw, "tokens_loaded": 1}) == set()
+    assert cumulative_touched_windows(None, **kw) == set()
+    assert cumulative_touched_windows({}, **kw) == set()
 
 
 def test_shuffled_window_order_is_permutation_and_deterministic():
