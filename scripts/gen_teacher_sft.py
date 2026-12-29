@@ -214,6 +214,308 @@ def seed_prompt_tasks() -> List[Dict[str, Any]]:
     ]
 
 
+EXPANDED_SOURCE_URI = "repo:scripts/gen_teacher_sft.py#expanded-prompts-v2"
+PROMPT_SETS: Tuple[str, ...] = ("seed", "expanded")
+
+
+def expanded_prompt_tasks() -> List[Dict[str, Any]]:
+    """Deterministic templated prompts (WP62) expanding the 120-prompt seed pool.
+
+    Every prompt is generated from fixed name/item/task tables below (no
+    randomness, no external data), so the pool is reproducible and CC0 like
+    the seed prompts. Templates favour short, unambiguously answerable tasks
+    (exact arithmetic, one-function code, one-sentence summaries) because
+    SFT keeps only complete final answers. Prompts are deduplicated by text
+    and are disjoint from the seed pool; held-out overlap is additionally
+    excluded downstream by the SFT loader's decontamination filter.
+    """
+    tasks: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    def add(domain: str, prompt: str, tag: str) -> None:
+        text = " ".join(str(prompt).split())
+        if not text or text in seen:
+            return
+        seen.add(text)
+        tasks.append(
+            {
+                "prompt": text,
+                "domain": domain,
+                "source_uri": EXPANDED_SOURCE_URI,
+                "source_license": SEED_SOURCE_LICENSE,
+                "split": "train",
+                "sealed": False,
+                "rights_status": "approved",
+                "tags": ["expanded", tag, domain],
+            }
+        )
+
+    names = (
+        "Maya", "Liam", "Sofia", "Noah", "Aisha", "Carlos", "Priya", "Kenji",
+        "Emma", "Omar", "Lena", "Felix", "Nadia", "Tomas", "Ingrid", "Ravi",
+    )
+    items = (
+        ("marble", "marbles"), ("sticker", "stickers"), ("apple", "apples"),
+        ("orange", "oranges"), ("book", "books"), ("pencil", "pencils"),
+        ("cookie", "cookies"), ("coin", "coins"), ("card", "cards"),
+        ("seedling", "seedlings"), ("bottle cap", "bottle caps"),
+        ("seashell", "seashells"), ("button", "buttons"), ("ribbon", "ribbons"),
+    )
+
+    # --- math: addition / subtraction word problems -------------------------
+    for i, name in enumerate(names):
+        _sing, plural = items[i % len(items)]
+        a, b = 6 + 3 * i, 4 + 2 * i
+        add("math", f"{name} has {a} {plural} and buys {b} more. How many {plural} does {name} have in all?", "add-word")
+        add("math", f"{name} had {a + b} {plural} and gave {b} to a friend. How many {plural} are left?", "subtract-word")
+    # --- math: multiplication (boxes / trays / rows) ------------------------
+    for i, name in enumerate(names):
+        _sing, plural = items[i % len(items)]
+        per_box, boxes = 4 + (i % 5), 3 + (i % 6)
+        add("math", f"A shop packs {plural} in boxes of {per_box}. How many {plural} are in {boxes} boxes? Show your working.", "multiply-word")
+        add("math", f"{name} arranges {plural} in {boxes} rows with {per_box} in each row. How many {plural} are there in total?", "multiply-word")
+    # --- math: equal sharing (exact division) -------------------------------
+    for i, name in enumerate(names):
+        _sing, plural = items[i % len(items)]
+        children, each = 3 + (i % 5), 4 + (i % 7)
+        total = children * each
+        add("math", f"{total} {plural} are shared equally among {children} children. How many {plural} does each child get?", "divide-word")
+    # --- math: change from a payment ----------------------------------------
+    for i, name in enumerate(names):
+        sing, _plural = items[i % len(items)]
+        price, pay = 3 + (i % 9), 20 + 5 * (i % 4)
+        if pay <= price:
+            pay = price + 10
+        add("math", f"One {sing} costs {price} coins and {name} pays with {pay} coins. How much change does {name} get?", "change")
+    # --- math: rate x days ---------------------------------------------------
+    for i, name in enumerate(names):
+        pages, days = 8 + 2 * i, 3 + (i % 6)
+        add("math", f"{name} reads {pages} pages every day. How many pages does {name} read in {days} days?", "rate")
+    # --- math: two-step give-and-buy -----------------------------------------
+    for i, name in enumerate(names):
+        _sing, plural = items[i % len(items)]
+        start, gave, bought = 30 + 4 * i, 3 + i, 5 + 2 * i
+        add("math", f"{name} has {start} {plural}. {name} gives {gave} to a friend and then buys {bought} more. How many {plural} does {name} have now?", "two-step")
+    # --- math: direct arithmetic ---------------------------------------------
+    for a, b in ((13, 29), (46, 18), (27, 35), (58, 24), (19, 47), (36, 39)):
+        add("math", f"What is {a} plus {b}? Show your working.", "add")
+    for a, b in ((52, 17), (73, 28), (91, 44), (68, 39), (85, 26), (47, 19)):
+        add("math", f"What is {a} minus {b}? Show your working.", "subtract")
+    for a, b in ((7, 6), (8, 9), (6, 12), (9, 7), (11, 5), (13, 4), (14, 3), (15, 6)):
+        add("math", f"What is {a} multiplied by {b}? Show your working.", "multiply")
+    for a, b in ((56, 8), (63, 9), (72, 8), (49, 7), (81, 9), (96, 12)):
+        add("math", f"What is {a} divided by {b}? Show your working.", "divide")
+    # --- math: sequences, fractions of a number, simple units ----------------
+    for start, step in ((2, 3), (5, 4), (10, 5), (3, 7), (8, 6), (14, 4)):
+        seq = ", ".join(str(start + step * k) for k in range(4))
+        add("math", f"What number comes next: {seq}, ...? Explain the pattern.", "sequence")
+    for n in (48, 64, 72, 80, 96, 120):
+        add("math", f"What is half of {n}? Explain how you found it.", "half")
+        add("math", f"What is a quarter of {n}? Explain how you found it.", "quarter")
+    for metres in (1, 2, 3, 4, 5, 6):
+        add("math", f"A rope is {metres} metres long. How long is the rope in centimetres?", "units")
+    for i, name in enumerate(names[:12]):
+        _sing, plural = items[i % len(items)]
+        groups = 3 + (i % 4)
+        add("math", f"Each of {groups} bags holds 6 {plural}. How many {plural} are held in all the bags?", "multiply-word")
+
+    # --- greeting ------------------------------------------------------------
+    audiences = (
+        "guests arriving at a small hotel", "students joining a chess club",
+        "visitors to a farmers' market", "new members of a book club",
+        "guests at a village fete", "children starting at a swimming club",
+        "visitors to a local museum", "new volunteers at an animal shelter",
+        "students arriving for their first science lesson",
+        "guests joining a guided walk in the hills",
+        "players joining a Saturday football team", "visitors at a craft fair",
+        "new readers joining a library story hour",
+        "guests arriving at a family bakery", "students joining a school choir",
+        "visitors to a community garden open day",
+    )
+    for audience in audiences:
+        add("greeting", f"Write a short friendly welcome message for {audience}.", "welcome")
+    occasions = (
+        "thank a neighbour for watering your plants while you were away",
+        "decline a birthday invitation politely",
+        "ask a colleague to reschedule a meeting",
+        "thank a teacher for their help this term",
+        "apologise for arriving late to dinner",
+        "ask a friend to keep a surprise party secret",
+        "thank a host for a lovely meal",
+        "decline a meeting invitation because you are travelling",
+        "ask a librarian for help finding a book",
+        "thank a coach after a hard training session",
+        "wish a colleague good luck on their first day",
+        "apologise to a neighbour for noisy repairs",
+        "ask a shopkeeper about returning a faulty kettle",
+        "thank a friend who lent you a bicycle",
+        "welcome a new neighbour to your street",
+        "close a friendly email to an old school friend",
+    )
+    for occasion in occasions:
+        add("greeting", f"Suggest a polite way to {occasion}. Write two or three sentences.", "polite")
+    for i, name in enumerate(names):
+        events = (
+            "her first day at school", "his new job", "her piano concert",
+            "his football final", "her art exhibition", "his graduation",
+            "her first day at university", "his music exam",
+            "her marathon run", "his new bakery opening",
+            "her first day volunteering at a shelter",
+            "his chess tournament",
+        )
+        add("greeting", f"Hello, please greet {name} warmly and wish them well for {events[i % len(events)]}.", "greet-event")
+
+    # --- general: simple explanations ----------------------------------------
+    why_topics = (
+        "the sky looks blue on a clear day", "metal railings feel cold on a winter morning",
+        "a mirror shows your reflection", "bubbles rise to the top of a fizzy drink",
+        "we yawn when we are tired", "hair stands up after rubbing a balloon on it",
+        "a ball thrown upward comes back down", "wet clothes dry faster on a windy day",
+        "sounds echo in a big empty hall", "ice cubes shrink in a warm drink",
+        "a compass needle points roughly north", "stars twinkle at night",
+        "a heavy ship floats on water", "paint dries after it is spread on a wall",
+        "breath clouds on a cold morning", "a straw in water looks bent",
+        "seeds need water to sprout", "the Moon shines without making its own light",
+        "a bicycle bell makes a ringing sound", "snow melts faster on a dark roof",
+        "a magnet picks up paper clips but not wooden beads",
+        "tides rise and fall by the coast", "a kettle whistles when the water boils",
+        "plants lean toward a window", "we see colour when light hits an object",
+        "a boat rocks when passengers move to one side",
+        "glass windows let light in but block the wind",
+        "a stretched rubber band snaps back into shape",
+        "hot air rises above a radiator", "a shadow changes length during the day",
+    )
+    for topic in why_topics:
+        add("general", f"Explain in simple words why {topic}.", "explain-why")
+    how_things = (
+        "a bicycle pump", "a thermos flask", "solar panels on a roof",
+        "a lighthouse", "a parachute", "a water filter jug",
+        "a barcode scanner in a shop", "a crane on a building site",
+        "a snow shovel", "a pair of binoculars", "a wind-up clock",
+        "a hot air balloon burner", "an umbrella", "a food steamer",
+        "a garden hose spray nozzle", "a mechanical pencil",
+        "a spinning top", "a zip fastener", "a paper plane staying aloft",
+        "a postage stamp sticking to an envelope",
+    )
+    for thing in how_things:
+        add("general", f"How does {thing} work, in simple terms?", "explain-how")
+    facts = (
+        "the main difference between reptiles and amphibians",
+        "why farmers rotate crops in their fields",
+        "how earthworms help garden soil",
+        "why some birds migrate in winter",
+        "the job of the roots of a plant",
+        "how a caterpillar becomes a butterfly, in four sentences",
+        "why the sea tastes salty",
+        "how frogs start life in ponds",
+        "why autumn leaves fall from trees",
+        "how pollen moves from flower to flower",
+        "the difference between a river and a lake",
+        "why mountains are often colder at the top",
+        "how bats find their way in the dark",
+        "why bread dough is left to rise before baking",
+        "the main parts of a flowering plant and their jobs",
+        "how a rainbow can appear without rain falling on you",
+        "why sand feels hot in the sun",
+        "how trees help prevent soil washing away",
+        "the difference between a seed and a nut",
+        "why we should protect wetlands",
+    )
+    for fact in facts:
+        add("general", f"Explain {fact} in plain language.", "explain-fact")
+
+    # --- code: write a small function ----------------------------------------
+    functions = (
+        ("sum_numbers", "takes a list of numbers and returns their total"),
+        ("largest_number", "takes a list of numbers and returns the largest one"),
+        ("count_vowels", "takes a string and returns how many vowels it contains"),
+        ("is_even_number", "takes an integer and returns True if it is even, otherwise False"),
+        ("fahrenheit_to_celsius", "takes a temperature in Fahrenheit and returns it in Celsius"),
+        ("rectangle_area", "takes a width and a height and returns the area of a rectangle"),
+        ("reverse_words", "takes a sentence and returns it with the words in reverse order"),
+        ("count_words", "takes a sentence and returns how many words it contains"),
+        ("average_value", "takes a list of numbers and returns their average"),
+        ("make_greeting", "takes a name and returns a friendly greeting containing that name"),
+        ("double_each", "takes a list of numbers and returns a new list with each number doubled"),
+        ("square_each", "takes a list of numbers and returns a new list with each number squared"),
+        ("first_word", "takes a sentence and returns its first word"),
+        ("longest_word", "takes a sentence and returns its longest word"),
+        ("to_upper_snake", "takes a phrase and returns it in upper case with underscores instead of spaces"),
+        ("is_positive", "takes a number and returns True if it is greater than zero"),
+        ("clamp_score", "takes a score and returns 0 if it is below 0, 100 if it is above 100, and the score itself otherwise"),
+        ("join_names", "takes a list of names and returns them joined into one comma-separated sentence"),
+        ("count_letters", "takes a text and a letter and returns how many times the letter appears"),
+        ("multiples_of_three", "takes a limit and returns the list of multiples of 3 up to that limit"),
+        ("greet_at_time", "takes an hour and returns a greeting for morning, afternoon or evening"),
+        ("grade_letter", "takes a percentage score and returns a letter grade (A, B, C, D or F)"),
+        ("flip_case_first", "takes a word and returns it with the first letter upper case and the rest lower case"),
+        ("sum_first_n", "takes n and returns the sum of the numbers from 1 to n"),
+    )
+    for fname, desc in functions:
+        add("code", f"Write a Python function called {fname} that {desc}. Include a short example of calling it.", "write-function")
+    snippets = (
+        "total = 0\nfor number in [4, 7, 2]:\n    total = total + number\nprint(total)",
+        "name = 'ana'\nif len(name) > 2:\n    print('long name')\nelse:\n    print('short name')",
+        "numbers = [3, 1, 4]\nprint(max(numbers))\nprint(min(numbers))",
+        "for i in range(3):\n    print('lap', i + 1)",
+        "word = 'hello'\nprint(word.upper())\nprint(len(word))",
+        "score = 85\nif score >= 90:\n    print('A')\nelif score >= 80:\n    print('B')\nelse:\n    print('C')",
+        "items = []\nitems.append('pen')\nitems.append('book')\nprint(len(items))",
+        "text = 'one,two,three'\nparts = text.split(',')\nprint(parts[1])",
+        "age = 12\nallowed = age >= 10 and age <= 18\nprint(allowed)",
+        "n = 5\nwhile n > 0:\n    print(n)\n    n = n - 1",
+        "prices = {'apple': 3, 'pear': 4}\nprint(prices['apple'] * 2)",
+        "def area(width, height):\n    return width * height\nprint(area(3, 4))",
+        "sentence = 'the cat sat'\nprint(sentence.replace('cat', 'dog'))",
+        "values = [10, 20, 30]\nprint(sum(values) / len(values))",
+        "letter = 'x'\ncount = 0\nfor ch in 'box fox':\n    if ch == letter:\n        count = count + 1\nprint(count)",
+        "missing = [1, 2, 4]\nfor n in range(1, 5):\n    if n not in missing:\n        print('missing', n)",
+        "print(' '.join(['red', 'green', 'blue']))",
+        "temp = 30\nlabel = 'hot' if temp > 25 else 'mild'\nprint(label)",
+        "grid = [[1, 2], [3, 4]]\nprint(grid[1][0])",
+        "def shout(text):\n    return text.upper() + '!'\nprint(shout('wow'))",
+    )
+    for snippet in snippets:
+        add("code", f"Explain what this Python code does, step by step:\n\n```python\n{snippet}\n```", "explain-code")
+
+    # --- summary --------------------------------------------------------------
+    activities = (
+        ("built a birdhouse in the garage", "a family of sparrows moved in by spring", "two weeks"),
+        ("planted a vegetable patch behind the school", "pupils harvested carrots by the end of term", "one term"),
+        ("repaired the village footbridge", "walkers could cross the stream safely again", "a month"),
+        ("trained for a charity fun run", "she finished the race and raised money for the library", "three months"),
+        ("started a homework club in the library", "dozens of children improved their reading", "a school year"),
+        ("restored an old bicycle", "it became his daily ride to work", "a few weekends"),
+        ("learned the violin", "she played in the school concert", "two years"),
+        ("organised a beach clean-up", "volunteers filled forty bags with rubbish", "one Saturday morning"),
+        ("kept a weather diary", "he spotted a pattern in the autumn rainfall", "six months"),
+        ("painted a mural on the community centre wall", "the youth group proudly unveiled it in June", "a fortnight"),
+    )
+    for i, name in enumerate(names[:10]):
+        activity, outcome, duration = activities[i % len(activities)]
+        add("summary", f'Summarize this passage in one sentence: "{name} {activity} over {duration}. By the end, {outcome}."', "summarize-one")
+        add("summary", f'Summarize this passage in two sentences: "{name} {activity} over {duration}. By the end, {outcome}."', "summarize-two")
+    pairs = (
+        ("Regular hand washing with soap reduces the spread of infections in schools.", "Health workers recommend washing hands before meals and after playing outside."),
+        ("The town library will open a new reading room in April.", "The room will seat forty readers and stay open until eight in the evening."),
+        ("Bees pollinate flowers as they collect nectar.", "Without bees, many fruit trees and crops would produce far fewer seeds."),
+        ("The river path floods whenever heavy rain lasts for more than a day.", "Council crews have installed a new drain to carry water away faster."),
+        ("Ana practised the piano for twenty minutes every morning.", "By the spring concert she could play the whole piece from memory."),
+        ("The bakery uses leftover bread to make a popular pudding.", "Customers say the pudding tastes fresh and sweet for two days."),
+        ("Young owls leave the nest before they can fly well.", "Their parents still bring them food until their wings are strong."),
+        ("The school garden club planted beans in long rows.", "By July the class had harvested enough beans for a harvest lunch."),
+        ("A good map shows roads, rivers and landmarks clearly.", "Walkers use maps to plan safe routes before a long hike."),
+        ("The ferry crosses the bay twice each morning.", "On windy days the crossing takes longer and passengers hold tight."),
+        ("Maya recorded bird songs on her phone each dawn.", "She later matched the recordings to pictures in her field guide."),
+        ("The museum now offers free entry on the first Sunday monthly.", "Families say the quieter galleries make visits more relaxing."),
+    )
+    for first, second in pairs:
+        add("summary", f'Condense this paragraph in one sentence: "{first} {second}"', "condense")
+        add("summary", f'Summarize this paragraph in one sentence: "{first} {second}"', "condense")
+
+    return tasks
+
+
 def select_prompts(
     tasks: Sequence[Mapping[str, Any]], num_prompts: int
 ) -> List[Dict[str, Any]]:
@@ -299,10 +601,22 @@ def load_prompts_file(path: str | Path) -> List[Dict[str, Any]]:
 
 
 def build_pool(
-    num_prompts: int, extra_tasks: Iterable[Mapping[str, Any]] = ()
+    num_prompts: int,
+    extra_tasks: Iterable[Mapping[str, Any]] = (),
+    prompt_set: str = "seed",
 ) -> PromptPool:
-    """Build the selected, deduplicated, sealed-free prompt pool for a run."""
-    candidates = seed_prompt_tasks() + [dict(task) for task in extra_tasks]
+    """Build the selected, deduplicated, sealed-free prompt pool for a run.
+
+    ``prompt_set="seed"`` keeps the original 120-prompt pool (default, so
+    historical runs stay reproducible); ``"expanded"`` (WP62) adds the
+    templated :func:`expanded_prompt_tasks` on top of the seed pool.
+    """
+    if prompt_set not in PROMPT_SETS:
+        raise ValueError(f"unknown prompt set {prompt_set!r}; expected one of {PROMPT_SETS}")
+    candidates = seed_prompt_tasks()
+    if prompt_set == "expanded":
+        candidates += expanded_prompt_tasks()
+    candidates += [dict(task) for task in extra_tasks]
     return build_prompt_pool(select_prompts(candidates, num_prompts))
 
 
@@ -517,6 +831,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-prompts", type=int, default=60, help="Number of prompts to select (bounded)")
     parser.add_argument("--prompts-file", type=Path, default=None, help="Optional extra prompts JSONL")
     parser.add_argument(
+        "--prompt-set",
+        choices=list(PROMPT_SETS),
+        default="seed",
+        help="seed = original 120 prompts; expanded = seed + WP62 templated prompts",
+    )
+    parser.add_argument(
         "--output",
         required=True,
         type=Path,
@@ -556,7 +876,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ):
             raise ValueError(f"--max-new-tokens must be an integer in [1, {MAX_NEW_TOKENS_CAP}]")
         extra_tasks = load_prompts_file(args.prompts_file) if args.prompts_file else []
-        pool = build_pool(args.num_prompts, extra_tasks)
+        pool = build_pool(args.num_prompts, extra_tasks, prompt_set=args.prompt_set)
         if len(pool) == 0:
             raise ValueError("prompt pool is empty; nothing to generate")
         params = normalize_generation_params(
@@ -573,7 +893,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"catalog license_verified: {entry.license_verified} (run confirmation does not change the catalog)")
         print(f"license review ref (recorded in every record): {confirm_ref}")
         print(f"hardware_class: {entry.hardware_class}")
-        print(f"prompts: {len(pool)} selected (domains: {_summarize_pool(pool)})")
+        print(f"prompts: {len(pool)} selected from prompt_set={args.prompt_set} (domains: {_summarize_pool(pool)})")
         print(f"generation params: {json.dumps(params, sort_keys=True)}")
         print(f"created_utc: {created_utc}")
         print(f"output: {args.output}")

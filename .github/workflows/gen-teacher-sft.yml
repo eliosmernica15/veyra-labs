@@ -23,6 +23,14 @@ on:
         description: "Number of prompts to generate demonstrations for"
         required: true
         default: "60"
+      prompt_set:
+        description: "Prompt pool: seed (120) or expanded (seed + templated)"
+        required: false
+        type: choice
+        default: "seed"
+        options:
+          - "seed"
+          - "expanded"
       max_new_tokens:
         description: "Max generated tokens per answer (script cap: 512)"
         required: false
@@ -87,6 +95,7 @@ jobs:
             --teacher "${{ inputs.teacher }}" \
             --i-confirm-review "${{ inputs.confirm_ref }}" \
             --num-prompts "${{ inputs.num_prompts }}" \
+            --prompt-set "${{ inputs.prompt_set }}" \
             --max-new-tokens "${{ inputs.max_new_tokens }}" \
             --output "${RUN_DIR}/demonstrations.jsonl" \
             ${EXECUTE_FLAG}

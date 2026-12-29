@@ -30,6 +30,7 @@ from scripts.gen_teacher_sft import (
     build_parser,
     build_pool,
     evaluate_output,
+    expanded_prompt_tasks,
     is_echo,
     load_prompts_file,
     main,
@@ -360,3 +361,64 @@ def test_no_remote_code_and_no_committed_weights():
             if p.lower().endswith((".safetensors", ".gguf")) or "models--qwen" in p.lower()
         ]
         assert committed_weights == []
+
+
+# --- WP62 expanded prompt pool ----------------------------------------------
+
+
+def _held_out_prompts() -> set:
+    prompts = set()
+    for path in (REPO_ROOT / "tests" / "fixtures" / "soren_eval_tasks").rglob("*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            task = json.loads(line)
+            for key in ("prompt", "instruction", "input", "question", "user"):
+                if isinstance(task.get(key), str):
+                    prompts.add(" ".join(task[key].split()))
+    return prompts
+
+
+def test_expanded_prompt_tasks_deterministic_unique_disjoint():
+    tasks = expanded_prompt_tasks()
+    assert tasks == expanded_prompt_tasks()  # deterministic, no randomness
+    assert len(tasks) >= 350  # seed pool is 120; expanded adds several hundred
+    texts = [task["prompt"] for task in tasks]
+    assert len(set(texts)) == len(texts)  # unique by text
+    seed_texts = {task["prompt"] for task in seed_prompt_tasks()}
+    assert not (set(texts) & seed_texts)  # disjoint from the seed pool
+    assert not (set(texts) & _held_out_prompts())  # no sealed held-out prompts
+    for task in tasks:
+        assert task["domain"] in DOMAINS
+        assert task["source_uri"].startswith("repo:scripts/gen_teacher_sft.py#expanded-prompts-v2")
+        assert task["sealed"] is False
+        assert task["split"] == "train"
+
+
+def test_expanded_prompt_tasks_cover_every_domain():
+    counts = Counter(task["domain"] for task in expanded_prompt_tasks())
+    for domain in DOMAINS:
+        assert counts[domain] >= 40, (domain, counts)
+
+
+def test_build_pool_prompt_sets():
+    # Default seed behavior unchanged: 120 available, 121 refused.
+    assert len(build_pool(120)) == 120
+    with pytest.raises(ValueError, match="exceeds the 120 available prompts"):
+        build_pool(121)
+    # Expanded set: seed + templated prompts, round-robin selected.
+    pool = build_pool(300, prompt_set="expanded")
+    assert len(pool) == 300
+    with pytest.raises(ValueError, match="unknown prompt set"):
+        build_pool(10, prompt_set="bogus")
+
+
+def test_parser_accepts_prompt_set():
+    args = build_parser().parse_args(
+        ["--teacher", TEACHER_ID, "--output", "out.jsonl"]
+    )
+    assert args.prompt_set == "seed"  # historical default
+    args = build_parser().parse_args(
+        ["--teacher", TEACHER_ID, "--output", "out.jsonl", "--prompt-set", "expanded"]
+    )
+    assert args.prompt_set == "expanded"
