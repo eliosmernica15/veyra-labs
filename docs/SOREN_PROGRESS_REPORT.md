@@ -251,3 +251,21 @@ mixture/epoch tuning against the sealed suite; (3) continued pretraining
 across slices now that WP61 cursor progression works. No checkpoint above is
 promoted; no capability claim is made.
 
+## WP62 expanded teacher data and first WP62 SFT (2026-12-29)
+
+| Item | Detail | Evidence |
+|---|---|---|
+| WP62 prompt pool | 396 deterministic templated prompts added (math 190, general 70, greeting 48, code 44, summary 44); total pool 516 with seed; opt-in `--prompt-set expanded` (default `seed` unchanged) | PR #19 (`50a60dd`); zero overlap with the 21 sealed held-out prompts (asserted in tests); teacher-SFT-gen suite 16 passed |
+| Generation run `52554427848` | Qwen3-1.7B (pinned `70d244cc`), no-think, 320 prompts (`prompt_set=expanded`), max 256 new tokens, greedy | 306 kept / 14 rejected (5 exact-duplicate, 1 near-duplicate, 8 refusal); domains general 64, math 64, code 64, summary 59, greeting 55; uploaded to `soren-datasets` at `sft/Qwen/Qwen3-1.7B/52554427848/` (dataset sha `3591dd4e`); demonstrations sha256 `4450f66904de574f64e87baeffe59d2df64879564e3c2a06e346d8b0e85dc5b5` |
+| `soren-smollm-wp62-sft-v0.1` | Base `soren-smollm-v0.1`; SFT rows 1,142 usable (Qwen3-0.6B 36 + Qwen3-1.7B WP62 306 + GSM8K answer-only 800), 3 epochs, lr 3e-5, run `52612133238` | SFT final loss 5.445 (last batch), mean last epoch 2.017; weights sha256 `90fdffd2fabc1021e40d40c9260b80cb003a2630c41d14d163a61899ef3f51f7` (manifest-verified) |
+| Held-out: WP62 SFT | Sealed 21-task suite, greedy, 48 tokens | **0/21 raw, 0/21 chat-wrapped** (vs 1/21 raw for the pre-WP62 `soren-smollm-sft-v0.1`); raw generations degenerate into repeated headings, wrapped generations often stop after one or two tokens. A single-task difference at n=21 is not significant; no improvement is claimed |
+
+**Interpretation:** tripling teacher demonstrations (154 → 460) at the same
+3-epoch recipe did not improve held-out accuracy. Remaining levers being
+exercised next: (2) SFT epoch/LR tuning (8 epochs, lr 5e-5 variant) and
+(3) a longer WP61 pretraining continuation (`soren-smollm-v0.3`,
+target 2,200 cumulative steps) whose cumulative touched-window cursor now
+accumulates across resumes. Promotion still requires a measured held-out
+improvement over 1/21; none of the checkpoints above is promoted, and no
+capability claim is made.
+
