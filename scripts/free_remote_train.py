@@ -283,6 +283,7 @@ def consume_streamed_records(
     seen_this_run = kept = short = duplicate = withdrawn = 0
     bytes_kept = 0
     record_spans: list[tuple[int, int]] = []
+    record_bytes: list[int] = []  # UTF-8 bytes per kept doc, parallel to record_spans
     for record in iterator:
         text = _record_text(record, text_fields)
         if text is None or len(text) < min_chars:
@@ -309,6 +310,7 @@ def consume_streamed_records(
         seen_hashes.add(digest)
         texts.append(text)
         record_spans.append((int(offset) + seen_this_run, int(offset) + seen_this_run + 1))
+        record_bytes.append(int(encoded))
         seen_this_run += 1
         kept += 1
         bytes_kept += encoded
@@ -333,6 +335,7 @@ def consume_streamed_records(
     }
     if record_spans:
         stats["record_cursors"] = record_spans
+        stats["record_bytes"] = record_bytes
     return texts, stats
 
 
@@ -425,6 +428,52 @@ def cursor_after_touched_windows(
             break
         cursor = int(record_spans[doc_index][1])
     return cursor
+
+
+def remaining_window_order(num_windows: int, touched: Iterable[int], seed: int) -> list[int]:
+    """Shuffled order over windows not yet touched (cumulative epoch resume)."""
+    touched_set = {int(w) for w in touched}
+    remaining = [i for i in range(int(num_windows)) if i not in touched_set]
+    random.Random(int(seed)).shuffle(remaining)
+    return remaining
+
+
+def prefix_bytes_at_cursor(
+    record_spans: list[tuple[int, int]] | None,
+    record_bytes: Iterable[int] | None,
+    cursor: int,
+) -> int:
+    """Kept bytes of documents whose record span ends at or before ``cursor``."""
+    if not record_spans or not record_bytes:
+        return 0
+    return sum(int(b) for (_s, e), b in zip(record_spans, record_bytes) if int(e) <= int(cursor))
+
+
+def cumulative_touched_windows(
+    resume_training: Mapping[str, Any] | None,
+    *,
+    offset: int,
+    loaded_cursor: int,
+    tokens_loaded: int,
+    num_windows: int,
+) -> set[int]:
+    """Prior cumulative touched-window set, only for the *identical* slice.
+
+    Window indices are only meaningful for the exact loaded slice, so the
+    set is reused only when the resume checkpoint recorded the same stream
+    offset, loaded-slice cursor, and token count; otherwise epoch state
+    resets (a new slice starts a new epoch).
+    """
+    if not resume_training:
+        return set()
+    if int(resume_training.get("corpus_offset") or 0) != int(offset):
+        return set()
+    if int(resume_training.get("corpus_loaded_cursor_records") or 0) != int(loaded_cursor):
+        return set()
+    if int(resume_training.get("tokens_loaded") or 0) != int(tokens_loaded):
+        return set()
+    prior = resume_training.get("windows_touched_cumulative") or []
+    return {int(w) for w in prior if 0 <= int(w) < int(num_windows)}
 
 
 def shuffled_window_order(num_windows: int, seed: int) -> list[int]:
@@ -911,6 +960,7 @@ def main(argv: list[str] | None = None) -> int:
     corpus_loaded_cursor_records = 0
     document_spans: list[tuple[int, int]] = []
     record_spans: list[tuple[int, int]] | None = None
+    record_bytes: list[int] = []
     corpus_offset_used = int(args.corpus_offset or 0)
     corpus_size_for_meta = 0
     ids: list[int] = []
@@ -973,6 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
         corpus_cursor_records = int(corpus_stats["cursor_records"])
         corpus_loaded_cursor_records = corpus_cursor_records
         record_spans = corpus_stats.get("record_cursors")  # type: ignore[assignment]
+        record_bytes = list(corpus_stats.get("record_bytes") or [])
         corpus_bytes_kept_this_run = int(corpus_stats["bytes_kept_this_run"])
         corpus_size_for_meta = corpus_bytes_kept_this_run
         print(
@@ -1075,14 +1126,32 @@ def main(argv: list[str] | None = None) -> int:
     step_t0 = time.time()
     # Shuffled epoch iteration without replacement (WP58): each optimizer
     # step consumes the next ``batch_size`` windows; epochs repeat the slice
-    # only after every window was seen once. ``touched_windows`` records the
-    # exact window set trained on, so the stream record cursor advances only
-    # over documents whose windows were all touched (WP60) -- a token-prefix
-    # cursor would wrongly skip untrained documents under shuffling. The
-    # shuffle seed includes prior_steps so a resumed run that reloads the
-    # same slice does not retrain the identical subset.
+    # only after every window was seen once. ``touched_windows`` (this run)
+    # and ``cumulative_touched`` (across resumes of the identical slice,
+    # WP61) record the exact window sets trained on, so the stream record
+    # cursor advances only over documents whose windows were all touched
+    # (WP60) -- a token-prefix cursor would wrongly skip untrained
+    # documents under shuffling. The shuffle seed includes prior_steps so
+    # resumed runs do not depend on retraining an identical subset.
     window_seed = 42 + int(prior_steps)
-    window_order = shuffled_window_order(len(chunks), window_seed)
+    cumulative_touched: set[int] = set()
+    if args.stream_corpus:
+        cumulative_touched = cumulative_touched_windows(
+            (resume_meta.get("training") or {}) if resume_meta else None,
+            offset=corpus_offset_used,
+            loaded_cursor=corpus_loaded_cursor_records,
+            tokens_loaded=len(ids),
+            num_windows=len(chunks),
+        )
+    window_order = remaining_window_order(len(chunks), cumulative_touched, window_seed)
+    if not window_order:  # slice epoch already complete: start a fresh epoch order
+        window_order = shuffled_window_order(len(chunks), window_seed)
+    if cumulative_touched:
+        print(
+            f"epoch resume: {len(cumulative_touched)} windows already touched on this slice; "
+            f"training {len(window_order)} remaining first",
+            flush=True,
+        )
     window_cursor = 0
     touched_windows: set[int] = set()
     tokens_processed = 0
@@ -1120,6 +1189,7 @@ def main(argv: list[str] | None = None) -> int:
             window_cursor += 1
             batch_indices.append(idx)
             touched_windows.add(int(idx))
+            cumulative_touched.add(int(idx))
         batch_windows = [chunks[i] for i in batch_indices]
         x = torch.tensor(batch_windows, dtype=torch.long)
         y = torch.tensor([w[1:] + [eos_id] for w in batch_windows], dtype=torch.long)
@@ -1149,7 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
                 offset=corpus_offset_used,
                 record_spans=record_spans,
                 document_spans=document_spans,
-                touched_windows=touched_windows,
+                touched_windows=cumulative_touched,
                 seq_len=seq,
             ) if args.stream_corpus else corpus_cursor_records
             current_scheduler_state = {
@@ -1181,6 +1251,10 @@ def main(argv: list[str] | None = None) -> int:
                     "tokens_processed": tokens_processed,
                     "tokens_processed_this_run": tokens_processed,
                     "windows_touched_this_run": len(touched_windows),
+                    "windows_touched_cumulative": sorted(cumulative_touched),
+                    "corpus_bytes_at_cursor_this_run": prefix_bytes_at_cursor(
+                        record_spans, record_bytes, current_cursor
+                    ) if args.stream_corpus else 0,
                     "batch_size": args.batch_size,
                     "scheduler_state": current_scheduler_state,
                     "lr": args.lr,
@@ -1238,7 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
         offset=corpus_offset_used,
         record_spans=record_spans,
         document_spans=document_spans,
-        touched_windows=touched_windows,
+        touched_windows=cumulative_touched,
         seq_len=seq,
     ) if args.stream_corpus else corpus_cursor_records
     final_scheduler_state = {
@@ -1279,6 +1353,10 @@ def main(argv: list[str] | None = None) -> int:
                 "tokens_processed": tokens_processed,
                 "tokens_processed_this_run": tokens_processed,
                 "windows_touched_this_run": len(touched_windows),
+                "windows_touched_cumulative": sorted(cumulative_touched),
+                "corpus_bytes_at_cursor_this_run": prefix_bytes_at_cursor(
+                    record_spans, record_bytes, final_cursor
+                ) if args.stream_corpus else 0,
                 "batch_size": args.batch_size,
                 "scheduler_state": final_scheduler_state,
                 "lr": args.lr,
