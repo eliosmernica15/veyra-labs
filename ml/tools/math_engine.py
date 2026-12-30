@@ -157,6 +157,23 @@ def _extract_expression(text: str) -> Optional[str]:
             candidate = m.group(1).strip()
             break
     candidate = _normalize(candidate)
+    # Strip trailing answer-format directives ("Reply with the number only.",
+    # "Show your working.", "Answer only.") so they cannot poison extraction:
+    # without this, "What is 17 + 25? Reply with the number only." was
+    # unsupported even though the arithmetic itself is trivially calculable.
+    candidate = re.sub(
+        r"\s*(?:reply|respond|answer)\b[^0-9]*$",
+        "",
+        candidate,
+        flags=re.I,
+    ).strip()
+    candidate = re.sub(
+        r"\s*(?:show your working|number only|answer only|just the number)\.?$",
+        "",
+        candidate,
+        flags=re.I,
+    ).strip()
+    candidate = candidate.rstrip("?.!").strip()
     # Fractions written as words: "3/4 of 200"
     candidate = re.sub(r"(\d+)\s+(\d+)/(\d+)", r"(\1+\2/\3)", candidate)
     if not re.search(r"\d", candidate):

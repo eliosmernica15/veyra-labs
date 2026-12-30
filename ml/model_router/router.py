@@ -37,7 +37,7 @@ from ml.tools.math_engine import MathEngine, is_math_query
 _INTENT_PATTERNS = [
     ("science", re.compile(r"\b(convert\s+[-+\d.]|gcd\b|prime factors?\b|hypotenuse\b|(?:sin|cos|tan)\s*\(?\s*[-+\d.]+\s*(?:°|degrees?)|\d\s*x\s*[+\-]\s*\d\s*(?:<=|>=|<|>))", re.I)),
     ("mathematics", re.compile(r"(what is [\d\s\+\-\*/×÷\^%\(\)]+|calculate|compute|solve|derivative|differentiate|integral|integrate|\b(?:sin|cos|tan)\s*\(|probability|percentage|percent of|equation)", re.I)),
-    ("spatial_3d", re.compile(r"(3d|three[- ]d|mesh|cube|sphere|cylinder|torus|blender|cadquery|cad|geometry|quaternion|scene|obj|stl|glb)", re.I)),
+    ("spatial_3d", re.compile(r"(3d|three[- ]d|mesh|cube|sphere|cylinder|torus|blender|cadquery|cad|geometry|quaternion|scene|\bobj\b|\bstl\b|\bglb\b)", re.I)),
     ("coding", re.compile(r"(write|generate|fix|debug|refactor|python|javascript|typescript|java|c\+\+|rust|sql|function|code|script|program)", re.I)),
     ("vision", re.compile(r"(image|picture|photo|screenshot|ocr|chart|diagram|visual)", re.I)),
     ("audio", re.compile(r"(audio|speech|transcri|voice|wav|mp3|sound)", re.I)),
