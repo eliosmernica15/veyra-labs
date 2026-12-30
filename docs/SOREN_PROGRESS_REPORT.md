@@ -299,3 +299,52 @@ GPU approval for a real pretraining run. Until a checkpoint beats 1/21 on the
 sealed suite, production serving stays on previously validated models and no
 frontier/best-model claim is made.
 
+## WP63 connected system: tools + retrieval + routed specialist (2026-12-30)
+
+Owner direction: split the work across repositories/systems and connect
+them, instead of expecting the single 125M checkpoint to be smart alone.
+Implemented as `soren-connected-v0.1` (`ml/serving/connected.py`, PR #22,
+merge `7c9d2ca`): native Soren-125M remains the labelled fallback in
+`eliosmernica15/soren-models`; deterministic tools (math/science/spatial)
+and attributed retrieval answer where supported; a pinned third-party
+specialist (Qwen3-0.6B, Apache-2.0 per its snapshot LICENSE) answers
+general/coding when configured. Specialist pin/hash/role are recorded
+manifest-only in `eliosmernica15/soren-specialists@2b0485e` (weights are
+loaded locally from the pinned upstream snapshot, sha256
+`f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b`,
+never redistributed or relabelled as native). SFT data remains in
+`eliosmernica15/soren-datasets`. This is a **system** capability; the native
+checkpoint's sealed score is unchanged (0/21 raw, 1/21 wrapped) and nothing
+was promoted on that basis.
+
+Live Playground battery (local Studio + API, temperature 0, fresh
+conversation per question, 2026-12-30):
+
+| Route | Questions | Result |
+|---|---|---|
+| Deterministic math tool | 17+25, 6*7, 100-58 (all "number only"), 2x+6=14, 15% of 200, 45 divided by 9, half of 84, sqrt(144), 2/3+1/6 | **all correct** (42, 42, 42, x=4, 30, 5, 42, 12, 5/6), labelled verified |
+| Science tool | 100 km→miles, 5 km→meters, hypotenuse 3-4, gcd(48,18), cube mesh | **all correct** (62.137 mi, 5000 m, c=5, gcd=6/lcm=144, 12-triangle cube) |
+| Retrieval | "What does the Soren progress report say is the best measured held-out score?" | evidence excerpts containing **1/21**, attributed (after distilled-query fix; raw question ranked the wrong chunk first) |
+| Routed specialist | greeting, capitals France/Japan, water/H2O, photosynthesis, `square`/`add`/`is_even`/`larger_of_two`/`reverse_text`, JSON status/count, apples/tram/library/garden/cookies/Maya word problems | **all correct** incl. multi-step word problems (23, 41, 106, 62, 12, $8) |
+| Specialist near-miss | "Respond politely when someone says thank you." | "Thank you for your kind words!" — polite but not the expected "you're welcome" |
+| Honest failures | derivative of x^2+3x (symbolic sandbox unavailable on Windows → labelled failure, no blank/fabrication); pre-specialist native fallbacks for general questions (this is what the earlier Playground test showed) | labelled, not hidden |
+
+Bugs found and fixed by this testing (all in PR #22): math NL extraction
+poisoned by "Reply with the number only."; "a quarter of" article parsed as
+a call; word operators ("divided by", "times", "half/quarter of")
+unsupported; science long unit names unknown; spatial pattern `obj`
+matching inside "object" (JSON misrouted to 3D); vision pattern `photo`
+matching inside "photosynthesis"; blank tool results returning empty
+completions; local-doc retrieval diluted by question wrappers. Suites:
+connected/router/math/science 54 passed, 2 skipped (+11 new tests).
+
+Known limits: specialist generation on this CPU is slow for long answers
+(tram at 128 tokens exceeded a 120 s browser wait; short answers are
+seconds); both models resident use most free RAM (~1.6 GB free after load);
+native Soren fallback is still weak for anything the tools/specialist do
+not cover; derivative/integral symbolic work needs the Linux sandbox.
+Next: keep the loop on harder/mixed questions in the Playground, consider
+Qwen3-1.7B specialist if RAM allows, and continue the separate native
+track (MoE-350M/3B) only with explicit compute approval. No frontier or
+native-capability claim is made here.
+
