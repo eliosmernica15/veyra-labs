@@ -348,3 +348,20 @@ Qwen3-1.7B specialist if RAM allows, and continue the separate native
 track (MoE-350M/3B) only with explicit compute approval. No frontier or
 native-capability claim is made here.
 
+**WP63 battery 2 (same day, after PRs #24/#25):** continued browser loop
+found and fixed three more routing defects — temperature conversion
+dead-ended at the science tool (now labelled specialist fallback; 72°F =
+22.22°C correct), multi-turn context was dropped (now role-labelled
+transcript; "My name is Alex" → "What is my name?" correct), "chart"/
+"diagram" words in text misrouted to vision/memory inspectors (patterns
+word-bounded; explicit memory phrases take precedence over generic
+research). Additional correct answers: derivative x²+3x = 2x+3 (specialist
+fallback; symbolic sandbox unavailable on Windows), prime factors of 60,
+847×936, 2+3×4 precedence, train speed 80 km/h, scaling-plan retrieval
+containing 3,003,336,704, code bug-fix, one-sentence summary, French
+"good morning", haiku. Recorded misses: capital of Australia answered
+"Sydney" (correct: Canberra) — a 0.6B specialist knowledge limit, not
+patched with hardcoding; "you're welcome" phrasing near-miss (above);
+gravity explanation gave one sentence where two were requested. Merges:
+#24 (`5f0d923`), #25 (`8c5ff91`).
+
