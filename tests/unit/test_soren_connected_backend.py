@@ -185,6 +185,20 @@ def test_photosynthesis_is_not_vision_intent():
     assert classify_intent("Explain photosynthesis in one sentence.") != "vision"
     assert classify_intent("Describe this photo of a cat.") == "vision"
     assert classify_intent("Analyze this chart image.") == "vision"
+    # Regression (found live): "star chart" inside a text passage to
+    # summarize must not route to the vision inspector.
+    assert classify_intent(
+        "Summarize this passage: Ana presented her first star chart at the fair."
+    ) != "vision"
+
+
+def test_notes_in_passage_is_not_memory_intent():
+    # Regression (found live): "careful notes" in a passage to summarize
+    # routed to the memory store instead of general/specialist handling.
+    prompt = "Summarize this passage: Ana took careful notes under the stars."
+    assert classify_intent(prompt) != "memory"
+    assert classify_intent("What did I save in my notes about the trip?") == "memory"
+    assert classify_intent("Search my memory for Alex.") == "memory"
 
 
 def test_distilled_query_strips_question_wrappers():

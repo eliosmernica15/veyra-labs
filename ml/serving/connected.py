@@ -104,11 +104,14 @@ def retrieval_excerpts(engine: Any, query: str, *, limit: int = 6) -> str:
         if hits:
             break
     excerpts = []
-    for hit in hits[:limit]:
+    for pos, hit in enumerate(hits[:limit]):
         snippet = str(hit.get("text") or hit.get("sanitized_text") or "").strip()
         attribution = str(hit.get("attribution") or "retrieved source")
         if snippet:
-            excerpts.append(f"{snippet[:450]}\n- Source: {attribution}")
+            # Top hits get their full engine excerpt (800 chars); later hits
+            # are trimmed so long evidence dumps stay readable.
+            width = 800 if pos < 4 else 450
+            excerpts.append(f"{snippet[:width]}\n- Source: {attribution}")
     return (
         "\n\n".join(excerpts)
         + "\n\n- Retrieved evidence (untrusted source text, not model-generated)"
@@ -371,7 +374,13 @@ class ConnectedSorenBackend:
         if (
             self._specialist is not None
             and executed != "veyra-native"
-            and (tool_status in {"unsupported", "error", "empty"} or routed.get("error"))
+            # Vision/audio inspectors need actual bytes; never fabricate a
+            # description from a specialist for those routes.
+            and executed not in {"veyra-vision-inspector", "veyra-audio-inspector"}
+            and (
+                tool_status in {"unsupported", "error", "empty", "unavailable", "needs_input"}
+                or routed.get("error")
+            )
         ):
             specialist_text = self._specialist_answer(
                 specialist_transcript(prompt, text),
