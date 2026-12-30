@@ -269,3 +269,33 @@ accumulates across resumes. Promotion still requires a measured held-out
 improvement over 1/21; none of the checkpoints above is promoted, and no
 capability claim is made.
 
+## Plan close-out: SFT epochs, v0.3 continuation, v0.3+SFT (2026-12-30)
+
+All remaining levers from the plan were exercised on free CPU with measured
+held-out evaluation (sealed 21-task suite, greedy, 48 tokens, raw prompts and
+Veyra chat-template-wrapped prompts). No checkpoint improved on the prior
+best (1/21), so **nothing is promoted** and no capability claim is made.
+
+| Checkpoint | Recipe | Result |
+|---|---|---|
+| `soren-smollm-wp62-sft8-v0.1` | WP62 mixture (1,142 usable rows), 8 epochs, lr 5e-5, run `52623142416`; mean last-epoch loss 0.433 (memorization regime); weights sha256 `192f044b48c0eae821234c9b39540db11dd570f51698b69b69c2199a4b997fc8` | **0/21 raw, 0/21 wrapped** — more epochs/LR did not help |
+| `soren-smollm-v0.3` | WP61 continuation from v0.2: identical slice (offset 16,823, loaded cursor 33,674), 900 steps × batch 4 × seq 512 = **1,843,200 tokens processed**, 3,600 distinct windows (cumulative list persisted: `windows_touched_cumulative` = 3,600), loss 6.87 final (mean last 10: 6.79), run `52623147151`; weights sha256 `d5f8dd407cfba0464f554af9c629c7ff9ed9267bad8fb0d5ade56b98da7393bb` | **0/21 raw, 0/21 wrapped** (same as v0.1/v0.2 bases). Cursor note: even with 3,600/26,500 windows touched cumulatively, the first documents are not all fully touched, so `corpus_cursor_records` correctly stays at 16,823 — the slice epoch will complete after ~26,500 windows (~6,625 batch-4 steps) total |
+| `soren-smollm-v03-wp62-sft-v0.1` | Base v0.3 + WP62 mixture, 3 epochs, lr 3e-5, run `52657690572`; final loss 1.784 (mean last epoch); weights sha256 `5b67b62431207da9f55a1e8f835e9ab37bff65c8277c6933e557ee0ac278fe2a` | **0/21 raw, 1/21 wrapped** (chat 1/6 wrapped) — ties the prior best 1/21, and is the first checkpoint to score in the chat-wrapped (serving) format, where all predecessors scored 0/21. At n=21 this is not a significant improvement |
+
+HF model repo head after these uploads: `4e2079b3289c1ff073d04a00eb76862c857741e0`.
+
+**Conclusion of this plan cycle:** training-consumption correctness is fixed
+and verified (exact processed-token accounting, no-replacement shuffled
+epochs, cumulative cursor/epoch state across resumes, dataset-level skip).
+Held-out capability did not measurably improve from any lever tried at free-CPU
+scale: more Cosmopedia pretraining (v0.2, v0.3), 3x more teacher data (WP62),
+and heavier SFT (8 epochs) all remain at 0-1/21. The remaining binding
+constraints are compute/data scale beyond free CPU (paid GPU approval is still
+outstanding) and/or a larger, higher-quality SFT corpus. Recommended next
+steps, in order: (1) complete the v0.3 slice epoch and continue across slices
+with uninterrupted WP61 cursor progression; (2) generate the remaining ~196
+expanded prompts plus a second teacher pass for diversity; (3) obtain paid
+GPU approval for a real pretraining run. Until a checkpoint beats 1/21 on the
+sealed suite, production serving stays on previously validated models and no
+frontier/best-model claim is made.
+
