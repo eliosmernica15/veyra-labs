@@ -374,7 +374,13 @@ class ConnectedSorenBackend:
         if (
             self._specialist is not None
             and executed != "veyra-native"
-            and (tool_status in {"unsupported", "error", "empty"} or routed.get("error"))
+            # Vision/audio inspectors need actual bytes; never fabricate a
+            # description from a specialist for those routes.
+            and executed not in {"veyra-vision-inspector", "veyra-audio-inspector"}
+            and (
+                tool_status in {"unsupported", "error", "empty", "unavailable", "needs_input"}
+                or routed.get("error")
+            )
         ):
             specialist_text = self._specialist_answer(
                 specialist_transcript(prompt, text),

@@ -42,7 +42,7 @@ _INTENT_PATTERNS = [
     ("vision", re.compile(r"(\bimages?\b|\bpictures?\b|\bphotos?\b|screenshot|\bocr\b|visual)", re.I)),
     ("audio", re.compile(r"(audio|speech|transcri|voice|wav|mp3|sound)", re.I)),
     ("research", re.compile(r"(research|find|search|look up|according to|evidence|sources?\b)", re.I)),
-    ("memory", re.compile(r"(remember|recall|what did i|my preference|notes?\b|memory)", re.I)),
+    ("memory", re.compile(r"(remember|recall|what did i|my preference|(?:my|your|saved)\s+notes?\b|memory\s+(?:store|search)|search\s+(?:my\s+|your\s+)?memory)", re.I)),
 ]
 
 

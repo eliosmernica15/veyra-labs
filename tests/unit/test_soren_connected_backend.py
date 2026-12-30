@@ -192,6 +192,15 @@ def test_photosynthesis_is_not_vision_intent():
     ) != "vision"
 
 
+def test_notes_in_passage_is_not_memory_intent():
+    # Regression (found live): "careful notes" in a passage to summarize
+    # routed to the memory store instead of general/specialist handling.
+    prompt = "Summarize this passage: Ana took careful notes under the stars."
+    assert classify_intent(prompt) != "memory"
+    assert classify_intent("What did I save in my notes about the trip?") == "memory"
+    assert classify_intent("Search my memory for Alex.") == "memory"
+
+
 def test_distilled_query_strips_question_wrappers():
     distilled = distilled_query(
         "What does the Soren progress report say is the best measured held-out score?")
