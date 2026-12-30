@@ -39,7 +39,7 @@ _INTENT_PATTERNS = [
     ("mathematics", re.compile(r"(what is [\d\s\+\-\*/×÷\^%\(\)]+|calculate|compute|solve|derivative|differentiate|integral|integrate|\b(?:sin|cos|tan)\s*\(|probability|percentage|percent of|equation)", re.I)),
     ("spatial_3d", re.compile(r"(3d|three[- ]d|mesh|cube|sphere|cylinder|torus|blender|cadquery|cad|geometry|quaternion|scene|\bobj\b|\bstl\b|\bglb\b)", re.I)),
     ("coding", re.compile(r"(write|generate|fix|debug|refactor|python|javascript|typescript|java|c\+\+|rust|sql|function|code|script|program)", re.I)),
-    ("vision", re.compile(r"(\bimages?\b|\bpictures?\b|\bphotos?\b|screenshot|\bocr\b|\bchart\b|\bdiagram\b|visual)", re.I)),
+    ("vision", re.compile(r"(\bimages?\b|\bpictures?\b|\bphotos?\b|screenshot|\bocr\b|visual)", re.I)),
     ("audio", re.compile(r"(audio|speech|transcri|voice|wav|mp3|sound)", re.I)),
     ("research", re.compile(r"(research|find|search|look up|according to|evidence|sources?\b)", re.I)),
     ("memory", re.compile(r"(remember|recall|what did i|my preference|notes?\b|memory)", re.I)),
