@@ -136,6 +136,14 @@ def _normalize(expr: str) -> str:
     expr = expr.replace("^", "**").replace("−", "-").replace("–", "-")
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)",
                   r"(\1/100)*\2", expr)
+    # Word operators: "45 divided by 9", "6 times 7", "half of 84".
+    expr = re.sub(r"\bdivided\s+by\b", "/", expr, flags=re.I)
+    expr = re.sub(r"\bmultiplied\s+by\b", "*", expr, flags=re.I)
+    expr = re.sub(r"\btimes\b", "*", expr, flags=re.I)
+    expr = re.sub(r"\bplus\b", "+", expr, flags=re.I)
+    expr = re.sub(r"\bminus\b", "-", expr, flags=re.I)
+    expr = re.sub(r"\bhalf\s+of\s+(-?[\d.]+)", r"((\1)/2)", expr, flags=re.I)
+    expr = re.sub(r"\bquarter\s+of\s+(-?[\d.]+)", r"((\1)/4)", expr, flags=re.I)
     expr = _replace_word_numbers(expr)
     # Implicit multiplication: 2(3+4), 3x , (2)(3)
     expr = re.sub(r"(\d)\s*\(", r"\1*(", expr)

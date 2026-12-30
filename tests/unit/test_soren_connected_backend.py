@@ -173,6 +173,13 @@ def test_json_object_prompt_is_not_spatial():
     assert classify_intent("Generate a cube mesh as an obj file") == "spatial_3d"
 
 
+def test_word_operator_and_fraction_phrases_solve():
+    assert solve_natural_language("What is 45 divided by 9?")["answer"] == "5"
+    assert solve_natural_language("What is 6 times 7?")["answer"] == "42"
+    assert solve_natural_language("What is half of 84?")["answer"] == "42"
+    assert solve_natural_language("What is a quarter of 96?")["answer"] == "24"
+
+
 def test_photosynthesis_is_not_vision_intent():
     # Regression (found live): bare "photo" matched inside "photosynthesis".
     assert classify_intent("Explain photosynthesis in one sentence.") != "vision"
