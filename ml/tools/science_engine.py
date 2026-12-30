@@ -215,10 +215,36 @@ class ScienceEngine:
         "lb": ("mass", .45359237), "m/s": ("speed", 1.0), "km/h": ("speed", 1000/3600),
     }
 
+    # Long/plural spellings captured by the NL converter ("100 kilometers to
+    # miles") mapped onto canonical _UNITS keys.
+    _UNIT_ALIASES = {
+        "meter": "m", "meters": "m", "metre": "m", "metres": "m",
+        "kilometer": "km", "kilometers": "km", "kilometre": "km", "kilometres": "km",
+        "centimeter": "cm", "centimeters": "cm", "centimetre": "cm", "centimetres": "cm",
+        "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
+        "inches": "inch", "foot": "ft", "feet": "ft",
+        "mile": "mile", "miles": "mile",
+        "second": "s", "seconds": "s", "sec": "s", "secs": "s",
+        "minute": "min", "minutes": "min", "mins": "min",
+        "hour": "h", "hours": "h", "hr": "h", "hrs": "h",
+        "kilogram": "kg", "kilograms": "kg", "kgs": "kg",
+        "gram": "g", "grams": "g", "gms": "g",
+        "pound": "lb", "pounds": "lb", "lbs": "lb",
+        "kilometers/hour": "km/h", "kilometres/hour": "km/h",
+        "meters/second": "m/s", "metres/second": "m/s",
+    }
+
+    @classmethod
+    def _canonical_unit(cls, name: str) -> str:
+        key = name.strip().lower()
+        return cls._UNIT_ALIASES.get(key, key)
+
     def convert_units(self, value: float, from_unit: str, to_unit: str) -> Dict[str, Any]:
         _finite(value)
         if not isinstance(from_unit, str) or not isinstance(to_unit, str):
             raise ScienceError("unit names must be strings")
+        from_unit = self._canonical_unit(from_unit)
+        to_unit = self._canonical_unit(to_unit)
         a, b = self._UNITS.get(from_unit), self._UNITS.get(to_unit)
         if not a or not b:
             raise ScienceError("unknown unit; supported: " + ", ".join(sorted(self._UNITS)))

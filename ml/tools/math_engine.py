@@ -136,6 +136,14 @@ def _normalize(expr: str) -> str:
     expr = expr.replace("^", "**").replace("−", "-").replace("–", "-")
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)",
                   r"(\1/100)*\2", expr)
+    # Word operators: "45 divided by 9", "6 times 7", "half of 84".
+    expr = re.sub(r"\bdivided\s+by\b", "/", expr, flags=re.I)
+    expr = re.sub(r"\bmultiplied\s+by\b", "*", expr, flags=re.I)
+    expr = re.sub(r"\btimes\b", "*", expr, flags=re.I)
+    expr = re.sub(r"\bplus\b", "+", expr, flags=re.I)
+    expr = re.sub(r"\bminus\b", "-", expr, flags=re.I)
+    expr = re.sub(r"\b(?:a|an)?\s*half\s+of\s+(-?[\d.]+)", r"((\1)/2)", expr, flags=re.I)
+    expr = re.sub(r"\b(?:a|an)?\s*quarter\s+of\s+(-?[\d.]+)", r"((\1)/4)", expr, flags=re.I)
     expr = _replace_word_numbers(expr)
     # Implicit multiplication: 2(3+4), 3x , (2)(3)
     expr = re.sub(r"(\d)\s*\(", r"\1*(", expr)
@@ -157,6 +165,23 @@ def _extract_expression(text: str) -> Optional[str]:
             candidate = m.group(1).strip()
             break
     candidate = _normalize(candidate)
+    # Strip trailing answer-format directives ("Reply with the number only.",
+    # "Show your working.", "Answer only.") so they cannot poison extraction:
+    # without this, "What is 17 + 25? Reply with the number only." was
+    # unsupported even though the arithmetic itself is trivially calculable.
+    candidate = re.sub(
+        r"\s*(?:reply|respond|answer)\b[^0-9]*$",
+        "",
+        candidate,
+        flags=re.I,
+    ).strip()
+    candidate = re.sub(
+        r"\s*(?:show your working|number only|answer only|just the number)\.?$",
+        "",
+        candidate,
+        flags=re.I,
+    ).strip()
+    candidate = candidate.rstrip("?.!").strip()
     # Fractions written as words: "3/4 of 200"
     candidate = re.sub(r"(\d+)\s+(\d+)/(\d+)", r"(\1+\2/\3)", candidate)
     if not re.search(r"\d", candidate):
