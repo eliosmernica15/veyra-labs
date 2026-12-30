@@ -195,6 +195,31 @@ def test_distilled_query_strips_question_wrappers():
     assert "progress" in distilled and "held-out" in distilled
 
 
+def test_tool_unsupported_falls_back_to_specialist():
+    # Found live: temperature conversion is outside the science engine's
+    # units; the connected backend must fall back (labelled) not dead-end.
+    backend = _connected(specialist_backend=_FakeNative())
+    result = backend.generate(_chat("Convert 72 degrees Fahrenheit to Celsius."),
+                              max_tokens=64, temperature=0.0)
+    assert "native fake answer" in result.text
+    assert "deterministic route" in result.text and "routed specialist" in result.text
+    assert backend.last_route["executed_primary"] == "routed_specialist"
+
+
+def test_specialist_receives_multiturn_transcript():
+    specialist = _FakeNative()
+    backend = ConnectedSorenBackend(_FakeNative(), specialist_backend=specialist)
+    backend.load()
+    prompt = (
+        "<|user|>\nMy name is Alex. Reply with OK.<|eot|>\n"
+        "<|assistant|>\nOK<|eot|></s>\n"
+        "<|user|>\nWhat is my name?<|eot|>\n<|assistant|>\n"
+    )
+    backend.generate(prompt, max_tokens=48, temperature=0.0)
+    seen = specialist.prompts[-1]
+    assert "Alex" in seen and "What is my name?" in seen
+
+
 def test_connected_specialist_answers_general_when_configured():
     backend = _connected(specialist_backend=_FakeNative())
     # Re-point the fake specialist label: its generate() returns fixed text.
