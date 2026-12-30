@@ -173,6 +173,13 @@ def test_json_object_prompt_is_not_spatial():
     assert classify_intent("Generate a cube mesh as an obj file") == "spatial_3d"
 
 
+def test_photosynthesis_is_not_vision_intent():
+    # Regression (found live): bare "photo" matched inside "photosynthesis".
+    assert classify_intent("Explain photosynthesis in one sentence.") != "vision"
+    assert classify_intent("Describe this photo of a cat.") == "vision"
+    assert classify_intent("Analyze this chart image.") == "vision"
+
+
 def test_distilled_query_strips_question_wrappers():
     distilled = distilled_query(
         "What does the Soren progress report say is the best measured held-out score?")
