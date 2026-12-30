@@ -32,6 +32,38 @@ from ml.serving.backends import (
 
 ORIGIN = "connected_soren"
 _USER_SEGMENT = re.compile(r"<\|user\|>\n(.*?)(?:<\|eot\|>|<\|assistant\|>|$)", re.S)
+_TURN_SEGMENT = re.compile(
+    r"<\|(user|assistant)\|>\n(.*?)(?:<\|eot\|>|<\|user\|>|<\|assistant\|>|$)", re.S
+)
+
+
+def conversation_turns(prompt: str) -> list[tuple[str, str]]:
+    """All (role, text) turns from a Veyra-chat-formatted prompt, in order."""
+    if not isinstance(prompt, str):
+        return []
+    turns = [
+        (m.group(1), m.group(2).strip())
+        for m in _TURN_SEGMENT.finditer(prompt)
+    ]
+    return [(role, text) for role, text in turns if text]
+
+
+def specialist_transcript(prompt: str, fallback_text: str) -> str:
+    """Multi-turn transcript for the specialist (single-turn stays bare).
+
+    The specialist protocol takes one prompt string, so earlier turns are
+    carried as a labelled transcript instead of being silently dropped
+    (found live: "My name is Alex" then "What is my name?" lost the name).
+    """
+    turns = conversation_turns(prompt)
+    if len(turns) <= 1:
+        return fallback_text
+    lines = [
+        f"{'User' if role == 'user' else 'Assistant'}: {text}"
+        for role, text in turns
+    ]
+    lines.append("Assistant:")
+    return "\n".join(lines)
 # Questions about local project documents ("what does the progress report
 # say...") must hit retrieval even when the generic research intent pattern
 # ("research|find|search|sources") does not fire.
@@ -305,7 +337,8 @@ class ConnectedSorenBackend:
         # math/science/research/spatial via the router below.
         if self._specialist is not None and intent in {"general", "coding"}:
             specialist_text = self._specialist_answer(
-                text, max_tokens=max_tokens, temperature=temperature
+                specialist_transcript(prompt, text),
+                max_tokens=max_tokens, temperature=temperature,
             )
             if specialist_text:
                 self._last_route = {
@@ -329,6 +362,39 @@ class ConnectedSorenBackend:
         result = routed.get("result") or {}
         answer = str(routed.get("answer") or result.get("output") or "")
         executed = route.get("executed_primary")
+
+        # Deterministic route unsupported/failed (e.g. temperature units the
+        # science engine does not cover, symbolic sandbox unavailable here):
+        # fall back to the configured specialist instead of dead-ending,
+        # labelled as such. Found live with "Convert 72F to Celsius".
+        tool_status = str(result.get("status") or "")
+        if (
+            self._specialist is not None
+            and executed != "veyra-native"
+            and (tool_status in {"unsupported", "error", "empty"} or routed.get("error"))
+        ):
+            specialist_text = self._specialist_answer(
+                specialist_transcript(prompt, text),
+                max_tokens=max_tokens, temperature=temperature,
+            )
+            if specialist_text:
+                planned = route.get("planned_primary") or executed or "tool"
+                answer = (
+                    f"{specialist_text}\n\n- Soren Connected: deterministic route "
+                    f"({planned}) unavailable/unsupported for this request; routed "
+                    "specialist answer (unverified)"
+                )
+                self._last_route = {
+                    "intent": intent,
+                    "executed_primary": "routed_specialist",
+                    "provenance": "routed-specialist fallback (tool unavailable; unverified)",
+                }
+                return GenerationResult(
+                    text=answer,
+                    finish_reason="stop",
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=self.count_tokens(answer),
+                )
 
         if not answer:
             # A routed tool/retrieval path that produced no text (unsupported
@@ -407,7 +473,9 @@ class ConnectedSorenBackend:
 __all__ = [
     "ConnectedSorenBackend",
     "ORIGIN",
+    "conversation_turns",
     "distilled_query",
     "extract_last_user_text",
     "retrieval_excerpts",
+    "specialist_transcript",
 ]
