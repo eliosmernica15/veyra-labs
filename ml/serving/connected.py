@@ -31,6 +31,15 @@ from ml.serving.backends import (
 )
 
 ORIGIN = "connected_soren"
+# Effective context the connected system can actually serve. The native
+# fallback checkpoint may declare only 512 tokens, but tool/retrieval/
+# specialist answers are not bounded by it; inheriting 512 truncated every
+# long specialist reply mid-sentence (found live: landing-page HTML cut off
+# at "padding"). Declare the specialist's window when one is configured,
+# else a modest router window; native-only generation still self-clamps.
+SPECIALIST_CONTEXT_TOKENS = 32768
+ROUTER_CONTEXT_TOKENS = 8192
+MAX_OUTPUT_TOKENS = 8192
 _USER_SEGMENT = re.compile(r"<\|user\|>\n(.*?)(?:<\|eot\|>|<\|assistant\|>|$)", re.S)
 _TURN_SEGMENT = re.compile(
     r"<\|(user|assistant)\|>\n(.*?)(?:<\|eot\|>|<\|user\|>|<\|assistant\|>|$)", re.S
@@ -150,11 +159,16 @@ class ConnectedSorenBackend:
         memory_store: Any = None,
         specialist_backend: Any = None,
         model_id: str = "soren-connected-v0.1",
+        streaming_native: Any = None,
     ) -> None:
         self._native = native_backend
         self._retrieval_engine = retrieval_engine
         self._memory_store = memory_store
         self._specialist = specialist_backend
+        # Optional long-stream native path (WP65): answers general requests
+        # the specialist does not cover when plain native would overflow its
+        # trained context. Off by default; see enable_streaming_native.
+        self._streaming_native = streaming_native
         self._loaded = False
         self._router: Any = None
         base = metadata
@@ -172,6 +186,23 @@ class ConnectedSorenBackend:
                 is_local=True,
                 architecture="veyra-router+tools",
             )
+        effective_context = (
+            SPECIALIST_CONTEXT_TOKENS if specialist_backend is not None else ROUTER_CONTEXT_TOKENS
+        )
+        if streaming_native is not None:
+            effective_context = max(
+                effective_context,
+                int(getattr(streaming_native.metadata, "context_length", 0) or 0),
+            )
+        specialist_meta = (
+            getattr(specialist_backend, "metadata", None) if specialist_backend is not None else None
+        )
+        specialist_ctx = int(getattr(specialist_meta, "context_length", 0) or 0)
+        # Only a *larger* declared specialist window widens the effective
+        # context; a small/unknown declared value (e.g. test fakes declaring
+        # the native 512) must never shrink specialist answers back down.
+        if specialist_ctx > effective_context:
+            effective_context = specialist_ctx
         self._metadata = replace(
             base,
             model_id=model_id,
@@ -180,6 +211,7 @@ class ConnectedSorenBackend:
             + (" + routed specialist" if specialist_backend is not None else "")
             + ")",
             architecture="veyra-router+tools",
+            context_length=effective_context,
             is_local=bool(getattr(base, "is_local", True)),
         )
         self._last_route: Dict[str, Any] = {}
@@ -225,9 +257,35 @@ class ConnectedSorenBackend:
             formatted = VeyraChatTemplate().format_messages(
                 [{"role": "user", "content": text}], add_generation_prompt=True
             )
+            # Native checkpoints may declare a tiny context (512): clamp the
+            # fallback request to what fits instead of erroring mid-route.
+            # With the streaming wrapper enabled (WP65), long contexts go
+            # through the bounded-window streamer instead.
+            native_limit = int(getattr(self._native.metadata, "context_length", 0) or 0)
+            native_max = int(last["max_tokens"])
+            try:
+                used = int(self._native.count_tokens(formatted))
+            except Exception:  # noqa: BLE001
+                used = len(formatted.split())
+            streaming = getattr(self, "_streaming_native", None)
+            if streaming is not None and native_limit > 0 and used + native_max > native_limit:
+                result = streaming.generate(
+                    formatted,
+                    max_tokens=native_max,
+                    temperature=float(last["temperature"]),
+                )
+                return {
+                    "output": result.text,
+                    "provenance": (
+                        "soren-native-streaming (own weights, sliding-window "
+                        "long-context serving; model-generated, unverified)"
+                    ),
+                }
+            if native_limit > 0:
+                native_max = max(1, min(native_max, native_limit - used))
             result = self._native.generate(
                 formatted,
-                max_tokens=int(last["max_tokens"]),
+                max_tokens=native_max,
                 temperature=float(last["temperature"]),
             )
             return {
@@ -308,6 +366,7 @@ class ConnectedSorenBackend:
         self._require_loaded()
         if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
             raise InvalidGenerationRequestError("max_tokens must be at least 1")
+        max_tokens = min(int(max_tokens), MAX_OUTPUT_TOKENS)
         text = extract_last_user_text(prompt)
         if not text:
             raise InvalidGenerationRequestError("prompt produced no user text")
@@ -481,7 +540,10 @@ class ConnectedSorenBackend:
 
 __all__ = [
     "ConnectedSorenBackend",
+    "MAX_OUTPUT_TOKENS",
     "ORIGIN",
+    "ROUTER_CONTEXT_TOKENS",
+    "SPECIALIST_CONTEXT_TOKENS",
     "conversation_turns",
     "distilled_query",
     "extract_last_user_text",
