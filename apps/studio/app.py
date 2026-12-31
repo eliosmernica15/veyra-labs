@@ -403,6 +403,10 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         scene=dict(
             xaxis_title="x", yaxis_title="height (y)", zaxis_title="z (depth)",
             aspectmode="data",
+            # Upright camera: engine +Y is Plotly +Y here, so look slightly
+            # above the horizon instead of Plotly's default tilted view
+            # (which lays Y-up objects along the depth axis visually).
+            camera=dict(eye=dict(x=1.25, y=0.9, z=1.25), up=dict(x=0, y=1, z=0)),
         ),
         margin=dict(l=0, r=0, t=40, b=0),
         height=460,
