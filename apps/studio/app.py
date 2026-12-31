@@ -864,9 +864,6 @@ elif section == "Playground":
                 continue
             with st.chat_message(role):
                 st.markdown(str(item.get("content", "")))
-        _preview_primitive = _requested_3d_primitive(history)
-        if _preview_primitive is not None:
-            _render_3d_preview(_preview_primitive)
 
         prompt = st.chat_input("Message the selected model", key="playground_chat_input")
         if isinstance(prompt, str) and prompt.strip():
@@ -937,6 +934,12 @@ elif section == "Playground":
                 if response_text:
                     history.append({"role": "assistant", "content": response_text})
                     st.session_state["playground_last_meta"] = meta
+
+        # Render after handling the latest prompt so a mesh requested in this
+        # turn previews immediately (not only on the next rerun). (WP64)
+        _preview_primitive = _requested_3d_primitive(history)
+        if _preview_primitive is not None:
+            _render_3d_preview(_preview_primitive)
 
         last_meta = st.session_state.get("playground_last_meta")
         if isinstance(last_meta, dict) and any(
