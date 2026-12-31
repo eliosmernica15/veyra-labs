@@ -365,3 +365,37 @@ patched with hardcoding; "you're welcome" phrasing near-miss (above);
 gravity explanation gave one sentence where two were requested. Merges:
 #24 (`5f0d923`), #25 (`8c5ff91`).
 
+## WP64 bigger native model: Soren-MoE-350M trained + SFT (2026-12-31)
+
+Owner direction: make the model bigger/longer-context, train it, and test
+independence (no live third-party model at inference; teacher knowledge
+only via training data). PR #27 (`a0adaac`) generalized the free trainer
+with `--arch {soren125m,moe350m}` built from the canonical
+`ml.models.soren` configs, with a hard refusal to resume across
+architecture versions.
+
+| Checkpoint | Training | Measured |
+|---|---|---|
+| `soren-moe350-v0.1` | Fresh MoE-350M (`veyra-007-moe`, 349,075,200 total / 144,994,560 active, vocab 32,768, ctx 512, batch 2), Cosmopedia-v2 slice offset 0, 200 steps / 204,800 tok processed, run `53003899843`; loss mean-last-10 9.234 | — (base) |
+| `soren-moe350-v0.2` | Resume (optimizer restored), same slice, +1,000 steps / 1,024,000 tok, cumulative windows 2,400, run `53008307018`; loss 7.148 (mean last 10); weights sha256 `b6d9ea2882d625b814ccb3706120f1a878c62db894d1cdcdf6f3e0d89d73c1f7` | — (base) |
+| `soren-moe350-wp62-sft-v0.1` | SFT on v0.2, WP62 mixture (1,142 usable rows), 3 epochs, lr 3e-5, run `53033769227`; final loss 1.685 (mean last epoch); weights sha256 `c55f0e1654932a7b6d3841d9fcc4b6592e824dfa7b7633bebad69d4067544351` | **Native-only sealed suite: 0/21 raw, 1/21 wrapped** (chat greeting) — same ceiling as the 125M line |
+
+HF model repo head after these uploads: `1973d291c91c16c0f9c261e2c5a627e74dbaf544`.
+
+**Playground 3D (PRs #28–#30):** "Generate a cube/sphere mesh" now renders
+an interactive Plotly preview in Playground (same deterministic engine as
+the tool; cube 12 tris, sphere 352 tris), verified visually. Two live
+bugs fixed en route: `Vec3` vertex access (`.to_list()`) and same-turn
+rendering (preview previously waited for the next rerun).
+
+**Honest conclusion:** 2.8× parameters and 145M active/token did **not**
+raise native held-out capability at this data/compute scale (1.23M
+pretraining tokens + 1,142 SFT rows). Context remains 512 (the MoE config's
+2,048 ceiling; 1M context is not reachable on free CPU — see scaling plan).
+The connected system (tools/retrieval/specialist) remains the only path
+answering correctly today; the native MoE is a strictly bigger, independent
+base whose sealed score matches — not beats — the 125M. Next native levers
+unchanged: orders-of-magnitude more pretraining tokens (paid GPU approval
+still required), larger distilled SFT, and training at ctx 2048. No
+promotion of the MoE checkpoint on capability grounds; no frontier claim.
+
