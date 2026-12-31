@@ -37,7 +37,11 @@ from ml.tools.math_engine import MathEngine, is_math_query
 _INTENT_PATTERNS = [
     ("science", re.compile(r"\b(convert\s+[-+\d.]|gcd\b|prime factors?\b|hypotenuse\b|(?:sin|cos|tan)\s*\(?\s*[-+\d.]+\s*(?:°|degrees?)|\d\s*x\s*[+\-]\s*\d\s*(?:<=|>=|<|>))", re.I)),
     ("mathematics", re.compile(r"(what is [\d\s\+\-\*/×÷\^%\(\)]+|calculate|compute|solve|derivative|differentiate|integral|integrate|\b(?:sin|cos|tan)\s*\(|probability|percentage|percent of|equation)", re.I)),
-    ("spatial_3d", re.compile(r"(3d|three[- ]d|mesh|cube|sphere|cylinder|torus|blender|cadquery|cad|geometry|quaternion|scene|\bobj\b|\bstl\b|\bglb\b)", re.I)),
+    ("spatial_3d", re.compile(
+        r"(3d|three[- ]d|mesh|cube|sphere|cylinder|torus|cone|prism|blender|cadquery|cad|geometry|quaternion|scene|\bobj\b|\bstl\b|\bglb\b"
+        r"|\b(?:generate|make|create|build|draw|render|show me)\b[^.?!]{0,40}\b(?:car|house|tree|rocket|chair|table|lamp)\b"
+        r"|\b(?:car|house|tree|rocket|chair|table|lamp)\b[^.?!]{0,30}\b(?:model|mesh|3d)\b)",
+        re.I)),
     ("coding", re.compile(r"(write|generate|fix|debug|refactor|python|javascript|typescript|java|c\+\+|rust|sql|function|code|script|program)", re.I)),
     ("vision", re.compile(r"(\bimages?\b|\bpictures?\b|\bphotos?\b|screenshot|\bocr\b|visual)", re.I)),
     ("audio", re.compile(r"(audio|speech|transcri|voice|wav|mp3|sound)", re.I)),
@@ -700,14 +704,69 @@ class ModelRouter:
                 route["executed_primary"] = plan.primary
                 route["provenance"] = result.get("provenance", "none") if result.get("status") == "success" else "none"
             elif plan.primary == "veyra-spatial-tool":
-                primitive = next((name for name in ("cube", "sphere", "cylinder", "torus")
+                from ml.spatial3d.engine import (
+                    OBJECT_BUILDERS,
+                    build_object_scene,
+                    cube_mesh,
+                    cylinder_mesh,
+                    scene_report,
+                    sphere_mesh,
+                    torus_mesh,
+                )
+                from ml.spatial3d.geometry_ops import validate_mesh
+
+                obj_name = next((name for name in OBJECT_BUILDERS
+                                 if re.search(r"\b" + name + r"\b", text, re.I)), None)
+                primitive = next((name for name in ("cube", "sphere", "cylinder", "torus", "cone", "prism")
                                   if re.search(r"\b" + name + r"\b", text, re.I)), None)
-                if primitive is None:
-                    unavailable("Specify a supported primitive (cube, sphere, cylinder or torus); no mesh was generated.")
+                if obj_name is not None:
+                    color_word = next(
+                        (w for w in ("red", "blue", "green", "yellow", "orange", "purple", "pink",
+                                     "white", "black", "gray", "grey", "brown", "silver", "gold",
+                                     "teal", "cyan", "magenta")
+                         if re.search(r"\b" + w + r"\b", text, re.I)),
+                        "",
+                    )
+                    parts = build_object_scene(obj_name, color_word)
+                    report = scene_report(parts)
+                    geometry_parts = []
+                    for part in parts:
+                        geometry_parts.append({
+                            "name": part.name,
+                            "color_hex": part.color_hex,
+                            "color_rgb": list(part.color_rgb),
+                            "metallic": part.metallic,
+                            "roughness": part.roughness,
+                            "vertices": [v.to_list() for v in part.mesh.vertices],
+                            "triangles": part.mesh.triangulated_faces(),
+                        })
+                    answer["result"] = {
+                        "status": "success", "object": obj_name, "color_word": color_word,
+                        "validation": report,
+                        "geometry": {"parts": geometry_parts},
+                    }
+                    tint = f" in {color_word}" if color_word else ""
+                    answer["answer"] = (
+                        f"Generated a procedural {obj_name}{tint} model "
+                        f"({report['part_count']} colored parts, {report['total_triangles']} triangles)."
+                    )
+                    route["executed_primary"] = plan.primary
+                    route["provenance"] = "tool-assisted (deterministic procedural geometry; colored parts; basic checks only)"
+                elif primitive is None:
+                    unavailable("Specify a supported primitive (cube, sphere, cylinder, torus, cone, prism) or object (car, house, tree, rocket, chair, table, lamp); no mesh was generated.")
                 else:
-                    from ml.spatial3d.engine import cube_mesh, sphere_mesh, cylinder_mesh, torus_mesh
-                    from ml.spatial3d.geometry_ops import validate_mesh
-                    mesh = {"cube": cube_mesh, "sphere": sphere_mesh, "cylinder": cylinder_mesh, "torus": torus_mesh}[primitive]()
+                    builders = {"cube": cube_mesh, "sphere": sphere_mesh, "cylinder": cylinder_mesh,
+                                "torus": torus_mesh}
+                    if primitive in builders:
+                        mesh = builders[primitive]()
+                    elif primitive == "cone":
+                        from ml.spatial3d.engine import cone_mesh
+
+                        mesh = cone_mesh()
+                    else:
+                        from ml.spatial3d.engine import prism_mesh
+
+                        mesh = prism_mesh()
                     report = validate_mesh(mesh)
                     answer["result"] = {"status": "success", "primitive": primitive, "validation": report,
                                         "geometry": {"vertices": [v.to_list() for v in mesh.vertices],
