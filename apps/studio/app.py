@@ -315,14 +315,15 @@ def _render_3d_preview(primitive: str) -> None:
         "cylinder": cylinder_mesh, "torus": torus_mesh,
     }
     mesh = builders[primitive]()
-    vertices = mesh.vertices
+    # Vec3 vertices expose .x/.y/.z (and .to_list()); they are not subscriptable.
+    coords = [v.to_list() if hasattr(v, "to_list") else list(v) for v in mesh.vertices]
     triangles = mesh.triangulated_faces()
     fig = go.Figure(
         data=[
             go.Mesh3d(
-                x=[v[0] for v in vertices],
-                y=[v[1] for v in vertices],
-                z=[v[2] for v in vertices],
+                x=[c[0] for c in coords],
+                y=[c[1] for c in coords],
+                z=[c[2] for c in coords],
                 i=[t[0] for t in triangles],
                 j=[t[1] for t in triangles],
                 k=[t[2] for t in triangles],
