@@ -350,8 +350,8 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
             traces.append(
                 go.Mesh3d(
                     x=[c[0] for c in coords],
-                    y=[c[2] for c in coords],  # engine Y-up -> Plotly Z-up
-                    z=[c[1] for c in coords],
+                    y=[c[1] for c in coords],  # engine Y-up -> Plotly Y (up)
+                    z=[c[2] for c in coords],
                     i=[t[0] for t in tris],
                     j=[t[1] for t in tris],
                     k=[t[2] for t in tris],
@@ -376,8 +376,8 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         traces.append(
             go.Mesh3d(
                 x=[c[0] for c in coords],
-                y=[c[2] for c in coords],
-                z=[c[1] for c in coords],
+                y=[c[1] for c in coords],
+                z=[c[2] for c in coords],
                 i=[t[0] for t in tris],
                 j=[t[1] for t in tris],
                 k=[t[2] for t in tris],
@@ -393,7 +393,7 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
     # Ground grid so objects sit in a scene instead of floating in a void.
     fig.add_trace(
         go.Mesh3d(
-            x=[-3, 3, 3, -3], y=[-3, -3, 3, 3], z=[0, 0, 0, 0],
+            x=[-3, 3, 3, -3], y=[0, 0, 0, 0], z=[-3, -3, 3, 3],
             i=[0, 1, 2], j=[0, 2, 3], k=[0, 1, 2],
             color="#2a2f36", opacity=0.55, flatshading=True, name="ground", showlegend=False,
         )
@@ -401,7 +401,7 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
     fig.update_layout(
         title=title,
         scene=dict(
-            xaxis_title="x", yaxis_title="z (depth)", zaxis_title="height (y)",
+            xaxis_title="x", yaxis_title="height (y)", zaxis_title="z (depth)",
             aspectmode="data",
         ),
         margin=dict(l=0, r=0, t=40, b=0),
