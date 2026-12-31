@@ -282,64 +282,132 @@ def _conversation_messages(history: list[Any]) -> list[dict[str, str]]:
 _3D_PRIMITIVES = ("cube", "sphere", "cylinder", "torus")
 
 
-def _requested_3d_primitive(messages: list[Any]) -> str | None:
-    """Last user-requested 3D primitive in the conversation, if any (WP64)."""
+_3D_OBJECTS = ("car", "house", "tree", "rocket", "chair", "table", "lamp")
+_3D_COLOR_WORDS = (
+    "red", "blue", "green", "yellow", "orange", "purple", "pink", "white",
+    "black", "gray", "grey", "brown", "silver", "gold", "teal", "cyan", "magenta",
+)
+
+
+def _requested_3d_object(messages: list[Any]) -> tuple[str, str] | None:
+    """Last user-requested 3D object/primitive (+ color word), if any (WP64)."""
     lowered = ""
     for item in _conversation_messages(messages):
         if item["role"] == "user":
             lowered = item["content"].lower()
-    for name in _3D_PRIMITIVES:
-        if name in lowered and any(
-            word in lowered
-            for word in ("mesh", "3d", "three-d", "generate", "make", "create", "build", "obj", "stl", "glb")
-        ):
-            return name
+    wants_3d = any(
+        word in lowered
+        for word in ("mesh", "3d", "three-d", "generate", "make", "create", "build", "render", "draw", "model", "obj", "stl", "glb")
+    )
+    if not wants_3d:
+        return None
+    for name in _3D_OBJECTS:
+        if name in lowered:
+            color = next((w for w in _3D_COLOR_WORDS if w in lowered), "")
+            return name, color
+    for name in _3D_PRIMITIVES + ("cone", "prism"):
+        if name in lowered:
+            return name, ""
     return None
 
 
-def _render_3d_preview(primitive: str) -> None:
-    """Interactive Plotly preview of a procedural mesh (WP64).
+def _vec3_coords(vertices) -> list[list[float]]:
+    # Vec3 vertices expose .x/.y/.z (and .to_list()); they are not subscriptable.
+    return [v.to_list() if hasattr(v, "to_list") else list(v) for v in vertices]
 
-    Built with the same deterministic engine the backend uses, so the
-    preview matches the mesh the spatial tool reports. Degrades to a caption
-    when Plotly is unavailable instead of failing the Playground.
+
+def _render_3d_preview(request: tuple[str, str]) -> None:
+    """Interactive colored Plotly preview of a procedural scene (WP64/66).
+
+    Built with the same deterministic engine the backend uses, so colors and
+    triangle counts match the spatial tool's report. Degrades to a caption
+    when Plotly/engine is unavailable instead of failing the Playground.
     """
+    primitive, color_word = request
     try:
         import plotly.graph_objects as go
-        from ml.spatial3d.engine import cube_mesh, sphere_mesh, cylinder_mesh, torus_mesh
+        from ml.spatial3d.engine import (
+            OBJECT_BUILDERS,
+            build_object_scene,
+            cone_mesh,
+            cube_mesh,
+            cylinder_mesh,
+            prism_mesh,
+            sphere_mesh,
+            torus_mesh,
+        )
     except Exception:  # noqa: BLE001 - preview is best-effort UI sugar
-        st.caption(f"3D preview unavailable (Plotly/engine missing); requested {primitive} mesh.")
+        st.caption(f"3D preview unavailable (Plotly/engine missing); requested {primitive}.")
         return
-    builders = {
-        "cube": cube_mesh, "sphere": sphere_mesh,
-        "cylinder": cylinder_mesh, "torus": torus_mesh,
-    }
-    mesh = builders[primitive]()
-    # Vec3 vertices expose .x/.y/.z (and .to_list()); they are not subscriptable.
-    coords = [v.to_list() if hasattr(v, "to_list") else list(v) for v in mesh.vertices]
-    triangles = mesh.triangulated_faces()
-    fig = go.Figure(
-        data=[
+    traces = []
+    total_tris = 0
+    if primitive in OBJECT_BUILDERS:
+        parts = build_object_scene(primitive, color_word)
+        for part in parts:
+            coords = _vec3_coords(part.mesh.vertices)
+            tris = part.mesh.triangulated_faces()
+            total_tris += len(tris)
+            traces.append(
+                go.Mesh3d(
+                    x=[c[0] for c in coords],
+                    y=[c[2] for c in coords],  # engine Y-up -> Plotly Z-up
+                    z=[c[1] for c in coords],
+                    i=[t[0] for t in tris],
+                    j=[t[1] for t in tris],
+                    k=[t[2] for t in tris],
+                    color=part.color_hex,
+                    opacity=0.95,
+                    flatshading=True,
+                    name=part.name,
+                    showlegend=True,
+                )
+            )
+        title = f"Procedural {primitive} ({len(parts)} colored parts, {total_tris} triangles)"
+        key = f"playground_3d_{primitive}_{color_word or 'default'}"
+    else:
+        builders = {
+            "cube": cube_mesh, "sphere": sphere_mesh, "cylinder": cylinder_mesh,
+            "torus": torus_mesh, "cone": cone_mesh, "prism": prism_mesh,
+        }
+        mesh = builders[primitive]()
+        coords = _vec3_coords(mesh.vertices)
+        tris = mesh.triangulated_faces()
+        total_tris = len(tris)
+        traces.append(
             go.Mesh3d(
                 x=[c[0] for c in coords],
-                y=[c[1] for c in coords],
-                z=[c[2] for c in coords],
-                i=[t[0] for t in triangles],
-                j=[t[1] for t in triangles],
-                k=[t[2] for t in triangles],
-                opacity=0.85,
+                y=[c[2] for c in coords],
+                z=[c[1] for c in coords],
+                i=[t[0] for t in tris],
+                j=[t[1] for t in tris],
+                k=[t[2] for t in tris],
+                color="#4da3ff",
+                opacity=0.9,
                 flatshading=True,
                 name=primitive,
             )
-        ]
+        )
+        title = f"Procedural {primitive} mesh ({total_tris} triangles)"
+        key = f"playground_3d_{primitive}"
+    fig = go.Figure(data=traces)
+    # Ground grid so objects sit in a scene instead of floating in a void.
+    fig.add_trace(
+        go.Mesh3d(
+            x=[-3, 3, 3, -3], y=[-3, -3, 3, 3], z=[0, 0, 0, 0],
+            i=[0, 1, 2], j=[0, 2, 3], k=[0, 1, 2],
+            color="#2a2f36", opacity=0.55, flatshading=True, name="ground", showlegend=False,
+        )
     )
     fig.update_layout(
-        title=f"Procedural {primitive} mesh ({len(triangles)} triangles)",
-        scene_aspectmode="data",
+        title=title,
+        scene=dict(
+            xaxis_title="x", yaxis_title="z (depth)", zaxis_title="height (y)",
+            aspectmode="data",
+        ),
         margin=dict(l=0, r=0, t=40, b=0),
-        height=420,
+        height=460,
     )
-    st.plotly_chart(fig, use_container_width=True, key=f"playground_3d_{primitive}")
+    st.plotly_chart(fig, use_container_width=True, key=key)
 
 
 def _bounded_max_tokens(
@@ -937,9 +1005,9 @@ elif section == "Playground":
 
         # Render after handling the latest prompt so a mesh requested in this
         # turn previews immediately (not only on the next rerun). (WP64)
-        _preview_primitive = _requested_3d_primitive(history)
-        if _preview_primitive is not None:
-            _render_3d_preview(_preview_primitive)
+        _preview_request = _requested_3d_object(history)
+        if _preview_request is not None:
+            _render_3d_preview(_preview_request)
 
         last_meta = st.session_state.get("playground_last_meta")
         if isinstance(last_meta, dict) and any(

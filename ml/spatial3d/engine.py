@@ -610,14 +610,28 @@ __all__ = [
     "Quaternion",
     "SceneGraph",
     "Vec3",
+    "OBJECT_BUILDERS",
+    "ScenePart",
     "blender_script",
+    "build_car",
+    "build_chair",
+    "build_house",
+    "build_lamp",
+    "build_object_scene",
+    "build_rocket",
+    "build_table",
+    "build_tree",
     "cadquery_script",
+    "color_for_word",
+    "cone_mesh",
     "cube_mesh",
     "cylinder_mesh",
     "export_obj",
     "export_stl",
     "mesh_report",
     "parse_obj",
+    "prism_mesh",
+    "scene_report",
     "sphere_mesh",
     "torus_mesh",
 ]
@@ -884,6 +898,297 @@ def torus_mesh(major_radius: float = 1.0, minor_radius: float = 0.3,
             d = i * minor_segments + (j + 1) % minor_segments
             faces.append((a, b, c, d))
     return Mesh(name=name, vertices=verts, faces=faces)
+
+
+def cone_mesh(radius: float = 0.5, height: float = 1.0, segments: int = 24, name: str = "cone") -> Mesh:
+    """Watertight cone: apex + base ring + base center (base facing down)."""
+    segments = max(3, segments)
+    verts: List[Vec3] = [Vec3(0, height / 2, 0)]
+    for j in range(segments):
+        t = 2 * math.pi * j / segments
+        verts.append(Vec3(radius * math.cos(t), -height / 2, radius * math.sin(t)))
+    base_center = len(verts)
+    verts.append(Vec3(0, -height / 2, 0))
+    faces: List[Tuple[int, ...]] = []
+    for j in range(segments):
+        n = (j + 1) % segments
+        faces.append((0, 1 + j, 1 + n))
+        faces.append((base_center, 1 + n, 1 + j))
+    return Mesh(name=name, vertices=verts, faces=faces)
+
+
+def prism_mesh(width: float = 1.0, height: float = 1.0, depth: float = 1.0, name: str = "prism") -> Mesh:
+    """Triangular prism (ridge along Y): roof/wedge shapes, watertight."""
+    hw, hd, hh = width / 2, depth / 2, height / 2
+    # cross-section triangle in XZ: (-hw,-hd), (hw,-hd), (0,hd); extruded along Y
+    verts = [
+        Vec3(x, y, z)
+        for y in (-hh, hh)
+        for (x, z) in ((-hw, -hd), (hw, -hd), (0.0, hd))
+    ]
+    # indices: y0: 0,1,2  y1: 3,4,5
+    faces = [
+        (0, 2, 1), (3, 4, 5),          # caps
+        (0, 1, 4, 3),                  # floor
+        (1, 2, 5, 4),                  # right slope
+        (2, 0, 3, 5),                  # left slope
+    ]
+    return Mesh(name=name, vertices=verts, faces=faces)
+
+
+def _offset(mesh: Mesh, dx: float, dy: float, dz: float, name: str) -> Mesh:
+    return mesh.transformed(Matrix4.translation(Vec3(dx, dy, dz)), name)
+
+
+@dataclass(frozen=True)
+class ScenePart:
+    """One colored part of a composed object (mesh + RGB + material hints)."""
+
+    name: str
+    mesh: Mesh
+    color_rgb: Tuple[float, float, float]
+    metallic: float = 0.1
+    roughness: float = 0.6
+
+    @property
+    def color_hex(self) -> str:
+        r, g, b = (max(0, min(255, round(c * 255))) for c in self.color_rgb)
+        return f"#{r:02x}{g:02x}{b:02x}"
+
+
+_COLOR_WORDS: Dict[str, Tuple[float, float, float]] = {
+    "red": (0.85, 0.12, 0.12), "blue": (0.15, 0.35, 0.90), "green": (0.15, 0.65, 0.25),
+    "yellow": (0.95, 0.80, 0.10), "orange": (0.95, 0.50, 0.10), "purple": (0.55, 0.25, 0.85),
+    "pink": (0.95, 0.55, 0.75), "white": (0.95, 0.95, 0.95), "black": (0.08, 0.08, 0.10),
+    "gray": (0.55, 0.55, 0.58), "grey": (0.55, 0.55, 0.58), "brown": (0.45, 0.28, 0.12),
+    "silver": (0.75, 0.77, 0.80), "gold": (0.90, 0.70, 0.20), "teal": (0.10, 0.65, 0.65),
+    "cyan": (0.15, 0.75, 0.90), "magenta": (0.85, 0.20, 0.75),
+}
+
+
+def color_for_word(word: str, default: Tuple[float, float, float]) -> Tuple[float, float, float]:
+    return _COLOR_WORDS.get(str(word).lower().strip(), default)
+
+
+def _wheel(x: float, z: float, radius: float, width: float, name: str) -> Mesh:
+    """Cylinder (Y-axis in this engine) rotated so its axle runs across X."""
+    base = cylinder_mesh(radius=radius, height=width, segments=24, name=name)
+    rot = Matrix4.from_quaternion(
+        Quaternion.from_axis_angle(Vec3(0, 0, 1), math.pi / 2)
+    )
+    return _offset(base.transformed(rot), x, radius, z, name)
+
+
+def build_car(color: Tuple[float, float, float] = (0.85, 0.12, 0.12)) -> List[ScenePart]:
+    """Stylized car: body, cabin+windows, 4 wheels, lights, bumpers (Y-up)."""
+    body = cube_mesh(1.0, "body").transformed(
+        Matrix4([[4.4, 0, 0, 0], [0, 0.72, 0, 0.62], [0, 0, 1.7, 0], [0, 0, 0, 1]])
+    )
+    body.name = "body"
+    cabin = cube_mesh(1.0, "cabin").transformed(
+        Matrix4([[2.2, 0, 0, -0.25], [0, 0.62, 0, 1.28], [0, 0, 1.5, 0], [0, 0, 0, 1]])
+    )
+    cabin.name = "cabin"
+    glass = (0.55, 0.80, 0.95)
+    wheels = [
+        _wheel(sx * 1.45, sz * 0.85, 0.42, 0.28, f"wheel_{i}")
+        for i, (sx, sz) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1)))
+    ]
+    lights = [
+        _offset(sphere_mesh(0.11, 12, 8, f"light_{i}"), x, 0.62, 0.86, f"light_{i}")
+        for i, x in enumerate((-0.55, 0.55))
+    ]
+    bumpers = [
+        cube_mesh(1.0, f"bumper_{i}").transformed(
+            Matrix4([[1.8, 0, 0, 0], [0, 0.28, 0, 0.42], [0, 0, 0.18, z], [0, 0, 0, 1]])
+        )
+        for i, z in enumerate((0.92, -0.92))
+    ]
+    for b in bumpers:
+        b.name = b.name
+    parts = [
+        ScenePart("body", body, color, metallic=0.6, roughness=0.35),
+        ScenePart("cabin_glass", cabin, glass, metallic=0.2, roughness=0.15),
+    ]
+    parts += [ScenePart(f"wheel_{i}", w, (0.08, 0.08, 0.10), metallic=0.1, roughness=0.9)
+              for i, w in enumerate(wheels)]
+    parts += [ScenePart(f"headlight_{i}", lt, (1.0, 0.95, 0.70), metallic=0.3, roughness=0.3)
+              for i, lt in enumerate(lights)]
+    parts += [ScenePart(f"bumper_{i}", b, (0.30, 0.30, 0.33), metallic=0.7, roughness=0.4)
+              for i, b in enumerate(bumpers)]
+    return parts
+
+
+def build_house(wall_color=(0.92, 0.88, 0.80), roof_color=(0.65, 0.20, 0.12)) -> List[ScenePart]:
+    walls = cube_mesh(1.0, "walls").transformed(
+        Matrix4([[3.0, 0, 0, 0], [0, 2.0, 0, 1.0], [0, 0, 2.6, 0], [0, 0, 0, 1]]))
+    walls.name = "walls"
+    roof = prism_mesh(3.5, 1.4, 3.1, "roof").transformed(Matrix4.translation(Vec3(0, 2.7, 0)))
+    roof.name = "roof"
+    door = cube_mesh(1.0, "door").transformed(
+        Matrix4([[0.62, 0, 0, 0], [0, 1.15, 0, 0.58], [0, 0, 0.10, 1.32], [0, 0, 0, 1]]))
+    door.name = "door"
+    windows = []
+    for i, x in enumerate((-0.95, 0.95)):
+        w = cube_mesh(1.0, f"window_{i}").transformed(
+            Matrix4([[0.62, 0, 0, x], [0, 0.62, 0, 1.25], [0, 0, 0.10, 1.32], [0, 0, 0, 1]]))
+        w.name = f"window_{i}"
+        windows.append(w)
+    chimney = cube_mesh(1.0, "chimney").transformed(
+        Matrix4([[0.45, 0, 0, 1.0], [0, 0.9, 0, 3.1], [0, 0, 0.45, 0], [0, 0, 0, 1]]))
+    chimney.name = "chimney"
+    return (
+        [ScenePart("walls", walls, wall_color, roughness=0.85),
+         ScenePart("roof", roof, roof_color, roughness=0.7),
+         ScenePart("door", door, (0.35, 0.20, 0.10), roughness=0.8),
+         ScenePart("chimney", chimney, (0.55, 0.30, 0.25), roughness=0.9)]
+        + [ScenePart(f"window_{i}", w, (0.55, 0.80, 0.95), roughness=0.2) for i, w in enumerate(windows)]
+    )
+
+
+def build_tree() -> List[ScenePart]:
+    trunk = cylinder_mesh(radius=0.16, height=1.4, segments=12, name="trunk").transformed(
+        Matrix4.translation(Vec3(0, 0.7, 0)))
+    trunk.name = "trunk"
+    foliage = [
+        _offset(sphere_mesh(r, 14, 10, f"foliage_{i}"), x, y, z, f"foliage_{i}")
+        for i, (r, x, y, z) in enumerate(((0.9, 0, 2.2, 0), (0.65, 0.55, 1.7, 0.2), (0.65, -0.55, 1.75, -0.15)))
+    ]
+    parts = [ScenePart("trunk", trunk, (0.40, 0.25, 0.12), roughness=0.95)]
+    parts += [ScenePart(f"foliage_{i}", f, (0.18, 0.55, 0.22), roughness=0.9) for i, f in enumerate(foliage)]
+    return parts
+
+
+def build_rocket(body_color=(0.92, 0.92, 0.95)) -> List[ScenePart]:
+    body = cylinder_mesh(radius=0.45, height=2.2, segments=24, name="rocket_body").transformed(
+        Matrix4.translation(Vec3(0, 1.35, 0)))
+    body.name = "rocket_body"
+    nose = cone_mesh(radius=0.45, height=1.1, segments=24, name="nose").transformed(
+        Matrix4.translation(Vec3(0, 3.0, 0)))
+    nose.name = "nose"
+    window = sphere_mesh(0.20, 14, 10, "porthole").transformed(Matrix4.translation(Vec3(0, 1.9, 0.38)))
+    window.name = "porthole"
+    fins = []
+    for i in range(3):
+        ang = 2 * math.pi * i / 3
+        fin = prism_mesh(0.12, 0.9, 0.55, f"fin_{i}")
+        rot = Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(0, 1, 0), ang))
+        fin = fin.transformed(rot).transformed(
+            Matrix4.translation(Vec3(0.55 * math.cos(ang), 0.45, 0.55 * math.sin(ang))))
+        fin.name = f"fin_{i}"
+        fins.append(fin)
+    flame = cone_mesh(radius=0.28, height=0.9, segments=16, name="flame").transformed(
+        Matrix4([[1, 0, 0, 0], [0, -1, 0, -0.2], [0, 0, 1, 0], [0, 0, 0, 1]]))
+    flame.name = "flame"
+    parts = [
+        ScenePart("rocket_body", body, body_color, metallic=0.5, roughness=0.4),
+        ScenePart("nose", nose, (0.85, 0.12, 0.12), metallic=0.4, roughness=0.45),
+        ScenePart("porthole", window, (0.55, 0.80, 0.95), roughness=0.2),
+        ScenePart("flame", flame, (0.98, 0.55, 0.10), roughness=0.5),
+    ]
+    parts += [ScenePart(f"fin_{i}", f, (0.85, 0.12, 0.12), metallic=0.4, roughness=0.5) for i, f in enumerate(fins)]
+    return parts
+
+
+def build_chair(wood_color=(0.50, 0.32, 0.16)) -> List[ScenePart]:
+    seat = cube_mesh(1.0, "seat").transformed(
+        Matrix4([[1.1, 0, 0, 0], [0, 0.12, 0, 0.55], [0, 0, 1.0, 0], [0, 0, 0, 1]]))
+    seat.name = "seat"
+    back = cube_mesh(1.0, "backrest").transformed(
+        Matrix4([[1.1, 0, 0, 0], [0, 1.1, 0, 1.15], [0, 0, 0.12, -0.44], [0, 0, 0, 1]]))
+    back.name = "backrest"
+    legs = []
+    for i, (x, z) in enumerate(((-0.45, -0.4), (-0.45, 0.4), (0.45, -0.4), (0.45, 0.4))):
+        leg = cylinder_mesh(radius=0.055, height=0.55, segments=10, name=f"leg_{i}").transformed(
+            Matrix4.translation(Vec3(x, 0.275, z)))
+        leg.name = f"leg_{i}"
+        legs.append(leg)
+    return (
+        [ScenePart("seat", seat, wood_color, roughness=0.7),
+         ScenePart("backrest", back, wood_color, roughness=0.7)]
+        + [ScenePart(f"leg_{i}", leg, wood_color, roughness=0.8) for i, leg in enumerate(legs)]
+    )
+
+
+def build_table(wood_color=(0.45, 0.28, 0.14)) -> List[ScenePart]:
+    top = cube_mesh(1.0, "tabletop").transformed(
+        Matrix4([[2.2, 0, 0, 0], [0, 0.14, 0, 0.95], [0, 0, 1.2, 0], [0, 0, 0, 1]]))
+    top.name = "tabletop"
+    legs = []
+    for i, (x, z) in enumerate(((-0.95, -0.45), (-0.95, 0.45), (0.95, -0.45), (0.95, 0.45))):
+        leg = cube_mesh(1.0, f"leg_{i}").transformed(
+            Matrix4([[0.16, 0, 0, x], [0, 0.95, 0, 0.475], [0, 0, 0.16, z], [0, 0, 0, 1]]))
+        leg.name = f"leg_{i}"
+        legs.append(leg)
+    return [ScenePart("tabletop", top, wood_color, roughness=0.65)] + [
+        ScenePart(f"leg_{i}", leg, wood_color, roughness=0.75) for i, leg in enumerate(legs)
+    ]
+
+
+def build_lamp() -> List[ScenePart]:
+    base = cylinder_mesh(radius=0.35, height=0.12, segments=20, name="lamp_base").transformed(
+        Matrix4.translation(Vec3(0, 0.06, 0)))
+    base.name = "lamp_base"
+    stem = cylinder_mesh(radius=0.05, height=1.3, segments=10, name="stem").transformed(
+        Matrix4.translation(Vec3(0, 0.75, 0)))
+    stem.name = "stem"
+    shade = cone_mesh(radius=0.55, height=0.7, segments=20, name="shade").transformed(
+        Matrix4([[1, 0, 0, 0], [0, -1, 0, 1.85], [0, 0, 1, 0], [0, 0, 0, 1]]))
+    shade.name = "shade"
+    bulb = sphere_mesh(0.14, 12, 8, "bulb").transformed(Matrix4.translation(Vec3(0, 1.62, 0)))
+    bulb.name = "bulb"
+    return [
+        ScenePart("lamp_base", base, (0.20, 0.20, 0.22), metallic=0.8, roughness=0.35),
+        ScenePart("stem", stem, (0.20, 0.20, 0.22), metallic=0.8, roughness=0.35),
+        ScenePart("shade", shade, (0.98, 0.80, 0.35), roughness=0.6),
+        ScenePart("bulb", bulb, (1.0, 0.95, 0.75), roughness=0.3),
+    ]
+
+
+OBJECT_BUILDERS = {
+    "car": build_car,
+    "house": build_house,
+    "tree": build_tree,
+    "rocket": build_rocket,
+    "chair": build_chair,
+    "table": build_table,
+    "lamp": build_lamp,
+}
+
+
+def build_object_scene(name: str, color_word: str = "") -> List[ScenePart]:
+    """Compose a named colored object (car/house/tree/rocket/chair/table/lamp)."""
+    key = str(name).lower().strip()
+    builder = OBJECT_BUILDERS.get(key)
+    if builder is None:
+        raise ValueError(f"unsupported object {name!r}; supported: {sorted(OBJECT_BUILDERS)}")
+    if key == "car":
+        color = color_for_word(color_word, (0.85, 0.12, 0.12))
+        return build_car(color)
+    if key == "rocket":
+        return build_rocket()
+    return builder()
+
+
+def scene_report(parts: Sequence[ScenePart]) -> Dict[str, Any]:
+    """Per-part validation + totals for a composed scene."""
+    part_reports = []
+    total_tris = 0
+    for part in parts:
+        rep = mesh_report(part.mesh)
+        total_tris += int(rep["triangles"])
+        part_reports.append({
+            "name": part.name, "color_hex": part.color_hex,
+            "triangles": rep["triangles"], "watertight": rep["watertight"],
+            "volume": rep["volume"],
+        })
+    return {
+        "parts": part_reports,
+        "part_count": len(part_reports),
+        "total_triangles": total_tris,
+        "all_watertight_parts": all(p["watertight"] for p in part_reports),
+        "provenance": "tool-assisted (deterministic procedural geometry, colored parts)",
+    }
 
 
 def export_obj(mesh: Mesh) -> str:
