@@ -12,6 +12,14 @@ on:
         description: "Optimizer steps"
         required: true
         default: "60"
+      arch:
+        description: "Architecture: soren125m dense or moe350m (349M total / 145M active)"
+        required: false
+        type: choice
+        default: "soren125m"
+        options:
+          - "soren125m"
+          - "moe350m"
       batch_size:
         description: "Windows per optimizer step"
         required: false
@@ -110,11 +118,13 @@ jobs:
           INPUT_TOKENIZER_PATH: ${{ inputs.tokenizer_path }}
           INPUT_OUT_SUBDIR: ${{ inputs.out_subdir }}
           INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
+          INPUT_ARCH: ${{ inputs.arch }}
           INPUT_LR: ${{ inputs.lr }}
           INPUT_WARMUP_STEPS: ${{ inputs.warmup_steps }}
         run: |
           ARGS=(
             --steps "${{ inputs.steps }}"
+            --arch "$INPUT_ARCH"
             --batch-size "$INPUT_BATCH_SIZE"
             --lr "$INPUT_LR"
             --warmup-steps "$INPUT_WARMUP_STEPS"
