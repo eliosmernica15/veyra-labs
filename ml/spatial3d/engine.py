@@ -994,18 +994,18 @@ def build_car(color: Tuple[float, float, float] = (0.85, 0.12, 0.12)) -> List[Sc
         _wheel(sx * 1.45, sz * 0.85, 0.42, 0.28, f"wheel_{i}")
         for i, (sx, sz) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1)))
     ]
+    # Headlights on the front face (x = +2.2 end of the body).
     lights = [
-        _offset(sphere_mesh(0.11, 12, 8, f"light_{i}"), x, 0.62, 0.86, f"light_{i}")
-        for i, x in enumerate((-0.55, 0.55))
+        _offset(sphere_mesh(0.11, 12, 8, f"light_{i}"), 2.22, 0.62, z, f"light_{i}")
+        for i, z in enumerate((-0.55, 0.55))
     ]
+    # Bumpers span the width (Z) at the front/rear X ends, low on the body.
     bumpers = [
         cube_mesh(1.0, f"bumper_{i}").transformed(
-            Matrix4([[1.8, 0, 0, 0], [0, 0.28, 0, 0.42], [0, 0, 0.18, z], [0, 0, 0, 1]])
+            Matrix4([[0.22, 0, 0, x], [0, 0.30, 0, 0.45], [0, 0, 1.85, 0], [0, 0, 0, 1]])
         )
-        for i, z in enumerate((0.92, -0.92))
+        for i, x in enumerate((2.28, -2.28))
     ]
-    for b in bumpers:
-        b.name = b.name
     parts = [
         ScenePart("body", body, color, metallic=0.6, roughness=0.35),
         ScenePart("cabin_glass", cabin, glass, metallic=0.2, roughness=0.15),
