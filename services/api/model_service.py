@@ -44,7 +44,7 @@ from ml.serving.backends import (
 from ml.serving.native_veyra import NativeVeyraBackend
 
 DEFAULT_MAX_TOKENS = 256
-MAX_OUTPUT_TOKENS = 2048
+MAX_OUTPUT_TOKENS = 8192
 MAX_STOP_SEQUENCES = 4
 MAX_STOP_LENGTH = 64
 

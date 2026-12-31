@@ -352,21 +352,21 @@ def _bounded_max_tokens(
 
     The backend rejects requests where input + output exceeds the model's
     context. The Studio does not know the model's tokenizer, so estimate
-    conservatively: one token per character is an upper bound for BPE text.
-    The chat template also adds role markers/newlines per turn; reserving one
-    token per character plus a fixed allowance per message keeps ordinary
-    messages safely inside the limit. If the prompt estimate alone fills the
-    context, still allow one output token and let the backend produce its
-    precise context error.
+    tokens from characters at ~4 chars/token (BPE averages roughly that for
+    English/code) plus template allowance per message, with a safety
+    margin. The previous 1-token-per-char estimate against a 512 context
+    silently capped every reply at ~200 tokens and truncated long answers
+    mid-sentence; the effective-context fix in the connected backend
+    (32k with specialist) makes this clamp non-binding in practice.
     """
 
     if isinstance(context_length, int) and context_length > 0:
         limit = context_length
     else:
-        limit = 8192
+        limit = 32768
     prompt_estimate = 16
     for message in _conversation_messages(history):
-        prompt_estimate += len(message["content"]) + 8
+        prompt_estimate += len(message["content"]) // 4 + 16
     available = max(1, limit - prompt_estimate)
     return max(1, min(int(requested), available))
 
@@ -814,12 +814,12 @@ elif section == "Playground":
             # Bound output to the context window. The precise prompt-aware
             # clamp happens at send time in _bounded_max_tokens.
             ctx_raw = selected_entry.get("context_length")
-            ctx_cap = ctx_raw if isinstance(ctx_raw, int) and ctx_raw > 0 else 8192
+            ctx_cap = ctx_raw if isinstance(ctx_raw, int) and ctx_raw > 0 else 32768
             max_tokens = st.number_input(
                 "Maximum new tokens",
                 min_value=1,
                 max_value=max(1, min(8192, ctx_cap)),
-                value=max(1, min(256, ctx_cap)),
+                value=max(1, min(1024, ctx_cap)),
                 key="playground_max_tokens",
                 disabled=not _supports(
                     selected_entry,

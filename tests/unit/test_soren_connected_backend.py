@@ -234,6 +234,18 @@ def test_specialist_receives_multiturn_transcript():
     assert "Alex" in seen and "What is my name?" in seen
 
 
+def test_connected_declares_effective_context_not_native_512():
+    # Regression (found live): inheriting the native 512-token context made
+    # prepare_generation clamp/truncate every long specialist reply.
+    from ml.serving.connected import ROUTER_CONTEXT_TOKENS, SPECIALIST_CONTEXT_TOKENS
+
+    plain = _connected()
+    assert plain.metadata.context_length == ROUTER_CONTEXT_TOKENS
+    with_specialist = _connected(specialist_backend=_FakeNative())
+    assert with_specialist.metadata.context_length == SPECIALIST_CONTEXT_TOKENS
+    assert with_specialist.metadata.context_length > 512
+
+
 def test_connected_specialist_answers_general_when_configured():
     backend = _connected(specialist_backend=_FakeNative())
     # Re-point the fake specialist label: its generate() returns fixed text.
