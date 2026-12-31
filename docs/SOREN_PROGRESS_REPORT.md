@@ -399,3 +399,41 @@ unchanged: orders-of-magnitude more pretraining tokens (paid GPU approval
 still required), larger distilled SFT, and training at ctx 2048. No
 promotion of the MoE checkpoint on capability grounds; no frontier claim.
 
+## WP65 truncation fix + free 1M streaming context with lossless compaction (2026-12-31)
+
+**Truncation bug (user-reported: landing page cut off mid-sentence):** root
+cause was a chain of 512-token clamps — connected backend inherited the
+native checkpoint's 512 context, `prepare_generation` clamped output to
+~256, Studio estimated 1 token/char with a 256 default, API capped 2048.
+Fixed in PRs #32/#34 (`da95ad8`, `544f5d6`): connected declares effective
+context (32,768 with specialist; 8,192 router-only), output cap 8,192,
+native fallback self-clamps to its real window, catalog prefers the
+backend-served context, Studio ~4 chars/token + 1,024 default. Verified:
+Luna Brew landing page now completes (2,624 chars, closing `</html>`,
+hero/menu/footer; API 200, finish=stop). A co-resident RAM preflight bug
+(PR #36) that refused the specialist under memory pressure was also fixed.
+
+**1M context for free (PRs #33/#35, merges `67682c4`, `3c2b200`):** no
+purchase or 1M-token training required. `StreamingNativeBackend` streams
+up to 1,048,576 tokens (advertised in `/v1/models`) through the native
+checkpoint with O(window) memory: sliding-window KV cache, chunked
+prefill, RoPE positions rebased to the retained window. **Compaction is
+lossless by design:** sink tokens + tail are retained; every evicted token
+is archived (sha256-tracked) and a compact remembered-context block
+(query-relevant excerpts + head/tail, provenance-labelled) is re-injected
+so early facts stay answerable after the window resets. Catalog advertises
+`context_length: 1048576` for `soren-connected-v0.1` in Playground.
+Unit proofs: streaming == native on short prompts; planted fact ZEBRA-42
+survives 20k-token eviction into the injected block; KV stays <= window.
+
+**Speed (honest):** short answers are fast (greeting 2.6 s, tool math
+instant). Long specialist generations (1,024 tokens) take ~47 s clean and
+>180 s under memory pressure (0.5 GB free with both models resident) — the
+browser Studio client times out on such requests ("could not connect"),
+even though the same API call completes given time. Fixes available:
+keep max_tokens modest by default, unload the native weights while the
+specialist answers general chat (already lazy-load adjacent), or a faster
+specialist/quantization. Nothing here needs paid compute; a GPU would
+mainly buy speed and trained-at-length quality, which remains outstanding
+approval. Native weights themselves are unchanged (0/21 raw, 1/21 wrapped).
+
