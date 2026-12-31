@@ -279,6 +279,68 @@ def _conversation_messages(history: list[Any]) -> list[dict[str, str]]:
     return messages
 
 
+_3D_PRIMITIVES = ("cube", "sphere", "cylinder", "torus")
+
+
+def _requested_3d_primitive(messages: list[Any]) -> str | None:
+    """Last user-requested 3D primitive in the conversation, if any (WP64)."""
+    lowered = ""
+    for item in _conversation_messages(messages):
+        if item["role"] == "user":
+            lowered = item["content"].lower()
+    for name in _3D_PRIMITIVES:
+        if name in lowered and any(
+            word in lowered
+            for word in ("mesh", "3d", "three-d", "generate", "make", "create", "build", "obj", "stl", "glb")
+        ):
+            return name
+    return None
+
+
+def _render_3d_preview(primitive: str) -> None:
+    """Interactive Plotly preview of a procedural mesh (WP64).
+
+    Built with the same deterministic engine the backend uses, so the
+    preview matches the mesh the spatial tool reports. Degrades to a caption
+    when Plotly is unavailable instead of failing the Playground.
+    """
+    try:
+        import plotly.graph_objects as go
+        from ml.spatial3d.engine import cube_mesh, sphere_mesh, cylinder_mesh, torus_mesh
+    except Exception:  # noqa: BLE001 - preview is best-effort UI sugar
+        st.caption(f"3D preview unavailable (Plotly/engine missing); requested {primitive} mesh.")
+        return
+    builders = {
+        "cube": cube_mesh, "sphere": sphere_mesh,
+        "cylinder": cylinder_mesh, "torus": torus_mesh,
+    }
+    mesh = builders[primitive]()
+    vertices = mesh.vertices
+    triangles = mesh.triangulated_faces()
+    fig = go.Figure(
+        data=[
+            go.Mesh3d(
+                x=[v[0] for v in vertices],
+                y=[v[1] for v in vertices],
+                z=[v[2] for v in vertices],
+                i=[t[0] for t in triangles],
+                j=[t[1] for t in triangles],
+                k=[t[2] for t in triangles],
+                opacity=0.85,
+                flatshading=True,
+                name=primitive,
+            )
+        ]
+    )
+    fig.update_layout(
+        title=f"Procedural {primitive} mesh ({len(triangles)} triangles)",
+        scene_aspectmode="data",
+        margin=dict(l=0, r=0, t=40, b=0),
+        height=420,
+    )
+    st.plotly_chart(fig, use_container_width=True, key=f"playground_3d_{primitive}")
+
+
 def _bounded_max_tokens(
     requested: int,
     *,
@@ -801,6 +863,9 @@ elif section == "Playground":
                 continue
             with st.chat_message(role):
                 st.markdown(str(item.get("content", "")))
+        _preview_primitive = _requested_3d_primitive(history)
+        if _preview_primitive is not None:
+            _render_3d_preview(_preview_primitive)
 
         prompt = st.chat_input("Message the selected model", key="playground_chat_input")
         if isinstance(prompt, str) and prompt.strip():
