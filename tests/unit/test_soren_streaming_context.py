@@ -89,6 +89,43 @@ def test_streaming_long_prompt_stays_bounded(tiny_native_backend):
     assert info["kv_tokens_retained"] <= 32
 
 
+def test_eviction_ledger_preserves_early_facts():
+    from ml.serving.streaming_native import (
+        LEDGER_HEADER,
+        _evicted_slice,
+        build_remembered_context,
+    )
+
+    # Planted fact early, then many filler sentences, then the question.
+    early = "The secret launch code is ZEBRA-42. The vault opens at dawn."
+    filler = " ".join(f"Padding sentence number {i} discusses weather." for i in range(300))
+    question = "What is the secret launch code? Reply with the code only."
+    full = f"{early} {filler} {question}"
+    ids = list(range(20000))  # token ids are indices for slice logic only
+    evicted, retained = _evicted_slice(ids, window=512, sink=4)
+    assert retained == 512
+    assert evicted[0] == 4 and len(evicted) == 20000 - 512
+    block, stats = build_remembered_context(full, query=question)
+    assert LEDGER_HEADER in block
+    assert "ZEBRA-42" in block  # early fact survives compaction
+    assert stats["evicted_chars"] > 6000
+    assert 0 < stats["injected_chars"] <= 6000
+
+
+def test_streaming_compaction_injects_ledger(tiny_native_backend):
+    wrapped = wrap_native_streaming(tiny_native_backend, window=64)
+    assert wrapped is not None
+    early = "The secret launch code is ZEBRA-42. "
+    filler = "the quick brown fox jumps over the lazy dog. " * 120
+    prompt = early + filler + "What is the secret launch code?"
+    result = wrapped.generate(prompt, max_tokens=4, temperature=0.0)
+    assert result.completion_tokens >= 1
+    ledger = wrapped.last_stream["ledger"]
+    assert ledger["evicted_tokens"] > 0
+    assert ledger["injected_chars"] > 0
+    assert wrapped.last_stream["kv_tokens_retained"] <= 64
+
+
 def test_streaming_budget_refuses_overflow(tiny_native_backend):
     wrapped = wrap_native_streaming(tiny_native_backend, stream_budget=64, window=32)
     assert wrapped is not None
