@@ -86,16 +86,32 @@ class HuggingFaceBackend:
         return out
 
     def inspect_artifacts(self) -> Dict[str, str]:
-        """Hash local artifacts and perform a conservative memory preflight."""
+        """Hash local artifacts and perform a conservative memory preflight.
+
+        The 70% guard applies to *free* RAM, but when this backend is
+        re-inspected after its weights were already loaded (or co-resident
+        with another model), already-resident weights must not count twice:
+        a 1.5 GB specialist co-resident with a 0.5 GB native model on a
+        14 GB machine was refused ("exceeds 70% of available") even though
+        total RAM was ample. Already-loaded weights are excluded; a fresh
+        load still needs weights <= 70% of *total* RAM and <= free RAM.
+        """
         path = self._resolve_local_snapshot()
         weights = sorted(path.glob("*.safetensors"))
         total = sum(p.stat().st_size for p in weights)
-        from ml.hardware.inspector import _mem_available_bytes
+        from ml.hardware.inspector import _mem_available_bytes, detect_hardware
+
         available = _mem_available_bytes()
         if available is None:
             raise FoundationUnavailable("currently available system RAM is unknown; refusing load")
-        if total > available * .7:
-            raise FoundationUnavailable("local weights exceed 70% of currently available system RAM; refusing load")
+        already_resident = total if self.loaded else 0
+        needed = total - already_resident
+        hardware = detect_hardware()
+        total_ram = int(hardware.get("mem_total_bytes") or 0)
+        if total_ram > 0 and needed > total_ram * .7:
+            raise FoundationUnavailable("local weights exceed 70% of total system RAM; refusing load")
+        if needed > available:
+            raise FoundationUnavailable("local weights exceed currently available system RAM; refusing load")
         return self._manifest(path)
 
     def load(self) -> None:
