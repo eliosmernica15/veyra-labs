@@ -341,10 +341,12 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         return
     traces = []
     total_tris = 0
+    all_coords: list[list[float]] = []
     if primitive in OBJECT_BUILDERS:
         parts = build_object_scene(primitive, color_word)
         for part in parts:
             coords = _vec3_coords(part.mesh.vertices)
+            all_coords.extend(coords)
             tris = part.mesh.triangulated_faces()
             total_tris += len(tris)
             traces.append(
@@ -371,6 +373,7 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         }
         mesh = builders[primitive]()
         coords = _vec3_coords(mesh.vertices)
+        all_coords.extend(coords)
         tris = mesh.triangulated_faces()
         total_tris = len(tris)
         traces.append(
@@ -390,10 +393,23 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         title = f"Procedural {primitive} mesh ({total_tris} triangles)"
         key = f"playground_3d_{primitive}"
     fig = go.Figure(data=traces)
-    # Ground grid so objects sit in a scene instead of floating in a void.
+    # Fit axes + ground to the object bounds (padded) so compositions fill
+    # the frame instead of appearing tiny on an oversized default grid.
+    if all_coords:
+        mins = [min(c[a] for c in all_coords) for a in range(3)]
+        maxs = [max(c[a] for c in all_coords) for a in range(3)]
+        spans = [max(maxs[a] - mins[a], 0.1) for a in range(3)]
+        pad = [0.25 * spans[a] + 0.05 for a in range(3)]
+        ranges = [[mins[a] - pad[a], maxs[a] + pad[a]] for a in range(3)]
+        ground_y = mins[1] - 0.02
+        gx = ranges[0]
+        gz = ranges[2]
+    else:
+        ranges = [[-1.5, 1.5], [-1.5, 1.5], [-1.5, 1.5]]
+        ground_y, gx, gz = 0.0, ranges[0], ranges[2]
     fig.add_trace(
         go.Mesh3d(
-            x=[-3, 3, 3, -3], y=[0, 0, 0, 0], z=[-3, -3, 3, 3],
+            x=[gx[0], gx[1], gx[1], gx[0]], y=[ground_y] * 4, z=[gz[0], gz[0], gz[1], gz[1]],
             i=[0, 1, 2], j=[0, 2, 3], k=[0, 1, 2],
             color="#2a2f36", opacity=0.55, flatshading=True, name="ground", showlegend=False,
         )
@@ -401,7 +417,9 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
     fig.update_layout(
         title=title,
         scene=dict(
-            xaxis_title="x", yaxis_title="height (y)", zaxis_title="z (depth)",
+            xaxis=dict(title="x", range=ranges[0]),
+            yaxis=dict(title="height (y)", range=ranges[1]),
+            zaxis=dict(title="z (depth)", range=ranges[2]),
             aspectmode="data",
             # Upright camera: engine +Y is Plotly +Y here, so look slightly
             # above the horizon instead of Plotly's default tilted view
