@@ -21,8 +21,8 @@ Errors are typed so the HTTP layer can map them without inspecting strings:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, replace
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple  # noqa: F401
 
 from ml.registry.registry import ModelRecord, ModelRegistry
 from ml.serving.backends import (
@@ -172,8 +172,17 @@ class ModelService:
 
     def _entry(self, record: ModelRecord) -> ModelEntry:
         backend = self._backends.get(record.model_id)
+        metadata = metadata_from_record(record)
+        if backend is not None:
+            # Prefer the context the attached backend actually serves when it
+            # exceeds the registry record (e.g. connected/streaming backends
+            # whose effective window is larger than the native checkpoint's
+            # trained context). Never shrink below the record value.
+            served = int(getattr(backend.metadata, "context_length", 0) or 0)
+            if served > int(metadata.context_length or 0):
+                metadata = replace(metadata, context_length=served)
         return ModelEntry(
-            metadata=metadata_from_record(record),
+            metadata=metadata,
             status=record.status,
             origin=record.origin,
             publisher=record.publisher,
