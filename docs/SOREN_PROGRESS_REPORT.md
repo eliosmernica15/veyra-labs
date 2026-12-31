@@ -437,3 +437,25 @@ specialist/quantization. Nothing here needs paid compute; a GPU would
 mainly buy speed and trained-at-length quality, which remains outstanding
 approval. Native weights themselves are unchanged (0/21 raw, 1/21 wrapped).
 
+## WP66 colored 3D objects + skills sweep (2026-12-31)
+
+3D upgraded from single primitives to composed, colored, watertight
+objects (PR #38, merge `8eed710`): car (10 parts, 768 tris, color-word
+tint), house (6 parts), tree (4), rocket (7), chair (6), table (5), lamp
+(4), plus cone/prism primitives. Router detects object requests incl.
+colors and returns per-part geometry+color+validation; Playground renders
+multi-trace colored Plotly scenes with ground grid + upright camera
+(fixes: bumper placement #39, Y-up cylinders + camera axes #40/#41).
+
+Browser-verified in Playground this session: blue car (correct tool
+answer + colored preview), upright rocket (white body/red nose+ fins/
+porthole/flame), house (cream walls/red roof/door/windows/chimney),
+math 847×936, km→m conversion, `square(x)`, Tokyo, retrieval containing
+1/21, needle recall ZEBRA-42, multi-turn name memory. Long landing page
+(2,942 chars, closing `</html>`) now completes in-browser after the
+600 s Studio timeout fix (#42) — previously it died at Studio's 120 s
+client timeout even though the API completed it. Remaining known limits:
+specialist knowledge misses (Australia=CANBERRA answered Sydney),
+thanks-phrasing near-miss, slow long generations under RAM pressure,
+native weights still 0/21 raw / 1/21 wrapped (unchanged by WP65/WP66).
+
