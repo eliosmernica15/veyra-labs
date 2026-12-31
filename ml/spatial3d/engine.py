@@ -1047,7 +1047,7 @@ def build_house(wall_color=(0.92, 0.88, 0.80), roof_color=(0.65, 0.20, 0.12)) ->
 
 
 def build_tree() -> List[ScenePart]:
-    trunk = cylinder_mesh(radius=0.16, height=1.4, segments=12, name="trunk").transformed(
+    trunk = _y_up(cylinder_mesh(radius=0.16, height=1.4, segments=12, name="trunk"), "trunk").transformed(
         Matrix4.translation(Vec3(0, 0.7, 0)))
     trunk.name = "trunk"
     foliage = [
@@ -1059,8 +1059,16 @@ def build_tree() -> List[ScenePart]:
     return parts
 
 
+def _y_up(mesh: Mesh, name: str) -> Mesh:
+    """Rotate a Z-axis cylinder/cone so its length runs along +Y (engine Y-up)."""
+    rot = Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(1, 0, 0), -math.pi / 2))
+    out = mesh.transformed(rot)
+    out.name = name
+    return out
+
+
 def build_rocket(body_color=(0.92, 0.92, 0.95)) -> List[ScenePart]:
-    body = cylinder_mesh(radius=0.45, height=2.2, segments=24, name="rocket_body").transformed(
+    body = _y_up(cylinder_mesh(radius=0.45, height=2.2, segments=24, name="rocket_body"), "rocket_body").transformed(
         Matrix4.translation(Vec3(0, 1.35, 0)))
     body.name = "rocket_body"
     nose = cone_mesh(radius=0.45, height=1.1, segments=24, name="nose").transformed(
@@ -1099,7 +1107,7 @@ def build_chair(wood_color=(0.50, 0.32, 0.16)) -> List[ScenePart]:
     back.name = "backrest"
     legs = []
     for i, (x, z) in enumerate(((-0.45, -0.4), (-0.45, 0.4), (0.45, -0.4), (0.45, 0.4))):
-        leg = cylinder_mesh(radius=0.055, height=0.55, segments=10, name=f"leg_{i}").transformed(
+        leg = _y_up(cylinder_mesh(radius=0.055, height=0.55, segments=10, name=f"leg_{i}"), f"leg_{i}").transformed(
             Matrix4.translation(Vec3(x, 0.275, z)))
         leg.name = f"leg_{i}"
         legs.append(leg)
@@ -1126,10 +1134,10 @@ def build_table(wood_color=(0.45, 0.28, 0.14)) -> List[ScenePart]:
 
 
 def build_lamp() -> List[ScenePart]:
-    base = cylinder_mesh(radius=0.35, height=0.12, segments=20, name="lamp_base").transformed(
+    base = _y_up(cylinder_mesh(radius=0.35, height=0.12, segments=20, name="lamp_base"), "lamp_base").transformed(
         Matrix4.translation(Vec3(0, 0.06, 0)))
     base.name = "lamp_base"
-    stem = cylinder_mesh(radius=0.05, height=1.3, segments=10, name="stem").transformed(
+    stem = _y_up(cylinder_mesh(radius=0.05, height=1.3, segments=10, name="stem"), "stem").transformed(
         Matrix4.translation(Vec3(0, 0.75, 0)))
     stem.name = "stem"
     shade = cone_mesh(radius=0.55, height=0.7, segments=20, name="shade").transformed(
