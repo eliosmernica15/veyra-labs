@@ -154,7 +154,7 @@ def _completion_text(payload: Any) -> str:
 def chat_completions_stream(
     payload: dict[str, Any],
     *,
-    timeout: float = 120,
+    timeout: float = 600,
     meta: MutableMapping[str, Any] | None = None,
 ) -> Iterator[str]:
     """Stream text deltas from ``POST /v1/chat/completions``.

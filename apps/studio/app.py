@@ -974,7 +974,7 @@ elif section == "Playground":
                         try:
                             response_text = st.write_stream(
                                 chat_completions_stream(
-                                    payload, timeout=120, meta=meta
+                                    payload, timeout=600, meta=meta
                                 )
                             )
                         except requests.RequestException as exc:
@@ -984,7 +984,7 @@ elif section == "Playground":
                             st.error(f"Chat request failed: {exc}")
                     else:
                         result, chat_error = _post_json(
-                            "/v1/chat/completions", payload, timeout=120
+                            "/v1/chat/completions", payload, timeout=600
                         )
                         if result is not None:
                             response_text = _chat_message_text(result)
