@@ -12,7 +12,9 @@ import pytest
 from ml.data.corpus_sources import get_source
 from ml.data.withdrawal import WithdrawalLedger, normalized_content_sha256
 from scripts.free_remote_train import (
+    ARCH_CHOICES,
     build_notice,
+    build_training_config,
     consume_streamed_records,
     corpus_metadata_fields,
     cumulative_touched_windows,
@@ -188,6 +190,27 @@ def test_streaming_consumer_records_parallel_byte_lengths():
     assert stats["record_cursors"] == [(0, 1), (2, 3)]
     assert stats["record_bytes"] == [len(a.encode()), len(b.encode())]
     assert prefix_bytes_at_cursor(stats["record_cursors"], stats["record_bytes"], 1) == len(a.encode())
+
+
+def test_build_training_config_architectures():
+    dense = build_training_config("soren125m", vocab_size=32768, seq_len=512)
+    assert dense.architecture_version == "veyra-007"
+    assert dense.param_estimate() == 124278528
+    assert dense.active_params_per_token() == 121917696
+    assert dense.context_length == 512 and dense.num_routed_experts == 0
+
+    moe = build_training_config("moe350m", vocab_size=32768, seq_len=512)
+    assert moe.architecture_version == "veyra-007-moe"
+    assert moe.param_estimate() == 349075200
+    assert moe.active_params_per_token() == 144994560
+    assert moe.num_shared_experts == 1 and moe.num_routed_experts == 8
+    assert moe.context_length == 512
+
+    with pytest.raises(ValueError, match="unknown --arch"):
+        build_training_config("bogus", vocab_size=32768, seq_len=512)
+    with pytest.raises(ValueError, match="must be >= 1"):
+        build_training_config("moe350m", vocab_size=0, seq_len=512)
+    assert set(ARCH_CHOICES) == {"soren125m", "moe350m"}
 
 
 def test_remaining_window_order_excludes_touched_and_is_deterministic():

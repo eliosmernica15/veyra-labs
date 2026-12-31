@@ -506,6 +506,30 @@ def warmup_cosine_lr(
     return floor + (float(peak_lr) - floor) * cosine
 
 
+ARCH_CHOICES = ("soren125m", "moe350m")
+
+
+def build_training_config(arch: str, *, vocab_size: int, seq_len: int):
+    """Trainer config for ``arch`` at this run's vocab/context (WP64).
+
+    ``soren125m`` is the historical dense config (byte-identical fields);
+    ``moe350m`` is the shared+routed MoE config (349,075,200 total /
+    144,994,560 active at vocab 32,768). Only vocab/context are overridden;
+    architecture_version and every other field come from ``ml.models.soren``.
+    """
+    from dataclasses import replace
+
+    from ml.models.soren import soren_125m_config, soren_moe_350m_config
+
+    builders = {"soren125m": soren_125m_config, "moe350m": soren_moe_350m_config}
+    builder = builders.get(str(arch or "").strip().lower())
+    if builder is None:
+        raise ValueError(f"unknown --arch {arch!r}; expected one of {ARCH_CHOICES}")
+    if int(vocab_size) < 1 or int(seq_len) < 1:
+        raise ValueError("vocab_size and seq_len must be >= 1")
+    return replace(builder(), vocab_size=int(vocab_size), context_length=int(seq_len))
+
+
 def prior_cursor_fields(resume_meta: Mapping[str, Any] | None) -> tuple[int, int, str]:
     """(cursor_records, cumulative_bytes_kept, corpus_source) from checkpoint metadata."""
     if not resume_meta:
@@ -851,6 +875,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=120)
     ap.add_argument("--seq-len", type=int, default=256)
+    ap.add_argument("--arch", choices=list(ARCH_CHOICES), default="soren125m", help="architecture size: dense 125M or MoE 350M (WP64)")
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--vocab-size", type=int, default=4096)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -1074,28 +1099,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"tokens={len(ids)} windows={len(chunks)} seq_len={seq} rss_mb={_rss_mb()}", flush=True)
 
-    config = Veyra007Config(
-        architecture_version="veyra-007",
-        vocab_size=actual_vocab,
-        context_length=seq,
-        embed_dim=768,
-        num_layers=12,
-        num_heads=12,
-        num_kv_heads=4,
-        intermediate_dim=2816,
-        qk_norm=True,
-        tie_word_embeddings=True,
-        mtp_num_heads=2,
-        mtp_loss_weight=0.25,
-        num_shared_experts=0,
-        num_routed_experts=0,
-        num_experts_per_tok=2,
-        hybrid_linear_attention=False,
-    )
+    config = build_training_config(args.arch, vocab_size=actual_vocab, seq_len=seq)
+    if resume_meta:
+        # Never silently mix architectures on resume (strict=False below
+        # would otherwise load a partial state dict without complaint).
+        resume_arch_version = str((resume_meta.get("config") or {}).get("architecture_version") or "")
+        if resume_arch_version and resume_arch_version != config.architecture_version:
+            print(
+                f"ERROR: resume checkpoint architecture_version={resume_arch_version!r} "
+                f"!= --arch {args.arch} ({config.architecture_version!r}); refusing to mix architectures",
+                flush=True,
+            )
+            return 2
     model = Veyra007ForCausalLM(config)
     params = model.num_parameters()
     assert params == config.param_estimate(), (params, config.param_estimate())
-    print(f"params={params:,} active_per_token={config.active_params_per_token():,}", flush=True)
+    print(f"arch={args.arch} params={params:,} active_per_token={config.active_params_per_token():,}", flush=True)
 
     if resume_meta:
         from safetensors.torch import load_file
