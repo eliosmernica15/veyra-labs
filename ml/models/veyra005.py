@@ -206,9 +206,18 @@ def apply_rotary_pos_emb(
 
 
 class LayerKVCache:
-    """Per-layer Key/Value cache supporting prefill and incremental decode."""
+    """Per-layer Key/Value cache supporting prefill and incremental decode.
 
-    def __init__(self) -> None:
+    Optional ``window`` bounds retained tokens to the most recent ``window``
+    entries (sliding window): memory stays O(window) while the stream can
+    run arbitrarily long. ``window=None`` (default) keeps legacy unbounded
+    behaviour byte-for-byte.
+    """
+
+    def __init__(self, window: Optional[int] = None) -> None:
+        if window is not None and int(window) < 1:
+            raise ValueError("window must be >= 1 or None")
+        self.window = window
         self.key: Optional[torch.Tensor] = None
         self.value: Optional[torch.Tensor] = None
 
@@ -223,6 +232,9 @@ class LayerKVCache:
         else:
             self.key = torch.cat([self.key, key_states], dim=2)
             self.value = torch.cat([self.value, value_states], dim=2)
+        if self.window is not None and self.key.shape[2] > self.window:
+            self.key = self.key[:, :, -self.window :, :].contiguous()
+            self.value = self.value[:, :, -self.window :, :].contiguous()
         return self.key, self.value
 
     def crop(self, max_length: int) -> None:
@@ -234,8 +246,8 @@ class LayerKVCache:
 class VeyraKVCache:
     """Multi-layer KV cache container with memory reporting."""
 
-    def __init__(self, num_layers: int) -> None:
-        self.layers: List[LayerKVCache] = [LayerKVCache() for _ in range(num_layers)]
+    def __init__(self, num_layers: int, window: Optional[int] = None) -> None:
+        self.layers: List[LayerKVCache] = [LayerKVCache(window=window) for _ in range(num_layers)]
 
     @property
     def seq_length(self) -> int:
