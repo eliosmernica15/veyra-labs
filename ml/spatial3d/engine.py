@@ -598,7 +598,13 @@ class GLTF2Codec:
 
 
 __all__ = [
+    "TEXTURE_4K_SIZE",
+    "TEXTURE_KINDS",
     "GLTF2Codec",
+    "color_gradient_stops",
+    "generate_texture_png",
+    "make_texture_array",
+    "texture_tint",
     "MeshGeometryOps",
     "PBRMaterialSpec",
     "ProceduralMeshFactory",
@@ -970,9 +976,27 @@ def color_for_word(word: str, default: Tuple[float, float, float]) -> Tuple[floa
     return _COLOR_WORDS.get(str(word).lower().strip(), default)
 
 
+def _box(name: str, sx: float, sy: float, sz: float, cx: float, cy: float, cz: float) -> Mesh:
+    """Unit cube scaled to (sx, sy, sz) and translated to (cx, cy, cz)."""
+    mesh = cube_mesh(1.0, name).transformed(
+        Matrix4([[sx, 0, 0, cx], [0, sy, 0, cy], [0, 0, sz, cz], [0, 0, 0, 1]])
+    )
+    mesh.name = name
+    return mesh
+
+
+def _cyl_x(name: str, radius: float, length: float, cx: float, cy: float, cz: float, segments: int = 20) -> Mesh:
+    """Cylinder with its axis along X (wheels, axles, exhausts)."""
+    base = cylinder_mesh(radius=radius, height=length, segments=segments, name=name)
+    rot = Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(0, 0, 1), math.pi / 2))
+    out = _offset(base.transformed(rot), cx, cy, cz, name)
+    out.name = name
+    return out
+
+
 def _wheel(x: float, z: float, radius: float, width: float, name: str) -> Mesh:
     """Cylinder (Y-axis in this engine) rotated so its axle runs across X."""
-    base = cylinder_mesh(radius=radius, height=width, segments=24, name=name)
+    base = cylinder_mesh(radius=radius, height=width, segments=36, name=name)
     rot = Matrix4.from_quaternion(
         Quaternion.from_axis_angle(Vec3(0, 0, 1), math.pi / 2)
     )
@@ -1016,6 +1040,59 @@ def build_car(color: Tuple[float, float, float] = (0.85, 0.12, 0.12)) -> List[Sc
               for i, lt in enumerate(lights)]
     parts += [ScenePart(f"bumper_{i}", b, (0.30, 0.30, 0.33), metallic=0.7, roughness=0.4)
               for i, b in enumerate(bumpers)]
+    # --- crazy-detail extras (WP67) ---
+    dark_trim = (0.12, 0.12, 0.14)
+    silver = (0.78, 0.80, 0.84)
+    # Wheel hubs + lug discs on the outer faces.
+    for i, (sx, sz) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
+        hub = _cyl_x(f"hub_{i}", 0.20, 0.34, sx * 1.45, 0.42, sz * 0.85, segments=24)
+        parts.append(ScenePart(f"hub_{i}", hub, silver, metallic=0.9, roughness=0.25))
+    # Front grille + rear lights + license plates.
+    parts.append(ScenePart("grille", _box("grille", 0.10, 0.34, 1.15, 2.22, 0.58, 0), dark_trim, metallic=0.7, roughness=0.4))
+    for i, z in enumerate((-0.55, 0.55)):
+        parts.append(ScenePart(f"rearlight_{i}", _box(f"rearlight_{i}", 0.10, 0.18, 0.42, -2.22, 0.66, z),
+                               (0.90, 0.10, 0.10), metallic=0.3, roughness=0.3))
+    parts.append(ScenePart("plate_front", _box("plate_front", 0.06, 0.22, 0.62, 2.40, 0.45, 0),
+                           (0.95, 0.95, 0.92), roughness=0.5))
+    parts.append(ScenePart("plate_rear", _box("plate_rear", 0.06, 0.22, 0.62, -2.40, 0.45, 0),
+                           (0.95, 0.95, 0.92), roughness=0.5))
+    # Side mirrors: stalk + housing on both front corners of the cabin.
+    for i, sz in enumerate((-1, 1)):
+        parts.append(ScenePart(f"mirror_stalk_{i}",
+                               _box(f"mirror_stalk_{i}", 0.06, 0.06, 0.28, 0.85, 1.30, sz * 0.88),
+                               dark_trim, metallic=0.6, roughness=0.4))
+        parts.append(ScenePart(f"mirror_{i}",
+                               _box(f"mirror_{i}", 0.10, 0.24, 0.34, 0.85, 1.34, sz * 1.02),
+                               color, metallic=0.6, roughness=0.35))
+    # Door seams (thin dark inlays on both flanks).
+    for i, sz in enumerate((-1, 1)):
+        for j, x in enumerate((-1.25, 0.05, 1.35)):
+            parts.append(ScenePart(f"doorseam_{i}_{j}",
+                                   _box(f"doorseam_{i}_{j}", 0.045, 0.58, 0.04, x, 0.62, sz * 0.86),
+                                   dark_trim, roughness=0.8))
+        # Door handles.
+        parts.append(ScenePart(f"handle_{i}",
+                               _box(f"handle_{i}", 0.30, 0.07, 0.05, 0.25, 0.82, sz * 0.87),
+                               silver, metallic=0.9, roughness=0.25))
+        # Side skirt strip along the sill.
+        parts.append(ScenePart(f"sill_{i}",
+                               _box(f"sill_{i}", 3.2, 0.14, 0.06, 0, 0.32, sz * 0.86),
+                               dark_trim, metallic=0.5, roughness=0.5))
+    # Rear spoiler on two struts.
+    for i, z in enumerate((-0.55, 0.55)):
+        parts.append(ScenePart(f"spoiler_strut_{i}",
+                               _box(f"spoiler_strut_{i}", 0.30, 0.22, 0.08, -2.05, 1.08, z),
+                               dark_trim, metallic=0.6, roughness=0.4))
+    parts.append(ScenePart("spoiler", _box("spoiler", 0.42, 0.07, 1.55, -2.10, 1.22, 0),
+                           color, metallic=0.6, roughness=0.35))
+    # Twin exhaust pipes at the rear.
+    for i, z in enumerate((-0.45, 0.45)):
+        parts.append(ScenePart(f"exhaust_{i}",
+                               _cyl_x(f"exhaust_{i}", 0.09, 0.35, -2.32, 0.38, z, segments=16),
+                               silver, metallic=0.95, roughness=0.2))
+    # Roof antenna fin.
+    parts.append(ScenePart("antenna", _box("antenna", 0.28, 0.16, 0.05, -0.85, 1.66, 0),
+                           dark_trim, metallic=0.5, roughness=0.4))
     return parts
 
 
@@ -1037,25 +1114,110 @@ def build_house(wall_color=(0.92, 0.88, 0.80), roof_color=(0.65, 0.20, 0.12)) ->
     chimney = cube_mesh(1.0, "chimney").transformed(
         Matrix4([[0.45, 0, 0, 1.0], [0, 0.9, 0, 3.1], [0, 0, 0.45, 0], [0, 0, 0, 1]]))
     chimney.name = "chimney"
-    return (
-        [ScenePart("walls", walls, wall_color, roughness=0.85),
-         ScenePart("roof", roof, roof_color, roughness=0.7),
-         ScenePart("door", door, (0.35, 0.20, 0.10), roughness=0.8),
-         ScenePart("chimney", chimney, (0.55, 0.30, 0.25), roughness=0.9)]
-        + [ScenePart(f"window_{i}", w, (0.55, 0.80, 0.95), roughness=0.2) for i, w in enumerate(windows)]
-    )
+    parts: List[ScenePart] = [
+        ScenePart("walls", walls, wall_color, roughness=0.85),
+        ScenePart("roof", roof, roof_color, roughness=0.7),
+        ScenePart("door", door, (0.35, 0.20, 0.10), roughness=0.8),
+        ScenePart("chimney", chimney, (0.55, 0.30, 0.25), roughness=0.9),
+    ]
+    parts += [ScenePart(f"window_{i}", w, (0.55, 0.80, 0.95), roughness=0.2) for i, w in enumerate(windows)]
+    # --- crazy-detail extras (WP67) ---
+    frame_color = (0.98, 0.98, 0.98)
+    for i, x in enumerate((-0.95, 0.95)):
+        parts.append(ScenePart(f"window_frame_{i}",
+                               _box(f"window_frame_{i}", 0.74, 0.74, 0.06, x, 1.25, 1.29),
+                               frame_color, roughness=0.5))
+        parts.append(ScenePart(f"window_bar_v_{i}",
+                               _box(f"window_bar_v_{i}", 0.06, 0.62, 0.05, x, 1.25, 1.38),
+                               frame_color, roughness=0.5))
+        parts.append(ScenePart(f"window_bar_h_{i}",
+                               _box(f"window_bar_h_{i}", 0.62, 0.06, 0.05, x, 1.25, 1.38),
+                               frame_color, roughness=0.5))
+    # Door frame + gold handle + step.
+    parts.append(ScenePart("door_frame", _box("door_frame", 0.78, 1.32, 0.07, 0, 0.66, 1.29),
+                           frame_color, roughness=0.5))
+    parts.append(ScenePart("door_handle", sphere_mesh(0.06, 12, 8, "door_handle").transformed(
+        Matrix4.translation(Vec3(0.20, 0.62, 1.40))), (0.90, 0.70, 0.20), metallic=0.9, roughness=0.25))
+    parts.append(ScenePart("door_step", _box("door_step", 0.95, 0.12, 0.55, 0, 0.06, 1.65),
+                           (0.62, 0.62, 0.64), roughness=0.9))
+    # Roof ridge beam + chimney cap.
+    parts.append(ScenePart("ridge_beam", _box("ridge_beam", 3.55, 0.14, 0.22, 0, 3.38, 0),
+                           roof_color, roughness=0.7))
+    parts.append(ScenePart("chimney_cap", _box("chimney_cap", 0.58, 0.10, 0.58, 1.0, 3.60, 0),
+                           (0.40, 0.22, 0.18), roughness=0.9))
+    # Foundation skirt + corner planters with bushes.
+    parts.append(ScenePart("foundation", _box("foundation", 3.15, 0.30, 2.75, 0, 0.15, 0),
+                           (0.58, 0.56, 0.54), roughness=0.95))
+    for i, x in enumerate((-1.85, 1.85)):
+        parts.append(ScenePart(f"bush_{i}",
+                               sphere_mesh(0.42, 16, 12, f"bush_{i}").transformed(
+                                   Matrix4.translation(Vec3(x, 0.42, 1.45))),
+                               (0.20, 0.52, 0.24), roughness=0.95))
+        parts.append(ScenePart(f"planter_{i}",
+                               _box(f"planter_{i}", 0.55, 0.35, 0.55, x, 0.18, 1.45),
+                               (0.55, 0.30, 0.22), roughness=0.9))
+    # Stepping-stone path to the door.
+    for i, z in enumerate((2.05, 2.65, 3.25)):
+        parts.append(ScenePart(f"path_{i}",
+                               _y_up(cylinder_mesh(radius=0.34, height=0.07, segments=18, name=f"path_{i}"),
+                                     f"path_{i}").transformed(Matrix4.translation(Vec3(0, 0.035, z))),
+                               (0.66, 0.64, 0.60), roughness=0.95))
+    # Mailbox on a post by the path.
+    parts.append(ScenePart("mailbox_post",
+                           _y_up(cylinder_mesh(radius=0.05, height=0.85, segments=10, name="mailbox_post"),
+                                 "mailbox_post").transformed(Matrix4.translation(Vec3(1.15, 0.42, 2.6))),
+                           (0.35, 0.22, 0.12), roughness=0.85))
+    parts.append(ScenePart("mailbox", _box("mailbox", 0.52, 0.30, 0.34, 1.15, 0.98, 2.6),
+                           (0.55, 0.16, 0.14), metallic=0.4, roughness=0.5))
+    return parts
 
 
 def build_tree() -> List[ScenePart]:
-    trunk = _y_up(cylinder_mesh(radius=0.16, height=1.4, segments=12, name="trunk"), "trunk").transformed(
+    trunk = _y_up(cylinder_mesh(radius=0.16, height=1.4, segments=18, name="trunk"), "trunk").transformed(
         Matrix4.translation(Vec3(0, 0.7, 0)))
     trunk.name = "trunk"
+    # Angled branches reaching into each foliage cluster.
+    branches = []
+    for i, (ang_z, ang_x) in enumerate(((0.55, 0.0), (-0.55, 0.25), (0.15, -0.5))):
+        rot = (
+            Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(0, 0, 1), ang_z))
+            * Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(1, 0, 0), ang_x))
+        )
+        branch = _y_up(cylinder_mesh(radius=0.07, height=1.0, segments=10, name=f"branch_{i}"),
+                       f"branch_{i}").transformed(rot).transformed(
+            Matrix4.translation(Vec3(0, 1.55, 0)))
+        branch.name = f"branch_{i}"
+        branches.append(branch)
+    foliage_specs = (
+        (0.95, 0, 2.35, 0), (0.68, 0.58, 1.82, 0.22), (0.68, -0.58, 1.88, -0.18),
+        (0.55, 0.15, 2.95, -0.3), (0.5, -0.35, 2.6, 0.45),
+    )
     foliage = [
-        _offset(sphere_mesh(r, 14, 10, f"foliage_{i}"), x, y, z, f"foliage_{i}")
-        for i, (r, x, y, z) in enumerate(((0.9, 0, 2.2, 0), (0.65, 0.55, 1.7, 0.2), (0.65, -0.55, 1.75, -0.15)))
+        _offset(sphere_mesh(r, 22, 16, f"foliage_{i}"), x, y, z, f"foliage_{i}")
+        for i, (r, x, y, z) in enumerate(foliage_specs)
     ]
     parts = [ScenePart("trunk", trunk, (0.40, 0.25, 0.12), roughness=0.95)]
-    parts += [ScenePart(f"foliage_{i}", f, (0.18, 0.55, 0.22), roughness=0.9) for i, f in enumerate(foliage)]
+    parts += [ScenePart(f"branch_{i}", b, (0.38, 0.24, 0.11), roughness=0.95) for i, b in enumerate(branches)]
+    greens = [(0.18, 0.55, 0.22), (0.22, 0.62, 0.25), (0.15, 0.48, 0.20), (0.26, 0.66, 0.28), (0.20, 0.58, 0.24)]
+    parts += [ScenePart(f"foliage_{i}", f, greens[i % len(greens)], roughness=0.9)
+              for i, f in enumerate(foliage)]
+    # Apples dotted through the canopy + a ground ring of stones.
+    apple_spots = ((0.55, 2.1, 0.62), (-0.5, 2.3, 0.55), (0.2, 2.75, 0.6),
+                   (-0.7, 1.8, 0.3), (0.7, 1.65, -0.3), (0.0, 1.95, -0.7))
+    for i, (x, y, z) in enumerate(apple_spots):
+        parts.append(ScenePart(f"apple_{i}",
+                               sphere_mesh(0.09, 12, 8, f"apple_{i}").transformed(
+                                   Matrix4.translation(Vec3(x, y, z))),
+                               (0.85, 0.12, 0.12), roughness=0.35))
+    for i in range(5):
+        ang = 2 * math.pi * i / 5
+        parts.append(ScenePart(f"stone_{i}",
+                               sphere_mesh(0.13, 12, 8, f"stone_{i}").transformed(
+                                   Matrix4([[1, 0, 0, 0.55 * (1 + math.cos(ang))],
+                                            [0, 0.6, 0, 0.08],
+                                            [0, 0, 1, 0.55 * math.sin(ang)],
+                                            [0, 0, 0, 1]])),
+                               (0.60, 0.58, 0.55), roughness=0.95))
     return parts
 
 
@@ -1068,13 +1230,13 @@ def _y_up(mesh: Mesh, name: str) -> Mesh:
 
 
 def build_rocket(body_color=(0.92, 0.92, 0.95)) -> List[ScenePart]:
-    body = _y_up(cylinder_mesh(radius=0.45, height=2.2, segments=24, name="rocket_body"), "rocket_body").transformed(
+    body = _y_up(cylinder_mesh(radius=0.45, height=2.2, segments=36, name="rocket_body"), "rocket_body").transformed(
         Matrix4.translation(Vec3(0, 1.35, 0)))
     body.name = "rocket_body"
-    nose = cone_mesh(radius=0.45, height=1.1, segments=24, name="nose").transformed(
+    nose = cone_mesh(radius=0.45, height=1.1, segments=36, name="nose").transformed(
         Matrix4.translation(Vec3(0, 3.0, 0)))
     nose.name = "nose"
-    window = sphere_mesh(0.20, 14, 10, "porthole").transformed(Matrix4.translation(Vec3(0, 1.9, 0.38)))
+    window = sphere_mesh(0.20, 20, 14, "porthole").transformed(Matrix4.translation(Vec3(0, 1.9, 0.38)))
     window.name = "porthole"
     fins = []
     for i in range(3):
@@ -1095,6 +1257,49 @@ def build_rocket(body_color=(0.92, 0.92, 0.95)) -> List[ScenePart]:
         ScenePart("flame", flame, (0.98, 0.55, 0.10), roughness=0.5),
     ]
     parts += [ScenePart(f"fin_{i}", f, (0.85, 0.12, 0.12), metallic=0.4, roughness=0.5) for i, f in enumerate(fins)]
+    # --- crazy-detail extras (WP67) ---
+    # Decorative body bands (torus rings around the Y axis).
+    for i, y in enumerate((0.75, 1.45, 2.15)):
+        band = torus_mesh(major_radius=0.46, minor_radius=0.045, major_segments=36,
+                          minor_segments=10, name=f"band_{i}").transformed(
+            Matrix4.translation(Vec3(0, y, 0)))
+        band.name = f"band_{i}"
+        parts.append(ScenePart(f"band_{i}", band, (0.85, 0.12, 0.12) if i != 1 else (0.15, 0.35, 0.90),
+                               metallic=0.6, roughness=0.35))
+    # Porthole ring (torus facing +Z).
+    ring_rot = Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(1, 0, 0), math.pi / 2))
+    ring = torus_mesh(major_radius=0.21, minor_radius=0.035, major_segments=28,
+                      minor_segments=8, name="porthole_ring").transformed(ring_rot).transformed(
+        Matrix4.translation(Vec3(0, 1.9, 0.44)))
+    ring.name = "porthole_ring"
+    parts.append(ScenePart("porthole_ring", ring, (0.78, 0.80, 0.84), metallic=0.9, roughness=0.25))
+    # Side boosters: slim cylinders with cone caps, strapped to the body.
+    for i, sx in enumerate((-1, 1)):
+        booster = _y_up(cylinder_mesh(radius=0.16, height=1.5, segments=20, name=f"booster_{i}"),
+                        f"booster_{i}").transformed(Matrix4.translation(Vec3(sx * 0.64, 1.05, 0)))
+        booster.name = f"booster_{i}"
+        cap = cone_mesh(radius=0.16, height=0.42, segments=20, name=f"booster_cap_{i}").transformed(
+            Matrix4.translation(Vec3(sx * 0.64, 2.0, 0)))
+        cap.name = f"booster_cap_{i}"
+        parts.append(ScenePart(f"booster_{i}", booster, silver := (0.78, 0.80, 0.84), metallic=0.8, roughness=0.3))
+        parts.append(ScenePart(f"booster_cap_{i}", cap, (0.85, 0.12, 0.12), metallic=0.6, roughness=0.4))
+    # Engine nozzle + inner flame core.
+    nozzle = cone_mesh(radius=0.30, height=0.45, segments=24, name="nozzle").transformed(
+        Matrix4([[1, 0, 0, 0], [0, -1, 0, 0.45], [0, 0, 1, 0], [0, 0, 0, 1]]))
+    nozzle.name = "nozzle"
+    parts.append(ScenePart("nozzle", nozzle, (0.25, 0.25, 0.28), metallic=0.9, roughness=0.35))
+    core = cone_mesh(radius=0.13, height=0.55, segments=16, name="flame_core").transformed(
+        Matrix4([[1, 0, 0, 0], [0, -1, 0, -0.35], [0, 0, 1, 0], [0, 0, 0, 1]]))
+    core.name = "flame_core"
+    parts.append(ScenePart("flame_core", core, (1.0, 0.85, 0.35), roughness=0.4))
+    # Rivet dots around the body at two heights.
+    for i in range(8):
+        ang = 2 * math.pi * i / 8
+        for j, y in enumerate((1.05, 2.3)):
+            rivet = sphere_mesh(0.045, 10, 8, f"rivet_{i}_{j}").transformed(
+                Matrix4.translation(Vec3(0.45 * math.cos(ang), y, 0.45 * math.sin(ang))))
+            rivet.name = f"rivet_{i}_{j}"
+            parts.append(ScenePart(f"rivet_{i}_{j}", rivet, (0.45, 0.45, 0.48), metallic=0.9, roughness=0.3))
     return parts
 
 
@@ -1111,11 +1316,23 @@ def build_chair(wood_color=(0.50, 0.32, 0.16)) -> List[ScenePart]:
             Matrix4.translation(Vec3(x, 0.275, z)))
         leg.name = f"leg_{i}"
         legs.append(leg)
-    return (
-        [ScenePart("seat", seat, wood_color, roughness=0.7),
-         ScenePart("backrest", back, wood_color, roughness=0.7)]
-        + [ScenePart(f"leg_{i}", leg, wood_color, roughness=0.8) for i, leg in enumerate(legs)]
-    )
+    parts_chair: List[ScenePart] = [
+        ScenePart("seat", seat, wood_color, roughness=0.7),
+        ScenePart("backrest", back, wood_color, roughness=0.7),
+    ]
+    parts_chair += [ScenePart(f"leg_{i}", leg, wood_color, roughness=0.8) for i, leg in enumerate(legs)]
+    # --- crazy-detail extras (WP67): cushion, back slats, stretchers ---
+    parts_chair.append(ScenePart("cushion", _box("cushion", 0.98, 0.10, 0.88, 0, 0.66, 0.02),
+                                 (0.65, 0.20, 0.18), roughness=0.95))
+    for i, y in enumerate((0.92, 1.18, 1.44)):
+        parts_chair.append(ScenePart(f"back_slat_{i}",
+                                     _box(f"back_slat_{i}", 0.96, 0.13, 0.05, 0, y, -0.36),
+                                     wood_color, roughness=0.7))
+    for i, z in enumerate((-0.4, 0.4)):
+        parts_chair.append(ScenePart(f"stretcher_{i}",
+                                     _cyl_x(f"stretcher_{i}", 0.04, 0.9, 0, 0.20, z, segments=12),
+                                     wood_color, roughness=0.8))
+    return parts_chair
 
 
 def build_table(wood_color=(0.45, 0.28, 0.14)) -> List[ScenePart]:
@@ -1128,9 +1345,43 @@ def build_table(wood_color=(0.45, 0.28, 0.14)) -> List[ScenePart]:
             Matrix4([[0.16, 0, 0, x], [0, 0.95, 0, 0.475], [0, 0, 0.16, z], [0, 0, 0, 1]]))
         leg.name = f"leg_{i}"
         legs.append(leg)
-    return [ScenePart("tabletop", top, wood_color, roughness=0.65)] + [
+    parts_table: List[ScenePart] = [ScenePart("tabletop", top, wood_color, roughness=0.65)] + [
         ScenePart(f"leg_{i}", leg, wood_color, roughness=0.75) for i, leg in enumerate(legs)
     ]
+    # --- crazy-detail extras (WP67): shelf, edge trim, tabletop props ---
+    parts_table.append(ScenePart("lower_shelf", _box("lower_shelf", 1.85, 0.08, 0.95, 0, 0.30, 0),
+                                 wood_color, roughness=0.8))
+    rim_color = (0.30, 0.18, 0.09)
+    parts_table.append(ScenePart("trim_front", _box("trim_front", 2.2, 0.07, 0.07, 0, 0.99, 0.60),
+                                 rim_color, roughness=0.7))
+    parts_table.append(ScenePart("trim_back", _box("trim_back", 2.2, 0.07, 0.07, 0, 0.99, -0.60),
+                                 rim_color, roughness=0.7))
+    # Open book (two tilted pages as thin boxes) + coffee mug + vase with flower.
+    parts_table.append(ScenePart("book_left", _box("book_left", 0.42, 0.05, 0.30, -0.52, 1.06, 0.10),
+                                 (0.92, 0.90, 0.82), roughness=0.9))
+    parts_table.append(ScenePart("book_cover", _box("book_cover", 0.46, 0.03, 0.34, -0.52, 1.03, 0.10),
+                                 (0.70, 0.16, 0.14), roughness=0.6))
+    mug = _y_up(cylinder_mesh(radius=0.11, height=0.18, segments=20, name="mug"), "mug").transformed(
+        Matrix4.translation(Vec3(0.55, 1.11, -0.25)))
+    mug.name = "mug"
+    parts_table.append(ScenePart("mug", mug, (0.85, 0.25, 0.20), roughness=0.35))
+    handle = torus_mesh(major_radius=0.07, minor_radius=0.02, major_segments=16,
+                        minor_segments=8, name="mug_handle").transformed(
+        Matrix4.from_quaternion(Quaternion.from_axis_angle(Vec3(0, 0, 1), math.pi / 2))).transformed(
+        Matrix4.translation(Vec3(0.68, 1.11, -0.25)))
+    handle.name = "mug_handle"
+    parts_table.append(ScenePart("mug_handle", handle, (0.85, 0.25, 0.20), roughness=0.35))
+    vase = cone_mesh(radius=0.13, height=0.34, segments=20, name="vase").transformed(
+        Matrix4.translation(Vec3(0.15, 1.19, 0.35)))
+    vase.name = "vase"
+    parts_table.append(ScenePart("vase", vase, (0.20, 0.45, 0.75), metallic=0.4, roughness=0.4))
+    for i, (dx, dy, dz) in enumerate(((0, 0.42, 0), (0.08, 0.34, 0.05), (-0.08, 0.36, -0.04))):
+        flower = sphere_mesh(0.07, 12, 8, f"flower_{i}").transformed(
+            Matrix4.translation(Vec3(0.15 + dx, 1.38 + dy, 0.35 + dz)))
+        flower.name = f"flower_{i}"
+        parts_table.append(ScenePart(f"flower_{i}", flower,
+                                     (0.90, 0.30, 0.55) if i else (0.95, 0.75, 0.20), roughness=0.6))
+    return parts_table
 
 
 def build_lamp() -> List[ScenePart]:
@@ -1140,17 +1391,169 @@ def build_lamp() -> List[ScenePart]:
     stem = _y_up(cylinder_mesh(radius=0.05, height=1.3, segments=10, name="stem"), "stem").transformed(
         Matrix4.translation(Vec3(0, 0.75, 0)))
     stem.name = "stem"
-    shade = cone_mesh(radius=0.55, height=0.7, segments=20, name="shade").transformed(
+    shade = cone_mesh(radius=0.55, height=0.7, segments=36, name="shade").transformed(
         Matrix4([[1, 0, 0, 0], [0, -1, 0, 1.85], [0, 0, 1, 0], [0, 0, 0, 1]]))
     shade.name = "shade"
-    bulb = sphere_mesh(0.14, 12, 8, "bulb").transformed(Matrix4.translation(Vec3(0, 1.62, 0)))
+    bulb = sphere_mesh(0.14, 18, 12, "bulb").transformed(Matrix4.translation(Vec3(0, 1.62, 0)))
     bulb.name = "bulb"
-    return [
+    parts_lamp: List[ScenePart] = [
         ScenePart("lamp_base", base, (0.20, 0.20, 0.22), metallic=0.8, roughness=0.35),
         ScenePart("stem", stem, (0.20, 0.20, 0.22), metallic=0.8, roughness=0.35),
         ScenePart("shade", shade, (0.98, 0.80, 0.35), roughness=0.6),
         ScenePart("bulb", bulb, (1.0, 0.95, 0.75), roughness=0.3),
     ]
+    # --- crazy-detail extras (WP67): shade rim, finial, pull chain ---
+    rim = torus_mesh(major_radius=0.55, minor_radius=0.025, major_segments=36,
+                     minor_segments=8, name="shade_rim").transformed(
+        Matrix4.translation(Vec3(0, 1.50, 0)))
+    rim.name = "shade_rim"
+    parts_lamp.append(ScenePart("shade_rim", rim, (0.85, 0.65, 0.25), metallic=0.8, roughness=0.3))
+    finial = sphere_mesh(0.07, 14, 10, "finial").transformed(Matrix4.translation(Vec3(0, 2.28, 0)))
+    finial.name = "finial"
+    parts_lamp.append(ScenePart("finial", finial, (0.85, 0.65, 0.25), metallic=0.9, roughness=0.25))
+    for i in range(5):
+        bead = sphere_mesh(0.03, 10, 8, f"chain_{i}").transformed(
+            Matrix4.translation(Vec3(0.58, 1.42 - 0.07 * i, 0.12)))
+        bead.name = f"chain_{i}"
+        parts_lamp.append(ScenePart(f"chain_{i}", bead, (0.78, 0.80, 0.84), metallic=0.9, roughness=0.3))
+    return parts_lamp
+
+
+TEXTURE_KINDS = ("wood", "metal", "paint", "foliage", "roof", "stone")
+TEXTURE_4K_SIZE = 4096
+
+
+def _seeded_rng(kind: str) -> np.random.Generator:
+    seed = int.from_bytes(kind.encode("utf-8")[:4].ljust(4, b"\0"), "little")
+    return np.random.default_rng(20261231 + seed)
+
+
+def _smooth_noise(rng: np.random.Generator, size: int, cells: int) -> np.ndarray:
+    """Coarse random grid upsampled (nearest) then box-smoothed twice."""
+    small = rng.random((cells, cells)).astype(np.float32)
+    reps = max(1, size // cells)
+    big = np.repeat(np.repeat(small, reps, axis=0), reps, axis=1)[:size, :size]
+    if big.shape[0] < size:
+        big = np.pad(big, ((0, size - big.shape[0]), (0, size - big.shape[1])), mode="edge")
+    for _ in range(2):
+        big = (big + np.roll(big, 1, 0) + np.roll(big, -1, 0)
+               + np.roll(big, 1, 1) + np.roll(big, -1, 1)) / 5.0
+    return big
+
+
+def make_texture_array(kind: str, size: int = TEXTURE_4K_SIZE) -> np.ndarray:
+    """Procedural RGB texture as uint8 [size, size, 3] (deterministic per kind).
+
+    Kinds: wood (grain rings), metal (brushed vertical streaks), paint
+    (smooth automotive clearcoat noise), foliage (speckle canopy), roof
+    (shingle rows), stone (cellular blocks). Default size is 4K (4096px);
+    callers/tests may pass smaller sizes with identical pattern logic.
+    """
+    if kind not in TEXTURE_KINDS:
+        raise ValueError(f"unknown texture kind {kind!r}; expected one of {TEXTURE_KINDS}")
+    size = int(size)
+    if size < 16:
+        raise ValueError("texture size must be >= 16")
+    rng = _seeded_rng(kind)
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    if kind == "wood":
+        grain = np.sin(yy * (2 * np.pi / 90.0) + 4.0 * np.sin(xx * 0.01) + _smooth_noise(rng, size, 32) * 3.0)
+        v = 0.72 + 0.28 * grain
+        rgb = np.stack([v * 150, v * 100, v * 58], axis=-1)
+    elif kind == "metal":
+        streak = _smooth_noise(rng, size, 512)
+        v = 0.62 + 0.38 * streak + 0.08 * np.sin(xx * 0.9)
+        rgb = np.stack([v * 185, v * 190, v * 198], axis=-1)
+    elif kind == "paint":
+        n = _smooth_noise(rng, size, 96)
+        v = 0.86 + 0.20 * n + 0.06 * (yy / size)
+        rgb = np.stack([v * 165, v * 172, v * 180], axis=-1)
+    elif kind == "foliage":
+        n1 = _smooth_noise(rng, size, 220)
+        n2 = _smooth_noise(rng, size, 48)
+        v = 0.45 + 0.75 * n1 * (0.6 + 0.4 * n2)
+        rgb = np.stack([v * 52, v * 138, v * 64], axis=-1)
+    elif kind == "roof":
+        row_h = max(8, size // 16)
+        rows = ((yy // row_h) % 2) * 0.10
+        col_w = max(8, size // 8)
+        cols = (((xx + (yy // row_h % 2) * (col_w // 2)) // col_w) % 2) * 0.06
+        v = 0.78 - rows - cols + 0.10 * _smooth_noise(rng, size, 128)
+        rgb = np.stack([v * 148, v * 66, v * 48], axis=-1)
+    else:  # stone
+        cells = 14
+        cell = _smooth_noise(rng, size, cells)
+        v = 0.55 + 0.55 * cell
+        rgb = np.stack([v * 168, v * 164, v * 156], axis=-1)
+    return np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+def generate_texture_png(kind: str, path: Any, size: int = TEXTURE_4K_SIZE) -> Dict[str, Any]:
+    """Write a procedural texture PNG (default true 4K) and return stats."""
+    from pathlib import Path as _Path
+
+    arr = make_texture_array(kind, size=size)
+    out = _Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from PIL import Image
+
+        Image.fromarray(arr, mode="RGB").save(str(out))
+    except ImportError as exc:  # pragma: no cover - PIL is a declared test env dep
+        raise RuntimeError("Pillow is required to write texture PNGs") from exc
+    return {
+        "kind": kind, "path": str(out), "size": int(size),
+        "width": int(arr.shape[1]), "height": int(arr.shape[0]),
+        "mean_rgb": [round(float(arr[..., c].mean()), 2) for c in range(3)],
+        "bytes": int(out.stat().st_size),
+        "provenance": "tool-assisted (procedural texture; deterministic seed per kind)",
+    }
+
+
+def texture_tint(part_name: str, coords: Sequence[Sequence[float]]) -> List[float]:
+    """Per-vertex texture multipliers (~0.7..1.15) for preview shading.
+
+    Pattern family is inferred from the part name (wood rings, foliage
+    speckle, brushed metal stripes, smooth paint), giving a textured look
+    at any tessellation density without image assets.
+    """
+    name = str(part_name).lower()
+    if "foliage" in name or "leaf" in name or "tree" in name:
+        fam = "foliage"
+    elif "wood" in name or "trunk" in name or "seat" in name or "table" in name:
+        fam = "wood"
+    elif "wheel" in name or "bumper" in name or "metal" in name or "stem" in name:
+        fam = "metal"
+    elif "body" in name or "cabin" in name or "walls" in name:
+        fam = "paint"
+    elif "roof" in name:
+        fam = "roof"
+    else:
+        fam = "paint"
+    out: List[float] = []
+    for x, y, z in coords:
+        if fam == "foliage":
+            v = 0.72 + 0.28 * math.sin(x * 23.0 + math.sin(y * 17.0) * 2.0 + math.sin(z * 19.0) * 2.0)
+            v *= 0.9 + 0.1 * math.sin(x * 51.0 + z * 43.0)
+        elif fam == "wood":
+            v = 0.82 + 0.18 * math.sin(y * 26.0 + 2.0 * math.sin(x * 6.0 + z * 5.0))
+        elif fam == "metal":
+            v = 0.90 + 0.10 * math.sin(x * 90.0 + z * 70.0)
+        elif fam == "roof":
+            v = 0.82 + 0.12 * math.sin(y * 18.0) + 0.06 * math.sin(x * 22.0)
+        else:  # paint
+            v = 0.94 + 0.06 * math.sin(x * 9.0 + y * 7.0 + z * 8.0)
+        out.append(round(float(max(0.6, min(1.2, v))), 4))
+    return out
+
+
+def color_gradient_stops(rgb: Tuple[float, float, float]) -> List[List[Any]]:
+    """Plotly colorscale stops shading ``rgb`` by texture multipliers."""
+    stops = []
+    for pos, f in ((0.0, 0.62), (0.25, 0.82), (0.5, 1.0), (0.75, 1.10), (1.0, 1.20)):
+        r, g, b = (max(0, min(255, round(c * 255 * f))) for c in rgb)
+        stops.append([pos, f"#{r:02x}{g:02x}{b:02x}"])
+    return stops
 
 
 OBJECT_BUILDERS = {

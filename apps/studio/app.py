@@ -329,11 +329,13 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
         from ml.spatial3d.engine import (
             OBJECT_BUILDERS,
             build_object_scene,
+            color_gradient_stops,
             cone_mesh,
             cube_mesh,
             cylinder_mesh,
             prism_mesh,
             sphere_mesh,
+            texture_tint,
             torus_mesh,
         )
     except Exception:  # noqa: BLE001 - preview is best-effort UI sugar
@@ -357,7 +359,11 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
                     i=[t[0] for t in tris],
                     j=[t[1] for t in tris],
                     k=[t[2] for t in tris],
-                    color=part.color_hex,
+                    # Procedural per-vertex texture shading (WP67): smooth
+                    # value noise mapped over a gradient around the part
+                    # color, so surfaces read as wood/metal/foliage/paint.
+                    surfacecolor=texture_tint(part.name, coords),
+                    colorscale=color_gradient_stops(part.color_rgb),
                     opacity=0.95,
                     flatshading=True,
                     name=part.name,
@@ -384,7 +390,8 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
                 i=[t[0] for t in tris],
                 j=[t[1] for t in tris],
                 k=[t[2] for t in tris],
-                color="#4da3ff",
+                surfacecolor=texture_tint(primitive, coords),
+                colorscale=color_gradient_stops((0.30, 0.64, 1.0)),
                 opacity=0.9,
                 flatshading=True,
                 name=primitive,
