@@ -36,6 +36,10 @@ on:
         description: "HF dataset subpath to Qwen3-1.7B demonstrations.jsonl"
         required: false
         default: "sft/Qwen/Qwen3-1.7B/52068543900/demonstrations.jsonl"
+      demonstrations_extra:
+        description: "Optional extra HF dataset subpath (e.g. sft/curriculum/v2.jsonl)"
+        required: false
+        default: ""
       out_subdir:
         description: "Output checkpoint subdir in the model repo (base is never overwritten)"
         required: false
@@ -79,11 +83,15 @@ jobs:
       - name: SFT from teacher demonstrations
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_DEMO_EXTRA: ${{ inputs.demonstrations_extra }}
         run: |
+          EXTRA=()
+          if [ -n "$INPUT_DEMO_EXTRA" ]; then EXTRA+=(--demonstrations "$INPUT_DEMO_EXTRA"); fi
           python scripts/free_remote_sft.py \
             --base "${{ inputs.base }}" \
             --demonstrations "${{ inputs.demonstrations_06 }}" \
             --demonstrations "${{ inputs.demonstrations_17 }}" \
+            "${EXTRA[@]}" \
             --gsm8k-max "${{ inputs.gsm8k_max }}" \
             --gsm8k-format "${{ inputs.gsm8k_format }}" \
             --out-subdir "${{ inputs.out_subdir }}" \
