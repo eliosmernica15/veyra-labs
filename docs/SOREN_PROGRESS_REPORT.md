@@ -486,3 +486,30 @@ rendering. Tests: 48 passed (3D objects/connected/router). Note: this is
 high-detail stylized procedural geometry with procedural texture shading,
 not photoreal scanned assets; native weights unchanged (0/21, 1/21).
 
+## WP69 native curriculum distillation into MoE-350M (2027-01-01)
+
+Owner direction: capabilities must live in the native model itself
+(teacher knowledge baked in at training time; no live third-party model
+at inference). Built `scripts/gen_native_curriculum.py`: 564 deterministic
+rows (112 coding with executed-verified bodies, 276 math, 24 3D-code
+incl. engine-generated Blender scripts, 98 facts, 43 JSON, summaries/
+polite), sealed overlaps excluded by construction; uploaded to
+`soren-datasets` as `sft/curriculum/v2.jsonl` (sha256 79121c16…, dataset
+head 6e6f0197). SFT workflow gained `demonstrations_extra` (PR #50).
+
+`soren-moe350-curriculum-sft-v0.1`: base `soren-moe350-v0.2`, demos 460 +
+curriculum 564 + GSM8K both (1,600) = 2,503 usable rows, 2 epochs, lr
+3e-5, run `53082217019`; final loss 1.011 (mean last epoch 2.547); weights
+sha256 `11ba2299414e33c8933c74a134c48d9bd014321b25e0e0b91cc9bae825f35645`.
+
+**Native-only measured (sealed 21, greedy 48 tok): 0/21 raw, 2/21 wrapped**
+(coding-suite `add` correct function + JSON schema pass) — up from 1/21
+wrapped, still far from usable independence. Playground native-only test
+(specialist OFF, MoE fallback): greeting/capital/code answers still wrong
+multi-turn ("64", "4 since x") — recorded as-is from screenshots.
+Conclusion: distillation format skills (JSON shape, simple function
+shape) transferred; general capability did not at this scale. The
+connected system (tools/specialist) remains the correct-answering path;
+native independence needs orders-of-magnitude more tokens/data and/or
+paid GPU training, still pending owner approval. No promotion claimed.
+
