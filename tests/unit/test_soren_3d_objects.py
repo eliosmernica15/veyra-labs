@@ -66,3 +66,60 @@ def test_router_colored_car_report():
     assert result["color_word"] == "blue"
     assert result["validation"]["part_count"] >= 8
     assert result["validation"]["all_watertight_parts"]
+
+
+def test_crazy_detail_part_counts():
+    from ml.spatial3d.engine import build_car, build_house, build_lamp, build_rocket, build_table
+
+    car_names = {p.name for p in build_car()}
+    assert {"grille", "spoiler", "antenna", "plate_front"} <= car_names
+    assert sum(1 for n in car_names if n.startswith("hub_")) == 4
+    assert sum(1 for n in car_names if n.startswith("mirror")) == 4
+    assert sum(1 for n in car_names if n.startswith("exhaust")) == 2
+    assert len(build_car()) >= 25
+
+    rocket_names = {p.name for p in build_rocket()}
+    assert {"band_0", "band_1", "porthole_ring", "nozzle", "flame_core"} <= rocket_names
+    assert sum(1 for n in rocket_names if n.startswith("booster")) == 4
+    assert sum(1 for n in rocket_names if n.startswith("rivet")) == 16
+    assert len(build_rocket()) >= 25
+
+    house_names = {p.name for p in build_house()}
+    assert {"ridge_beam", "door_step", "mailbox", "foundation"} <= house_names
+    assert sum(1 for n in house_names if n.startswith("path_")) == 3
+    assert len(build_house()) >= 15
+
+    table_names = {p.name for p in build_table()}
+    assert {"lower_shelf", "mug", "vase", "book_cover"} <= table_names
+    lamp_names = {p.name for p in build_lamp()}
+    assert {"shade_rim", "finial", "chain_0", "chain_4"} <= lamp_names
+
+
+def test_procedural_textures_deterministic_and_sized(tmp_path):
+    import numpy as np
+
+    from ml.spatial3d.engine import (
+        TEXTURE_4K_SIZE,
+        TEXTURE_KINDS,
+        color_gradient_stops,
+        generate_texture_png,
+        make_texture_array,
+        texture_tint,
+    )
+
+    assert TEXTURE_4K_SIZE == 4096
+    for kind in TEXTURE_KINDS:
+        a = make_texture_array(kind, size=128)
+        b = make_texture_array(kind, size=128)
+        assert a.shape == (128, 128, 3) and a.dtype == np.uint8
+        assert np.array_equal(a, b), kind  # deterministic per kind
+
+    stats = generate_texture_png("wood", tmp_path / "wood_4k.png", size=256)
+    assert stats["kind"] == "wood" and stats["width"] == 256 and stats["height"] == 256
+    assert (tmp_path / "wood_4k.png").stat().st_size > 1000
+
+    coords = [[0.0, 0.5, 0.0], [1.0, 1.5, 0.3], [-0.5, 2.0, 0.1]]
+    tints = texture_tint("foliage_0", coords)
+    assert len(tints) == 3 and all(0.5 <= t <= 1.2 for t in tints)
+    stops = color_gradient_stops((0.85, 0.12, 0.12))
+    assert len(stops) == 5 and stops[0][1].startswith("#") and stops[-1][0] == 1.0
