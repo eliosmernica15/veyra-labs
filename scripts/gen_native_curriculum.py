@@ -391,6 +391,183 @@ def _instruction_rows(rng: random.Random) -> list[dict[str, Any]]:
     return rows
 
 
+def _debug_and_algorithm_rows(rng: random.Random) -> list[dict[str, Any]]:
+    """WP70: fix-the-bug rows + more algorithms (all bodies executed-checked)."""
+    debug_pairs = [
+        ("def add(a, b):\n    return a - b", "def add(a, b):\n    return a + b"),
+        ("def is_even(n):\n    return True", "def is_even(n):\n    return n % 2 == 0"),
+        ("def square(x):\n    return x + x", "def square(x):\n    return x * x"),
+        ("def reverse_text(s):\n    return s", "def reverse_text(s):\n    return s[::-1]"),
+        ("def largest(xs):\n    return xs[0]", "def largest(xs):\n    best = xs[0]\n    for x in xs:\n        if x > best:\n            best = x\n    return best"),
+        ("def factorial(n):\n    return n * 2", "def factorial(n):\n    result = 1\n    for i in range(2, n + 1):\n        result *= i\n    return result"),
+        ("def count_vowels(s):\n    return len(s)", "def count_vowels(s):\n    return sum(1 for ch in s.lower() if ch in 'aeiou')"),
+        ("def is_positive(n):\n    return n < 0", "def is_positive(n):\n    return n > 0"),
+    ]
+    rows: list[dict[str, Any]] = []
+    for broken, fixed in debug_pairs:
+        rows.append(_row(f"Fix this Python code:\n\n```python\n{broken}\n```\nReply with the corrected code only.",
+                         fixed, "debug"))
+        rows.append(_row(f"This Python function is wrong:\n\n```python\n{broken}\n```\nGive the corrected function only.",
+                         fixed, "debug"))
+    algorithms = [
+        ("binary_search", "def binary_search(xs, target):",
+         "returns the index of target in the sorted list xs, or -1 if it is not present",
+         ["    lo, hi = 0, len(xs) - 1",
+          "    while lo <= hi:",
+          "        mid = (lo + hi) // 2",
+          "        if xs[mid] == target:",
+          "            return mid",
+          "        elif xs[mid] < target:",
+          "            lo = mid + 1",
+          "        else:",
+          "            hi = mid - 1",
+          "    return -1"]),
+        ("is_palindrome", "def is_palindrome(s):",
+         "returns True when the string s reads the same forwards and backwards (ignoring case)",
+         ["    t = s.lower()", "    return t == t[::-1]"]),
+        ("gcd", "def gcd(a, b):",
+         "returns the greatest common divisor of a and b",
+         ["    while b:", "        a, b = b, a % b", "    return a"]),
+        ("lcm", "def lcm(a, b):",
+         "returns the least common multiple of a and b",
+         ["    if a == 0 or b == 0:", "        return 0",
+          "    x, y = a, b", "    while y:", "        x, y = y, x % y",
+          "    return a * b // x"]),
+        ("count_occurrences", "def count_occurrences(xs, target):",
+         "returns how many times target occurs in list xs",
+         ["    count = 0", "    for x in xs:", "        if x == target:", "            count += 1", "    return count"]),
+        ("bubble_sort", "def bubble_sort(xs):",
+         "returns a new sorted list containing the numbers sorted in ascending order",
+         ["    result = list(xs)", "    n = len(result)",
+          "    for i in range(n):", "        for j in range(n - 1 - i):",
+          "            if result[j] > result[j + 1]:", "                result[j], result[j + 1] = result[j + 1], result[j]",
+          "    return result"]),
+        ("format_greeting", "def format_greeting(name, time_of_day):",
+         "returns a greeting like 'Good morning, Ana!' using the given time of day",
+         ["    return f'Good {time_of_day}, {name}!'"]),
+        ("clamp", "def clamp(x, lo, hi):",
+         "returns x limited to the inclusive range [lo, hi]",
+         ["    if x < lo:", "        return lo", "    if x > hi:", "        return hi", "    return x"]),
+    ]
+    for name, sig, desc, body in algorithms:
+        code = "\n".join([sig] + body)
+        rows.append(_row(f"Write a Python function {name}{sig[len(f'def {name}'):]} that {desc}. Reply with code only.",
+                         code, "code"))
+        rows.append(_row(f"Implement {name} in Python: it {desc}.", code, "code"))
+    rng.shuffle(rows)
+    return rows
+
+
+def _context_carry_rows(rng: random.Random) -> list[dict[str, Any]]:
+    """WP70: facts planted early in the prompt must survive to the answer."""
+    rows: list[dict[str, Any]] = []
+    names = ["Alex", "Maria", "Kenji", "Priya", "Omar", "Lena", "Tom", "Sofia"]
+    cities = ["Lisbon", "Osaka", "Lima", "Nairobi", "Gdansk", "Hanoi", "Cusco", "Riga"]
+    colors = ["teal", "crimson", "amber", "violet", "emerald", "scarlet"]
+    items = ["apple", "banana", "cherry", "delta", "ember", "falcon", "granite", "harbor"]
+    for _ in range(70):
+        kind = rng.randrange(3)
+        if kind == 0:
+            name, city = rng.choice(names), rng.choice(cities)
+            rows.append(_row(
+                f"My name is {name} and I live in {city}. Reply with OK.\nWhat city do I live in?",
+                city, "context"))
+        elif kind == 1:
+            color = rng.choice(colors)
+            filler = " ".join(["The walk was calm."] * rng.randint(2, 6))
+            rows.append(_row(
+                f"Remember: my favourite colour is {color}. {filler} What is my favourite colour?",
+                color, "context"))
+        else:
+            trio = rng.sample(items, 3)
+            which = rng.randrange(3)
+            labels = ["first", "second", "third"]
+            rows.append(_row(
+                f"Remember these three words in order: {trio[0]}, {trio[1]}, {trio[2]}. "
+                f"What was the {labels[which]} word?",
+                trio[which], "context"))
+    rng.shuffle(rows)
+    return rows
+
+
+def _reasoning_rows(rng: random.Random) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for _ in range(50):
+        start, step = rng.randint(2, 30), rng.randint(2, 12)
+        seq = [start + step * i for i in range(4)]
+        rows.append(_row(
+            f"What number comes next: {', '.join(map(str, seq))}, ...? Explain the pattern briefly.",
+            f"The pattern adds {step} each time, so the next number is {seq[-1] + step}.", "reasoning"))
+    for _ in range(30):
+        a, b, c = rng.randint(2, 9), rng.randint(2, 20), rng.randint(2, 9)
+        rows.append(_row(
+            f"A shop sells notebooks for {a} dollars each. If you buy {b} notebooks and then a pen "
+            f"for {c} dollars, how much do you spend in total?",
+            f"{b} * {a} = {b * a} dollars for notebooks, plus {c} = {b * a + c} dollars in total.",
+            "reasoning"))
+    syllogisms = [
+        ("All cats are animals. Some pets are cats. Must some pets be animals?",
+         "Yes. Some pets are cats, and all cats are animals, so those pets must be animals."),
+        ("All squares have four sides. This shape has four sides. Must it be a square?",
+         "No. Having four sides does not guarantee it is a square; other shapes also have four sides."),
+        ("If it rains, the ground gets wet. The ground is wet. Did it definitely rain?",
+         "Not necessarily. The ground could be wet for another reason, such as sprinklers."),
+    ]
+    for q, a in syllogisms:
+        rows.append(_row(q, a, "reasoning"))
+    rng.shuffle(rows)
+    return rows
+
+
+def _object_code_rows(rng: random.Random) -> list[dict[str, Any]]:
+    """WP70: prompts asking for object-building code; answers generated from
+    the engine's own composed parts (bounds -> bpy primitive calls)."""
+    from ml.spatial3d.engine import build_object_scene
+
+    def _op_for(part_name: str) -> str:
+        n = part_name.lower()
+        if any(k in n for k in ("wheel", "hub", "leg", "stem", "trunk", "booster", "pole")):
+            return "cylinder"
+        if any(k in n for k in ("sphere", "foliage", "headlight", "bulb", "apple", "berry", "porthole", "flower", "finial")):
+            return "sphere"
+        if any(k in n for k in ("cone", "nose", "flame", "shade", "vase")):
+            return "cone"
+        return "cube"
+
+    rows: list[dict[str, Any]] = []
+    for obj in ("car", "house", "rocket", "tree", "chair", "table", "lamp"):
+        parts = build_object_scene(obj, "")
+        lines = [
+            "import bpy",
+            "",
+            f"# Build a {obj} from primitives (Veyra procedural recipe)",
+            "bpy.ops.object.select_all(action='SELECT')",
+            "bpy.ops.object.delete()",
+            "",
+        ]
+        for part in parts:
+            lo, hi = part.mesh.bounds()
+            cx = (lo.x + hi.x) / 2
+            cy = (lo.y + hi.y) / 2
+            cz = (lo.z + hi.z) / 2
+            sx, sy, sz = max(hi.x - lo.x, 0.02), max(hi.y - lo.y, 0.02), max(hi.z - lo.z, 0.02)
+            op = _op_for(part.name)
+            r, g, b = part.color_rgb
+            lines.append(
+                f"bpy.ops.mesh.primitive_{op}_add(location=({cx:.2f}, {cz:.2f}, {cy:.2f}), scale=({sx/2:.2f}, {sz/2:.2f}, {sy/2:.2f}))  # {part.name}"
+            )
+            lines.append(
+                f"_mat = bpy.data.materials.new(name='{part.name}_mat'); _mat.use_nodes = True; "
+                f"_mat.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = ({r:.2f}, {g:.2f}, {b:.2f}, 1.0); "
+                f"bpy.context.object.data.materials.append(_mat)"
+            )
+        rows.append(_row(
+            f"Write Blender Python code that builds a 3D {obj} from primitives with colored materials. Reply with code only.",
+            "\n".join(lines), "3d-code"))
+    rng.shuffle(rows)
+    return rows
+
+
 def _sealed_prompts() -> set[str]:
     """Normalized held-out prompts (excluded by construction, WP69)."""
     out: set[str] = set()
@@ -418,6 +595,10 @@ def build_curriculum(seed: int = 20261231) -> list[dict[str, Any]]:
     rows += _3d_code_rows(rng)
     rows += _facts_rows(rng)
     rows += _instruction_rows(rng)
+    rows += _debug_and_algorithm_rows(rng)
+    rows += _context_carry_rows(rng)
+    rows += _reasoning_rows(rng)
+    rows += _object_code_rows(rng)
     # Dedupe by prompt (keep first), drop any sealed held-out overlap,
     # deterministic shuffle.
     sealed = _sealed_prompts()

@@ -14,11 +14,24 @@ REPO = Path(__file__).resolve().parents[2]
 
 def test_curriculum_sections_and_size():
     rows = build_curriculum()
-    assert len(rows) >= 500
+    assert len(rows) >= 700
     sections = Counter(r["tags"][-1] for r in rows)
-    for section in ("code", "math", "math-word", "3d-code", "fact", "json"):
-        assert sections[section] >= 20, (section, sections)
-    assert sections["3d-code"] >= 15
+    for section in ("code", "math", "math-word", "3d-code", "fact", "json", "debug", "context", "reasoning"):
+        assert sections[section] >= 15, (section, sections)
+    assert sections["3d-code"] >= 25
+
+
+def test_curriculum_context_carry_and_object_code():
+    rows = build_curriculum()
+    context_rows = [r for r in rows if r["tags"][-1] == "context"]
+    assert context_rows
+    for row in context_rows:
+        assert row["output"] in row["prompt"] or len(row["output"]) <= 20
+    object_rows = [r for r in rows if "builds a 3D" in r["prompt"] and "primitives" in r["prompt"]]
+    assert len(object_rows) >= 7
+    for row in object_rows:
+        assert "bpy.ops.mesh.primitive_" in row["output"]
+        assert "Base Color" in row["output"]
 
 
 def test_curriculum_deterministic():
