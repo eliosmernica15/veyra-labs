@@ -23,6 +23,10 @@ on:
         description: "Number of prompts to generate demonstrations for"
         required: true
         default: "60"
+      prompt_offset:
+        description: "Skip leading selections (remaining-pool runs, e.g. 320 after a 320 batch)"
+        required: false
+        default: "0"
       prompt_set:
         description: "Prompt pool: seed (120) or expanded (seed + templated)"
         required: false
@@ -95,6 +99,7 @@ jobs:
             --teacher "${{ inputs.teacher }}" \
             --i-confirm-review "${{ inputs.confirm_ref }}" \
             --num-prompts "${{ inputs.num_prompts }}" \
+            --prompt-offset "${{ inputs.prompt_offset }}" \
             --prompt-set "${{ inputs.prompt_set }}" \
             --max-new-tokens "${{ inputs.max_new_tokens }}" \
             --output "${RUN_DIR}/demonstrations.jsonl" \
