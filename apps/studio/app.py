@@ -443,6 +443,99 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
     st.plotly_chart(fig, use_container_width=True, key=key)
 
 
+def _render_imported_preview(parts, report: dict) -> None:
+    """Render an imported GLB / image-relief scene with texture colors (WP68).
+
+    All parts are merged into one Plotly Mesh3d trace with per-face colors
+    averaged from texture-sampled vertex colors, so a decimated 640k-tri
+    production model previews fluidly. Preview is decimated; the original
+    file on disk is untouched.
+    """
+    try:
+        import plotly.graph_objects as go
+    except Exception:  # noqa: BLE001 - best-effort preview
+        st.caption("3D import preview unavailable (Plotly missing).")
+        return
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    ii: list[int] = []
+    jj: list[int] = []
+    kk: list[int] = []
+    facecolors: list[str] = []
+    offset = 0
+    for part in parts:
+        coords = _vec3_coords(part.vertices)
+        xs.extend(c[0] for c in coords)
+        ys.extend(c[1] for c in coords)
+        zs.extend(c[2] for c in coords)
+        faces = part.faces
+        if len(faces):
+            ii.extend((faces[:, 0] + offset).tolist())
+            jj.extend((faces[:, 1] + offset).tolist())
+            kk.extend((faces[:, 2] + offset).tolist())
+            colors = getattr(part, "vertex_colors", None)
+            if colors is not None:
+                avg = colors[faces].mean(axis=1)
+                facecolors.extend(
+                    f"rgb({int(r)},{int(g)},{int(b)})" for r, g, b in avg
+                )
+            else:
+                facecolors.extend(["rgb(128,128,135)"] * len(faces))
+        offset += len(coords)
+    if not xs or not ii:
+        st.caption("Imported scene contained no renderable triangles.")
+        return
+    fig = go.Figure(
+        data=[
+            go.Mesh3d(
+                x=xs, y=ys, z=zs, i=ii, j=jj, k=kk,
+                facecolor=facecolors,
+                opacity=0.98,
+                flatshading=True,
+                name=str(report.get("source", "imported")),
+            )
+        ]
+    )
+    mins = [min(xs), min(ys), min(zs)]
+    maxs = [max(xs), max(ys), max(zs)]
+    ranges = []
+    for a in range(3):
+        span = max(maxs[a] - mins[a], 0.1)
+        ranges.append([mins[a] - 0.22 * span - 0.03, maxs[a] + 0.22 * span + 0.03])
+    fig.add_trace(
+        go.Mesh3d(
+            x=[ranges[0][0], ranges[0][1], ranges[0][1], ranges[0][0]],
+            y=[mins[1] - 0.02] * 4,
+            z=[ranges[2][0], ranges[2][0], ranges[2][1], ranges[2][1]],
+            i=[0, 1, 2], j=[0, 2, 3], k=[0, 1, 2],
+            color="#2a2f36", opacity=0.5, flatshading=True, name="ground", showlegend=False,
+        )
+    )
+    fig.update_layout(
+        title=(
+            f"Imported 3D ({report.get('parts', len(parts))} parts, "
+            f"{report.get('preview_triangles', len(ii)):,} preview triangles"
+            + (f" from {report['original_triangles']:,} original" if report.get("original_triangles") else "")
+            + ")"
+        ),
+        scene=dict(
+            xaxis=dict(title="x", range=ranges[0]),
+            yaxis=dict(title="height (y)", range=ranges[1]),
+            zaxis=dict(title="z (depth)", range=ranges[2]),
+            aspectmode="data",
+            camera=dict(eye=dict(x=1.7, y=0.65, z=1.7), up=dict(x=0, y=1, z=0)),
+        ),
+        margin=dict(l=0, r=0, t=40, b=0),
+        height=500,
+    )
+    st.plotly_chart(fig, use_container_width=True, key="playground_imported_3d")
+    st.caption(
+        f"Source: {report.get('source', 'import')} · materials: {report.get('materials', '?')} · "
+        f"textures used: {report.get('textures_used', '?')} · preview is decimated for fluid rendering; original file untouched."
+    )
+
+
 def _bounded_max_tokens(
     requested: int,
     *,
@@ -1041,6 +1134,42 @@ elif section == "Playground":
         _preview_request = _requested_3d_object(history)
         if _preview_request is not None:
             _render_3d_preview(_preview_request)
+
+        # Imported GLB / image -> 3D (WP68): upload a model or image, or give
+        # a local path on this machine (large GLBs), and preview it decimated
+        # with its real textures sampled per-vertex.
+        with st.expander("Imported 3D model / Image → 3D", expanded=False):
+            uploaded = st.file_uploader(
+                "GLB model or image (.glb, .png, .jpg)",
+                type=["glb", "png", "jpg", "jpeg"],
+                key="playground_import_upload",
+            )
+            local_path = st.text_input(
+                "…or local model path (.glb / .zip / image)",
+                placeholder=r"C:\path\to\model.glb",
+                key="playground_import_path",
+            )
+            if st.button("Load imported 3D", key="playground_import_load"):
+                try:
+                    from ml.spatial3d.importers import load_scene_from_bytes
+
+                    if uploaded is not None:
+                        data = uploaded.getvalue()
+                        fname = uploaded.name
+                    elif local_path.strip():
+                        from pathlib import Path as _P
+
+                        data = _P(local_path.strip()).read_bytes()
+                        fname = _P(local_path.strip()).name
+                    else:
+                        raise ValueError("Upload a file or give a local path first.")
+                    _parts, _report = load_scene_from_bytes(data, filename=fname)
+                    st.session_state["playground_imported"] = (_parts, _report)
+                except Exception as exc:  # noqa: BLE001 - surface honestly
+                    st.error(f"Could not load imported 3D: {exc}")
+            _imported = st.session_state.get("playground_imported")
+            if isinstance(_imported, tuple) and len(_imported) == 2:
+                _render_imported_preview(_imported[0], _imported[1])
 
         last_meta = st.session_state.get("playground_last_meta")
         if isinstance(last_meta, dict) and any(
