@@ -517,24 +517,29 @@ def expanded_prompt_tasks() -> List[Dict[str, Any]]:
 
 
 def select_prompts(
-    tasks: Sequence[Mapping[str, Any]], num_prompts: int
+    tasks: Sequence[Mapping[str, Any]], num_prompts: int, offset: int = 0
 ) -> List[Dict[str, Any]]:
     """Select ``num_prompts`` tasks deterministically, round-robin by domain.
 
     Within a domain prompts are ordered by their text; domains are visited in
     :data:`DOMAINS` order first, then any extra domains alphabetically. This
     keeps small batches domain-balanced instead of hash-order accidents.
+    ``offset`` skips that many leading selections from the full round-robin
+    order, so a second run can generate the *remaining* prompts (WP70)
+    without duplicating an earlier batch.
     """
     if isinstance(num_prompts, bool) or not isinstance(num_prompts, int) or num_prompts < 1:
         raise ValueError("num-prompts must be a positive integer")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValueError("prompt-offset must be a non-negative integer")
     if num_prompts > HARD_NUM_PROMPTS_CAP:
         raise ValueError(
             f"num-prompts must be at most {HARD_NUM_PROMPTS_CAP} for bounded CPU generation"
         )
-    if num_prompts > len(tasks):
+    if offset + num_prompts > len(tasks):
         raise ValueError(
-            f"num-prompts {num_prompts} exceeds the {len(tasks)} available prompts; "
-            "pass --prompts-file with more prompts or lower --num-prompts"
+            f"offset {offset} + num-prompts {num_prompts} exceeds the {len(tasks)} available prompts; "
+            "pass --prompts-file with more prompts or lower --num-prompts/--prompt-offset"
         )
     by_domain: Dict[str, List[Dict[str, Any]]] = {}
     for task in tasks:
@@ -544,21 +549,19 @@ def select_prompts(
         group.sort(key=lambda task: str(task.get("prompt") or ""))
     order = [name for name in DOMAINS if name in by_domain]
     order += sorted(name for name in by_domain if name not in DOMAINS)
-    selected: List[Dict[str, Any]] = []
+    full_order: List[Dict[str, Any]] = []
     cursor = {name: 0 for name in order}
-    while len(selected) < num_prompts:
+    while True:
         progressed = False
         for name in order:
-            if len(selected) >= num_prompts:
-                break
             index = cursor[name]
             if index < len(by_domain[name]):
-                selected.append(by_domain[name][index])
+                full_order.append(by_domain[name][index])
                 cursor[name] += 1
                 progressed = True
-        if not progressed:  # pragma: no cover - guarded by the length check above
+        if not progressed:
             break
-    return selected
+    return full_order[int(offset) : int(offset) + int(num_prompts)]
 
 
 def load_prompts_file(path: str | Path) -> List[Dict[str, Any]]:
@@ -604,12 +607,14 @@ def build_pool(
     num_prompts: int,
     extra_tasks: Iterable[Mapping[str, Any]] = (),
     prompt_set: str = "seed",
+    prompt_offset: int = 0,
 ) -> PromptPool:
     """Build the selected, deduplicated, sealed-free prompt pool for a run.
 
     ``prompt_set="seed"`` keeps the original 120-prompt pool (default, so
     historical runs stay reproducible); ``"expanded"`` (WP62) adds the
     templated :func:`expanded_prompt_tasks` on top of the seed pool.
+    ``prompt_offset`` skips leading selections (WP70 remaining-prompts runs).
     """
     if prompt_set not in PROMPT_SETS:
         raise ValueError(f"unknown prompt set {prompt_set!r}; expected one of {PROMPT_SETS}")
@@ -617,7 +622,7 @@ def build_pool(
     if prompt_set == "expanded":
         candidates += expanded_prompt_tasks()
     candidates += [dict(task) for task in extra_tasks]
-    return build_prompt_pool(select_prompts(candidates, num_prompts))
+    return build_prompt_pool(select_prompts(candidates, num_prompts, offset=prompt_offset))
 
 
 def resolve_teacher(teacher_id: str, confirm_ref: str) -> TeacherEntry:
@@ -829,6 +834,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reference of your recorded human license review (required, recorded in every record)",
     )
     parser.add_argument("--num-prompts", type=int, default=60, help="Number of prompts to select (bounded)")
+    parser.add_argument("--prompt-offset", type=int, default=0, help="Skip this many leading selections (remaining-pool runs)")
     parser.add_argument("--prompts-file", type=Path, default=None, help="Optional extra prompts JSONL")
     parser.add_argument(
         "--prompt-set",
@@ -876,7 +882,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         ):
             raise ValueError(f"--max-new-tokens must be an integer in [1, {MAX_NEW_TOKENS_CAP}]")
         extra_tasks = load_prompts_file(args.prompts_file) if args.prompts_file else []
-        pool = build_pool(args.num_prompts, extra_tasks, prompt_set=args.prompt_set)
+        pool = build_pool(args.num_prompts, extra_tasks, prompt_set=args.prompt_set, prompt_offset=args.prompt_offset)
         if len(pool) == 0:
             raise ValueError("prompt pool is empty; nothing to generate")
         params = normalize_generation_params(

@@ -413,6 +413,18 @@ def test_build_pool_prompt_sets():
         build_pool(10, prompt_set="bogus")
 
 
+def test_prompt_offset_selects_remaining_without_duplicates():
+    first = build_pool(320, prompt_set="expanded")
+    rest = build_pool(196, prompt_set="expanded", prompt_offset=320)
+    first_prompts = {e.prompt for e in first}
+    rest_prompts = {e.prompt for e in rest}
+    assert len(rest) == 196
+    assert not (first_prompts & rest_prompts)
+    # Offset beyond the pool is refused, not silently empty.
+    with pytest.raises(ValueError, match="exceeds the"):
+        build_pool(10, prompt_set="expanded", prompt_offset=9999)
+
+
 def test_parser_accepts_prompt_set():
     args = build_parser().parse_args(
         ["--teacher", TEACHER_ID, "--output", "out.jsonl"]
