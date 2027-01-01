@@ -369,7 +369,8 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
                     opacity=0.95,
                     flatshading=True,
                     name=part.name,
-                    showlegend=True,
+                    # Legend only for the first parts to avoid a 39-entry wall.
+                    showlegend=len(traces) < 10,
                 )
             )
         title = f"Procedural {primitive} ({len(parts)} colored parts, {total_tris} triangles)"
@@ -434,7 +435,7 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
             # Upright camera: engine +Y is Plotly +Y here, so look slightly
             # above the horizon instead of Plotly's default tilted view
             # (which lays Y-up objects along the depth axis visually).
-            camera=dict(eye=dict(x=1.25, y=0.9, z=1.25), up=dict(x=0, y=1, z=0)),
+            camera=dict(eye=dict(x=1.7, y=0.65, z=1.7), up=dict(x=0, y=1, z=0)),
         ),
         margin=dict(l=0, r=0, t=40, b=0),
         height=460,
