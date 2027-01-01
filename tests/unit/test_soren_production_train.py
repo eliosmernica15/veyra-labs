@@ -15,6 +15,7 @@ from scripts.free_remote_train import (
     ARCH_CHOICES,
     _upload_order,
     build_notice,
+    run_upload_with_retries,
     build_training_config,
     consume_streamed_records,
     corpus_metadata_fields,
@@ -222,6 +223,35 @@ def test_upload_order_manifest_last(tmp_path):
     ordered = [p.name for p in _upload_order(tmp_path)]
     assert ordered[-1] == "manifest.json"
     assert set(ordered) == {"manifest.json", "model.safetensors", "metadata.json", "optimizer.pt"}
+
+
+def test_upload_retries_then_succeeds_and_exhausts():
+    import subprocess as _sp
+
+    sleeps: list[float] = []
+    calls = {"n": 0}
+
+    def flaky(cmd, check=True, env=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise _sp.CalledProcessError(1, cmd)
+        return None
+
+    used = run_upload_with_retries(
+        ["hf", "upload"], attempts=4, base_delay_s=7.0,
+        _run=flaky, _sleep=sleeps.append,
+    )
+    assert used == 3 and calls["n"] == 3
+    assert sleeps == [7.0, 14.0]
+
+    def always_fail(cmd, check=True, env=None):
+        raise _sp.CalledProcessError(403, cmd)
+
+    with pytest.raises(_sp.CalledProcessError):
+        run_upload_with_retries(
+            ["hf", "upload"], attempts=2, base_delay_s=1.0,
+            _run=always_fail, _sleep=lambda _s: None,
+        )
 
 
 def test_remaining_window_order_excludes_touched_and_is_deterministic():

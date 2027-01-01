@@ -43,6 +43,21 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _upload_with_retries(cmd: list[str], *, attempts: int = 4, base_delay_s: float = 30.0) -> int:
+    """hf upload with backoff retries (WP70; mirrors free_remote_train)."""
+    for attempt in range(1, int(attempts) + 1):
+        try:
+            subprocess.run(cmd, check=True)
+            return attempt
+        except subprocess.CalledProcessError as exc:
+            if attempt >= int(attempts):
+                raise
+            delay = float(base_delay_s) * (2 ** (attempt - 1))
+            print(f"upload attempt {attempt} failed (exit {exc.returncode}); retrying in {delay:.0f}s", flush=True)
+            time.sleep(delay)
+    return int(attempts)  # unreachable
+
+
 def final_answer(output: str) -> str | None:
     """Return the usable final answer from a teacher output, or None.
 
@@ -399,11 +414,10 @@ def main() -> int:
             for path in ordered:
                 if path.is_file():
                     rel = path.relative_to(out_dir).as_posix()
-                    subprocess.run(
+                    _upload_with_retries(
                         ["hf", "upload", args.upload_repo, str(path), f"{args.out_subdir}/{rel}",
                          "--repo-type", "model",
-                         "--commit-message", f"Soren SFT {args.out_subdir} epoch {epoch_label} (WP54)"],
-                        check=True,
+                         "--commit-message", f"Soren SFT {args.out_subdir} epoch {epoch_label} (WP54)"]
                     )
                     print(f"uploaded {args.out_subdir}/{rel} (epoch {epoch_label})", flush=True)
 
