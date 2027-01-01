@@ -766,6 +766,39 @@ def _validate_out_subdir(value: str) -> str:
     return subdir
 
 
+def run_upload_with_retries(
+    cmd: list[str],
+    *,
+    env: dict | None = None,
+    attempts: int = 4,
+    base_delay_s: float = 30.0,
+    _run=subprocess.run,
+    _sleep=time.sleep,
+) -> int:
+    """Run an ``hf upload`` subprocess with backoff retries (WP70).
+
+    HF intermittently returns 403 on the LFS batch endpoint for large
+    checkpoint uploads from CI runners; a single transient failure used to
+    kill a multi-hour training run at its first checkpoint save. Retries
+    with exponential backoff (30s, 60s, 120s...) absorb those. Returns the
+    number of attempts used; raises CalledProcessError after exhaustion.
+    """
+    last_exc: Exception | None = None
+    for attempt in range(1, int(attempts) + 1):
+        try:
+            _run(cmd, check=True, env=env)
+            return attempt
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            if attempt >= int(attempts):
+                raise
+            delay = float(base_delay_s) * (2 ** (attempt - 1))
+            print(f"upload attempt {attempt} failed (exit {exc.returncode}); retrying in {delay:.0f}s", flush=True)
+            _sleep(delay)
+    assert last_exc is not None  # unreachable
+    raise last_exc
+
+
 def _upload_order(directory: Path) -> list[Path]:
     """Checkpoint upload order: manifest.json LAST (WP70).
 
@@ -872,13 +905,12 @@ class PeriodicCheckpointer:
             for path in _upload_order(self.out_dir):
                 if path.is_file():
                     rel = path.relative_to(self.out_dir).as_posix()
-                    subprocess.run(
+                    run_upload_with_retries(
                         [
                             "hf", "upload", self.upload_repo, str(path),
                             f"{self.out_subdir}/{rel}", "--repo-type", "model",
                             "--commit-message", f"Soren periodic checkpoint step {step} (WP56)",
                         ],
-                        check=True,
                     )
                     print(f"periodic uploaded {self.out_subdir}/{rel}", flush=True)
             self.uploaded_steps.add(step)
@@ -1465,10 +1497,10 @@ def main(argv: list[str] | None = None) -> int:
         for path in _upload_order(out_dir):
             if path.is_file():
                 rel = path.relative_to(out_dir).as_posix()
-                subprocess.run(
+                run_upload_with_retries(
                     ["hf", "upload", args.upload_repo, str(path), f"{out_subdir}/{rel}",
-                     "--repo-type", "model", "--commit-message", "Soren-125M free remote CPU training (WP45)"],
-                    check=True, env=env,
+                     "--repo-type", "model", "--commit-message", "Soren MoE/125M free remote CPU training (WP45+WP64)"],
+                    env=env,
                 )
                 print(f"uploaded {out_subdir}/{rel}", flush=True)
     print(f"DONE wall_time_s={time.time()-started:.1f}", flush=True)
