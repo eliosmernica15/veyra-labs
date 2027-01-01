@@ -459,3 +459,30 @@ specialist knowledge misses (Australia=CANBERRA answered Sydney),
 thanks-phrasing near-miss, slow long generations under RAM pressure,
 native weights still 0/21 raw / 1/21 wrapped (unchanged by WP65/WP66).
 
+## WP67 crazy-detail objects + procedural 4K textures (2026-12-31)
+
+Every object gained detail parts (all individually watertight): car 39
+parts / 1,748 tris (hubs, grille, mirrors+stalks, door seams/handles,
+sills, spoiler+struts, exhausts, plates, antenna, taillights), rocket 33
+parts / 5,960 tris (body bands, porthole ring, boosters+caps, nozzle,
+flame core, 16 rivets), house 27 parts (window frames+bars, door
+frame/handle/step, ridge beam, chimney cap, foundation, bushes/planters,
+path stones, mailbox), tree 20 parts (branches, 5 foliage clusters,
+apples, stones), chair (cushion, back slats, stretchers), table (shelf,
+trim, book, mug+handle, vase+flowers), lamp (shade rim, finial, pull
+chain). Tessellation raised throughout (36-seg wheels/rocket body,
+22×16 foliage spheres).
+
+Procedural textures (`ml/spatial3d/engine.py`): deterministic numpy
+generators for wood/metal/paint/foliage/roof/stone at true 4096×4096
+(verified: wood 4K in 4.5 s, 7.2 MB PNG, mean RGB recorded), plus
+per-vertex `texture_tint` shading with gradient colorscales in the
+Playground preview (Mesh3d `intensity`, PR #46) and fitted camera/legend
+(PR #47). Browser-verified: detailed blue car (hubs/spoiler/mirrors/
+seams/plates visible), upright rocket, house, tree, chair, lamp, table.
+Live bugs fixed en route: Mesh3d `surfacecolor` → `intensity`, car
+bumper orientation, Y-up cylinders + camera axes, same-turn preview
+rendering. Tests: 48 passed (3D objects/connected/router). Note: this is
+high-detail stylized procedural geometry with procedural texture shading,
+not photoreal scanned assets; native weights unchanged (0/21, 1/21).
+
