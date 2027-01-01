@@ -359,11 +359,13 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
                     i=[t[0] for t in tris],
                     j=[t[1] for t in tris],
                     k=[t[2] for t in tris],
-                    # Procedural per-vertex texture shading (WP67): smooth
-                    # value noise mapped over a gradient around the part
-                    # color, so surfaces read as wood/metal/foliage/paint.
-                    surfacecolor=texture_tint(part.name, coords),
+                    # Procedural per-vertex texture shading (WP67): Mesh3d
+                    # takes intensity+colorscale (not surfacecolor); smooth
+                    # value noise over a gradient around the part color so
+                    # surfaces read as wood/metal/foliage/paint.
+                    intensity=texture_tint(part.name, coords),
                     colorscale=color_gradient_stops(part.color_rgb),
+                    showscale=False,
                     opacity=0.95,
                     flatshading=True,
                     name=part.name,
@@ -390,8 +392,9 @@ def _render_3d_preview(request: tuple[str, str]) -> None:
                 i=[t[0] for t in tris],
                 j=[t[1] for t in tris],
                 k=[t[2] for t in tris],
-                surfacecolor=texture_tint(primitive, coords),
+                intensity=texture_tint(primitive, coords),
                 colorscale=color_gradient_stops((0.30, 0.64, 1.0)),
+                showscale=False,
                 opacity=0.9,
                 flatshading=True,
                 name=primitive,
