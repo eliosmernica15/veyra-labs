@@ -766,6 +766,19 @@ def _validate_out_subdir(value: str) -> str:
     return subdir
 
 
+def _upload_order(directory: Path) -> list[Path]:
+    """Checkpoint upload order: manifest.json LAST (WP70).
+
+    Uploading the manifest first poisoned soren-moe350-v0.3: an interrupted
+    final upload left a new manifest describing weights that never arrived,
+    so every later resume/SFT sha-verification correctly refused it.
+    With the manifest last it acts as the atomic commit marker: a manifest
+    whose hashes verify implies every file it lists was already uploaded.
+    """
+    files = [p for p in directory.rglob("*") if p.is_file()]
+    return sorted(files, key=lambda p: (p.name == "manifest.json", p.as_posix()))
+
+
 class PeriodicCheckpointer:
     """Write + upload complete resumable checkpoints during training.
 
@@ -856,7 +869,7 @@ class PeriodicCheckpointer:
         if self.upload_enabled:
             if not os.environ.get("HF_TOKEN"):
                 raise RuntimeError("HF_TOKEN secret required for periodic checkpoint upload")
-            for path in sorted(self.out_dir.rglob("*")):
+            for path in _upload_order(self.out_dir):
                 if path.is_file():
                     rel = path.relative_to(self.out_dir).as_posix()
                     subprocess.run(
@@ -1449,7 +1462,7 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         env = dict(os.environ)
         env["HF_TOKEN"] = token
-        for path in sorted(out_dir.rglob("*")):
+        for path in _upload_order(out_dir):
             if path.is_file():
                 rel = path.relative_to(out_dir).as_posix()
                 subprocess.run(

@@ -13,6 +13,7 @@ from ml.data.corpus_sources import get_source
 from ml.data.withdrawal import WithdrawalLedger, normalized_content_sha256
 from scripts.free_remote_train import (
     ARCH_CHOICES,
+    _upload_order,
     build_notice,
     build_training_config,
     consume_streamed_records,
@@ -211,6 +212,16 @@ def test_build_training_config_architectures():
     with pytest.raises(ValueError, match="must be >= 1"):
         build_training_config("moe350m", vocab_size=0, seq_len=512)
     assert set(ARCH_CHOICES) == {"soren125m", "moe350m"}
+
+
+def test_upload_order_manifest_last(tmp_path):
+    # Regression (WP70): uploading manifest.json before the weights it
+    # hashes poisoned soren-moe350-v0.3 when the final upload was cut short.
+    for name in ("manifest.json", "model.safetensors", "metadata.json", "optimizer.pt"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    ordered = [p.name for p in _upload_order(tmp_path)]
+    assert ordered[-1] == "manifest.json"
+    assert set(ordered) == {"manifest.json", "model.safetensors", "metadata.json", "optimizer.pt"}
 
 
 def test_remaining_window_order_excludes_touched_and_is_deterministic():

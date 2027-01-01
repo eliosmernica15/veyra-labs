@@ -391,7 +391,12 @@ def main() -> int:
         print(json.dumps({"out_dir": str(out_dir), "epoch_completed": epoch_label,
                           "files": sorted(manifest), "final_loss": losses[-1] if losses else None}), flush=True)
         if not args.no_upload:
-            for path in sorted(out_dir.rglob("*")):
+            # Manifest last: atomic commit marker (WP70; see free_remote_train).
+            ordered = sorted(
+                (p for p in out_dir.rglob("*") if p.is_file()),
+                key=lambda p: (p.name == "manifest.json", p.as_posix()),
+            )
+            for path in ordered:
                 if path.is_file():
                     rel = path.relative_to(out_dir).as_posix()
                     subprocess.run(
