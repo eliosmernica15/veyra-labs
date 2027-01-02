@@ -239,6 +239,30 @@ class ScienceEngine:
         key = name.strip().lower()
         return cls._UNIT_ALIASES.get(key, key)
 
+    def convert_temperature(self, value: float, from_unit: str, to_unit: str) -> Dict[str, Any]:
+        """Affine temperature conversion via Celsius (not a ratio unit)."""
+        _finite(value)
+        aliases = {"fahrenheit": "F", "f": "F", "°f": "F", "celsius": "C", "celcius": "C",
+                   "centigrade": "C", "c": "C", "°c": "C", "kelvin": "K", "k": "K"}
+
+        def _norm(u: str) -> str:
+            key = str(u).strip().lower()
+            if key not in aliases:
+                raise ScienceError(f"unknown temperature unit: {u}")
+            return aliases[key]
+
+        def _to_c(v: float, u: str) -> float:
+            return {"F": (v - 32) * 5 / 9, "C": v, "K": v - 273.15}[u]
+
+        def _from_c(v: float, u: str) -> float:
+            return {"F": v * 9 / 5 + 32, "C": v, "K": v + 273.15}[u]
+
+        src, dst = _norm(from_unit), _norm(to_unit)
+        result = _from_c(_to_c(float(value), src), dst)
+        return _ok("convert_temperature", f"{value} °{src} = {result:.10g} °{dst}", result,
+                   verified=math.isclose(_to_c(result, dst), _to_c(float(value), src), rel_tol=1e-12, abs_tol=1e-9),
+                   verification="round trip through Celsius checked")
+
     def convert_units(self, value: float, from_unit: str, to_unit: str) -> Dict[str, Any]:
         _finite(value)
         if not isinstance(from_unit, str) or not isinstance(to_unit, str):
@@ -287,6 +311,10 @@ class ScienceEngine:
             value = {"sin": math.sin, "cos": math.cos, "tan": math.tan}[func](radians)
             return _ok("trig", f"{func}({radians} rad) = {value:.10g}", value,
                        radians=radians, verification="floating-point result; not an independent proof")
+        _temp_unit = r"(fahrenheit|celsius|celcius|centigrade|kelvin|°f|°c|f|c|k)"
+        m = re.search(rf"(-?[\d\.]+)\s*(?:degrees?\s*)?{_temp_unit}\b.*?\b(?:to|in)\s+(?:degrees?\s*)?{_temp_unit}\b", low)
+        if m:
+            return self.convert_temperature(float(m.group(1)), m.group(2), m.group(3))
         m = re.search(r"convert\s+(-?[\d\.]+)\s*([a-z/]+)\s+to\s+([a-z/]+)", low)
         if m:
             return self.convert_units(float(m.group(1)), m.group(2), m.group(3))
@@ -300,6 +328,14 @@ class ScienceEngine:
         if m:
             return self.number_theory(int(m.group(1)))
         m = re.search(r"hypotenuse\s+(?:of\s+)?(?:legs?\s+)?(-?[\d\.]+)\s*(?:and|,)\s*(-?[\d\.]+)", low)
+        if m:
+            return self.pythagorean(float(m.group(1)), float(m.group(2)))
+        # "hypotenuse of a right triangle with legs 6 and 8" (WP74 battery:
+        # reached the specialist, which answered 20 instead of 10).
+        m = re.search(r"hypotenuse.*?legs?\s+(-?[\d\.]+)\s*(?:and|,|&)\s*(-?[\d\.]+)", low)
+        if m:
+            return self.pythagorean(float(m.group(1)), float(m.group(2)))
+        m = re.search(r"legs?\s+(-?[\d\.]+)\s*(?:and|,|&)\s*(-?[\d\.]+).*?hypotenuse", low)
         if m:
             return self.pythagorean(float(m.group(1)), float(m.group(2)))
         m = re.search(r"area of (?:a )?circle.*?radius\s+(-?[\d\.]+)", low)
