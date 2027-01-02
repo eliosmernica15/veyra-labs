@@ -513,3 +513,76 @@ connected system (tools/specialist) remains the correct-answering path;
 native independence needs orders-of-magnitude more tokens/data and/or
 paid GPU training, still pending owner approval. No promotion claimed.
 
+## WP70-WP74 connected two-account lineage + specialist fixes (2027-01-02)
+
+**Quota diagnosis corrected.** SFT run `53216784039` (`soren-moe350-sft-v0.4`
+on verified v0.2) failed at epoch-1 upload with the exact error
+`403 Forbidden: Private storage limit reached for user eliosmernica15`.
+The earlier "transient 403 / quota ruled out" conclusion was wrong: repo
+HEAD was 39.21 GB, a fresh 200 MB probe fits, fresh 1.4-1.5 GB blobs are
+rejected. With owner approval (capability-neutral only), deleted the
+poisoned `soren-moe350-v0.3` (4.194 GB, SHA-256 mismatch, manifest archived
+locally) plus metadata-only partials (v0.4, v0.5, sft-v0.3, sft-v0.4);
+HEAD fell to 35.01 GB yet a fresh 1.5 GB probe still failed on **both**
+same-account repos, proving the limit is per-user (across repos/stored
+objects), so a second repo on the same account adds no quota. All
+verified-good checkpoints untouched.
+
+**Second account connected, not copied.** Owner created `losimer100`;
+token delivered via local txt file only (never chat), stored as GitHub
+secret `HF_TOKEN_V2`, txt deleted, local CLI switched. Created private
+`losimer100/soren-models-v2` + `losimer100/soren-datasets-v2`. An initial
+seed (v0.2 eval subset + trimmed manifest, SHA-verified; datasets mirror)
+was then **removed** per owner direction: account 2 is forward-only (new
+checkpoints), account 1 stays base/archive, `veyra-labs` is the control
+plane for one lineage. Code: PR #56 cross-repo resume/base/tokenizer vs
+upload repos; PR #57 per-run `hf_token_secret` selection (+ gen-teacher
+`dataset_repo`); PR #58 SFT `dataset_repo` input; PR #59 dual-token
+cross-account runs (downloads read with `HF_TOKEN`, `hf upload`
+subprocesses use `SOREN_UPLOAD_TOKEN`/`HF_TOKEN_V2` override in periodic,
+final and SFT epoch uploads). Defaults unchanged throughout; dummy-token
+env behaviour and 40 existing unit tests verified for PR #59.
+
+**Runs.** Account-1 pretrain `soren-moe350-v0.6` (run `53225969615`,
+resume v0.2 optimizer=yes, target 2,200) **failed** 02:16Z. Log analysis:
+output stops mid-`consume_streamed_records` (kept=15982, 59.9 MB of the
+62.9 MB cap), zero training-step prints, no traceback - a silent stall or
+kill, cause undetermined from the log (see WP74). Account-2 runs from
+master `39c3ca8` (dual-token: read account 1, write account 2):
+pretrain `soren-moe350-v0.7` (run `53231952954`, resume v0.2 -> 2,200,
+60 MiB Cosmopedia slice, batch 2 x seq 512, save every 500) and SFT
+`soren-moe350-sft-v0.5` (run `53231956926`, base v0.2, merged demos v3 +
+curriculum v3 + GSM8K both, 2 epochs lr 3e-5). Both in progress at last
+check (02:28Z) with no uploads landed yet; outcomes pending, not claimed.
+
+**WP73 specialist multi-turn (Playground).** Sequence `hi` -> rate a
+landing page -> create a Next.js+Python landing page: single-turn API
+complied with full code pre-fix, multi-turn browser deflected. PR #60
+(structured `generate_messages` instead of transcript-as-one-user-blob)
+was insufficient - correct history includes the model's own turn-2
+deflection and the 0.6B specialist stayed in that persona. PR #61
+(system prompt + fresh-task reset + temperature cap) **regressed** to
+5/5 refusals across temperatures (measured matrix, single-turn
+included); PR #62 reverted system prompt/cap, keeping structured
+messages + fresh short build/rate-task reset. Post-revert API A/B/C/D
+all comply (4,635 / 4,731 / 2,902 / 1,101 chars) and browser retest
+passes end-to-end (rating delivered "Final Rating: 5/5", landing-page
+code delivered with Flask/Next.js structure). This is the connected
+specialist path only; native weights unchanged (best sealed 0/21 raw,
+2/21 wrapped). Imported-3D browser checks also recorded: Lamborghini
+decimated GLB 246 parts / 39,464 tris / 98 materials (textures-used 0 in
+the decimated export - known limitation), image->3D relief 1 part /
+50,562 tris, procedural blue car 39 parts / 1,748 tris.
+
+**WP74 stream stall timeout (PR #63).** `consume_streamed_records` arms
+a per-record SIGALRM (default 180 s) raising `TimeoutError` with
+seen/kept/bytes context instead of hanging silently; loop converted to
+manual `next()` with try/finally timer cleanup; degrades gracefully
+where SIGALRM is unavailable. New stall regression test (Linux; skipped
+on Windows - 28 passed, 1 skipped locally). Applies to future dispatches.
+
+**Next:** account-2 first uploads (dual-token proof), sealed raw+wrapped
+eval of `soren-moe350-sft-v0.5`, Playground native-only swap test.
+Larger/GPU training still requires explicit paid approval (owner's
+no-paid-compute decision stands); free CPU loop continues.
+
