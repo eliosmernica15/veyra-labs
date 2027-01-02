@@ -113,6 +113,26 @@ def test_cursor_cap_boundary_record_not_lost_and_chaining():
     assert texts1 + texts2 + texts3 == docs  # chaining is disjoint and complete
 
 
+def test_streaming_consumer_stall_timeout():
+    # WP74: a stalled HF streaming next() hung run 53225969615 silently for
+    # ~79 min (output stopped mid-consume, no traceback). The SIGALRM-based
+    # per-record timeout must raise with progress context instead.
+    import signal as _signal
+    import time as _time
+
+    if not hasattr(_signal, "SIGALRM"):
+        pytest.skip("SIGALRM unavailable on this platform")
+    source = get_source("finemath-4plus")
+
+    def _stalling():
+        yield {"text": _long("first")}
+        _time.sleep(5)
+        yield {"text": _long("second")}
+
+    with pytest.raises(TimeoutError, match="stalled"):
+        consume_streamed_records(source, _stalling(), offset=0, max_bytes=10**9, stall_timeout_s=0.2)
+
+
 def test_consumed_token_cursor_never_skips_unseen_documents():
     """A short run that only touched early windows must not advance past unseen docs."""
 
