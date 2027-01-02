@@ -48,6 +48,14 @@ on:
         description: "Base checkpoint subdir in the model repo"
         required: false
         default: "soren-125m-v0.1"
+      upload_repo:
+        description: "HF model repo to upload the SFT checkpoint to (e.g. eliosmernica15/soren-models-v2 for a fresh project)"
+        required: false
+        default: "eliosmernica15/soren-models"
+      base_repo:
+        description: "HF model repo to download the base from (empty = upload_repo; set to the old repo for cross-repo lineage)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -95,6 +103,8 @@ jobs:
             --gsm8k-max "${{ inputs.gsm8k_max }}" \
             --gsm8k-format "${{ inputs.gsm8k_format }}" \
             --out-subdir "${{ inputs.out_subdir }}" \
+            --upload-repo "${{ inputs.upload_repo }}" \
+            --base-repo "${{ inputs.base_repo }}" \
             --epochs "${{ inputs.epochs }}" \
             --lr "${{ inputs.lr }}" \
             --workdir "${{ runner.temp }}/soren-sft"

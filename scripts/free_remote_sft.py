@@ -280,6 +280,7 @@ def main() -> int:
     ap.add_argument("--max-length", type=int, default=512)
     ap.add_argument("--workdir", default="/tmp/soren-sft")
     ap.add_argument("--upload-repo", default=os.environ.get("SOREN_UPLOAD_REPO", "eliosmernica15/soren-models"))
+    ap.add_argument("--base-repo", default=os.environ.get("SOREN_BASE_REPO", ""), help="HF model repo to download --base from (default: --upload-repo); enables cross-repo lineage, e.g. base in soren-models, SFT output in soren-models-v2")
     ap.add_argument("--out-subdir", default="soren-125m-sft-v0.1")
     ap.add_argument("--no-upload", action="store_true")
     ap.add_argument("--dry-run", action="store_true", help="resolve + filter only; train nothing")
@@ -310,7 +311,7 @@ def main() -> int:
     from ml.post_training.sft import build_sft_batch, masked_cross_entropy
 
     torch.set_num_threads(max(1, min(2, os.cpu_count() or 1)))
-    base_dir = download_base(args.upload_repo, args.base, workdir)
+    base_dir = download_base(str(args.base_repo or args.upload_repo), args.base, workdir)
     model, state, config = load_any_checkpoint(base_dir, device="cpu")
     tokenizer = Tokenizer.from_file(str(base_dir / "tokenizer.json"))
     actual_vocab = tokenizer.get_vocab_size()
