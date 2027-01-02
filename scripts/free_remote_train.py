@@ -799,6 +799,19 @@ def run_upload_with_retries(
     raise last_exc
 
 
+def upload_env(base_env: dict | None = None) -> dict:
+    """Env for hf upload subprocesses: SOREN_UPLOAD_TOKEN wins when set (WP72).
+
+    Lets one run read bases/datasets with the account-1 token (HF_TOKEN)
+    while writing new checkpoints to a second account's repo.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    upload_token = os.environ.get("SOREN_UPLOAD_TOKEN", "").strip()
+    if upload_token:
+        env["HF_TOKEN"] = upload_token
+    return env
+
+
 def _upload_order(directory: Path) -> list[Path]:
     """Checkpoint upload order: manifest.json LAST (WP70).
 
@@ -900,7 +913,7 @@ class PeriodicCheckpointer:
         )
         step = int((metadata.get("training") or {}).get("steps") or 0)
         if self.upload_enabled:
-            if not os.environ.get("HF_TOKEN"):
+            if not (os.environ.get("SOREN_UPLOAD_TOKEN") or os.environ.get("HF_TOKEN")):
                 raise RuntimeError("HF_TOKEN secret required for periodic checkpoint upload")
             for path in _upload_order(self.out_dir):
                 if path.is_file():
@@ -911,6 +924,7 @@ class PeriodicCheckpointer:
                             f"{self.out_subdir}/{rel}", "--repo-type", "model",
                             "--commit-message", f"Soren periodic checkpoint step {step} (WP56)",
                         ],
+                        env=upload_env(),
                     )
                     print(f"periodic uploaded {self.out_subdir}/{rel}", flush=True)
             self.uploaded_steps.add(step)
@@ -1490,7 +1504,7 @@ def main(argv: list[str] | None = None) -> int:
                       "out_dir": str(out_dir), "files": sorted(manifest)}, indent=2), flush=True)
 
     if not args.no_upload:
-        token = os.environ.get("HF_TOKEN", "")
+        token = os.environ.get("SOREN_UPLOAD_TOKEN") or os.environ.get("HF_TOKEN", "")
         if not token:
             print("ERROR: HF_TOKEN secret required for upload", flush=True)
             return 3
