@@ -432,15 +432,28 @@ class MathEngine:
         """Route a free-form math request to the right deterministic tool."""
         t = text.strip()
         low = t.lower()
-        m = re.search(r"solve\s+(?:the\s+)?(?:equation\s+)?(-?[\d\.]+)\s*x\s*\^\s*2\s*([\+\-])\s*(-?[\d\.]+)\s*x\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
+        m = re.search(r"solve\s+(?:for\s+x\s*[:\-]?\s*)?(?:the\s+)?(?:equation\s+)?(-?[\d\.]+)\s*x\s*\^\s*2\s*([\+\-])\s*(-?[\d\.]+)\s*x\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
         if m:
             a = float(m.group(1)); b = float(m.group(3)) * (1 if m.group(2) == "+" else -1)
             c = float(m.group(5)) * (1 if m.group(4) == "+" else -1) - float(m.group(6))
             return self.solve_quadratic(a, b, c)
-        m = re.search(r"solve\s+(?:the\s+)?(?:equation\s+)?(-?[\d\.]+)\s*x\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
+        m = re.search(r"solve\s+(?:for\s+x\s*[:\-]?\s*)?(?:the\s+)?(?:equation\s+)?(-?[\d\.]+)\s*x\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
         if m:
             a = float(m.group(1)); b = float(m.group(3)) * (1 if m.group(2) == "+" else -1)
             return self.solve_linear(a, b - float(m.group(4)))
+        # Bare linear equations without a "solve" prefix (WP74 battery:
+        # "3x + 7 = 22" reached the specialist and got x=2, wrong).
+        m = re.search(r"(-?[\d\.]+)\s*\*?\s*x\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
+        if m:
+            a = float(m.group(1)); b = float(m.group(3)) * (1 if m.group(2) == "+" else -1)
+            return self.solve_linear(a, b - float(m.group(4)))
+        m = re.search(r"(-?[\d\.]+)\s*\*?\s*x\s*=\s*(-?[\d\.]+)", t, flags=re.I)
+        if m:
+            return self.solve_linear(float(m.group(1)), -float(m.group(2)))
+        m = re.search(r"\bx\s*([\+\-])\s*(-?[\d\.]+)\s*=\s*(-?[\d\.]+)", t, flags=re.I)
+        if m:
+            b = float(m.group(2)) * (1 if m.group(1) == "+" else -1)
+            return self.solve_linear(1.0, b - float(m.group(3)))
         if "derivative" in low or "differentiate" in low:
             expr = re.sub(r".*?(?:derivative of|differentiate)\s+", "", t, flags=re.I).rstrip("?.")
             return self.derivative(expr)

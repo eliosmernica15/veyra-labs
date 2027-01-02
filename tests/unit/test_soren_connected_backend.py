@@ -210,10 +210,11 @@ def test_distilled_query_strips_question_wrappers():
 
 
 def test_tool_unsupported_falls_back_to_specialist():
-    # Found live: temperature conversion is outside the science engine's
-    # units; the connected backend must fall back (labelled) not dead-end.
+    # Found live: unsupported conversions must fall back (labelled) not
+    # dead-end. (Temperature conversion is supported since WP74; unknown
+    # units like parsecs->furlongs still exercise the fallback.)
     backend = _connected(specialist_backend=_FakeNative())
-    result = backend.generate(_chat("Convert 72 degrees Fahrenheit to Celsius."),
+    result = backend.generate(_chat("Convert 72 parsecs to furlongs."),
                               max_tokens=64, temperature=0.0)
     assert "native fake answer" in result.text
     assert "deterministic route" in result.text and "routed specialist" in result.text
@@ -313,3 +314,42 @@ def test_connected_specialist_answers_general_when_configured():
                               max_tokens=64, temperature=0.0)
     assert "native fake answer" in result.text
     assert backend.last_route["executed_primary"] == "routed_specialist"
+
+
+def test_solve_for_x_linear_equation_and_bare_forms():
+    # WP74 battery: "Solve for x: 3x + 7 = 22" reached the specialist -> x=2.
+    for text in ("Solve for x: 3x + 7 = 22. Reply with the number only.",
+                 "3x + 7 = 22", "Solve the equation 3x + 7 = 22"):
+        assert solve_natural_language(text)["answer"] == "x = 5", text
+    assert solve_natural_language("2x = 10")["answer"] == "x = 5"
+    assert solve_natural_language("x + 7 = 22")["answer"] == "x = 15"
+
+
+def test_temperature_conversion_deterministic():
+    # WP74 battery: "Convert 72 degrees Fahrenheit to Celsius" -> specialist
+    # answered 56.87 C (wrong); science engine had no temperature units.
+    engine = ScienceEngine()
+    r = engine.solve("Convert 72 degrees Fahrenheit to Celsius.")
+    assert r["status"] == "success" and abs(r["result"] - 22.2222222222) < 1e-9
+    assert engine.solve("100 Celsius to Fahrenheit")["result"] == 212.0
+    assert engine.solve("0 kelvin to celsius")["result"] == -273.15
+
+
+def test_hypotenuse_with_legs_phrasing():
+    # WP74 battery: specialist answered 20 for legs 6 and 8 (correct: 10).
+    engine = ScienceEngine()
+    r = engine.solve("What is the hypotenuse of a right triangle with legs 6 and 8?")
+    assert r["status"] == "success" and r["result"] == 10.0
+
+
+def test_connected_algebra_temp_hypotenuse_use_tools_not_specialist():
+    backend = _connected(specialist_backend=_FakeNative())
+    r1 = backend.generate(_chat("Solve for x: 3x + 7 = 22. Reply with the number only."),
+                          max_tokens=48, temperature=0.0)
+    assert "x = 5" in r1.text and backend.last_route["executed_primary"] == "veyra-math-tool"
+    r2 = backend.generate(_chat("Convert 72 degrees Fahrenheit to Celsius."),
+                          max_tokens=48, temperature=0.0)
+    assert "22.222" in r2.text and backend.last_route["executed_primary"] == "veyra-science-tool"
+    r3 = backend.generate(_chat("What is the hypotenuse of a right triangle with legs 6 and 8?"),
+                          max_tokens=48, temperature=0.0)
+    assert "c = 10" in r3.text and backend.last_route["executed_primary"] == "veyra-science-tool"
