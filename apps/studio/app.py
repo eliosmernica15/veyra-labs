@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 import requests
@@ -309,6 +310,65 @@ def _requested_3d_object(messages: list[Any]) -> tuple[str, str] | None:
         if name in lowered:
             return name, ""
     return None
+
+
+def _requested_chart(messages: list[Any]) -> dict[str, Any] | None:
+    """Last user chart request with labeled numeric data, if any (WP75).
+
+    Deterministic parse (label/value pairs after an optional ':'), mirroring
+    the 3D-preview hook: the specialist's text-only "[Image Description: ...]"
+    is upgraded to a real rendered chart in the Playground UI.
+    """
+    text = ""
+    for item in _conversation_messages(messages):
+        if item["role"] == "user":
+            text = item["content"]
+    low = text.lower()
+    if not re.search(r"\b(bar chart|line chart|pie chart|chart|graph|plot)\b", low):
+        return None
+    chart_type = "line" if "line" in low else ("pie" if "pie" in low else "bar")
+    fragment = text.split(":", 1)[1] if ":" in text else text
+    stopwords = {"create", "make", "show", "showing", "chart", "graph", "plot",
+                 "bar", "line", "pie", "please", "a", "an", "the", "of", "for"}
+    labels: list[str] = []
+    values: list[float] = []
+    seen: set[str] = set()
+    for label, value in re.findall(
+        r"([A-Za-z][A-Za-z0-9 _\-]{0,24}?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)", fragment
+    ):
+        cleaned = label.strip(" ,")
+        words = [w for w in cleaned.split() if w.lower() not in stopwords]
+        cleaned = " ".join(words[-2:]) if len(words) > 2 else " ".join(words)
+        key = cleaned.lower()
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        labels.append(cleaned)
+        values.append(float(value))
+    if len(labels) < 2:
+        return None
+    title_match = re.search(r"(?:showing|of|for)\s+([A-Za-z][A-Za-z ]{0,30}?)(?::|,)", text, re.I)
+    title = title_match.group(1).strip().title() if title_match else f"{chart_type.title()} chart"
+    return {"type": chart_type, "labels": labels, "values": values, "title": title}
+
+
+def _render_chart_preview(chart: dict[str, Any]) -> None:
+    """Deterministic Plotly chart from parsed user data (WP75)."""
+    try:
+        import plotly.graph_objects as go
+    except Exception:  # noqa: BLE001 - preview is best-effort UI sugar
+        st.caption("Chart preview unavailable (Plotly missing).")
+        return
+    labels, values, chart_type = chart["labels"], chart["values"], chart["type"]
+    if chart_type == "pie":
+        trace = go.Pie(labels=labels, values=values, name=chart["title"])
+    elif chart_type == "line":
+        trace = go.Scatter(x=labels, y=values, mode="lines+markers", name=chart["title"])
+    else:
+        trace = go.Bar(x=labels, y=values, name=chart["title"])
+    fig = go.Figure(data=[trace])
+    fig.update_layout(title=chart["title"], margin=dict(l=20, r=20, t=45, b=20), height=380)
+    st.plotly_chart(fig, use_container_width=True, key="playground_chart_preview")
 
 
 def _vec3_coords(vertices) -> list[list[float]]:
@@ -1134,6 +1194,10 @@ elif section == "Playground":
         _preview_request = _requested_3d_object(history)
         if _preview_request is not None:
             _render_3d_preview(_preview_request)
+
+        _chart_request = _requested_chart(history)
+        if _chart_request is not None:
+            _render_chart_preview(_chart_request)
 
         # Imported GLB / image -> 3D (WP68): upload a model or image, or give
         # a local path on this machine (large GLBs), and preview it decimated
