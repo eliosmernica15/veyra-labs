@@ -48,6 +48,14 @@ on:
         required: false
         type: boolean
         default: false
+      hf_token_secret:
+        description: "GitHub secret holding the HF token for dataset_repo (HF_TOKEN = account 1, HF_TOKEN_V2 = second account)"
+        required: false
+        default: "HF_TOKEN"
+      dataset_repo:
+        description: "HF dataset repo to upload demonstrations to"
+        required: false
+        default: "eliosmernica15/soren-datasets"
 
 permissions:
   contents: read
@@ -117,16 +125,19 @@ jobs:
       - name: Upload demonstrations and manifest to soren-datasets
         if: inputs.dry_run == false
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_PRIMARY: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_V2: ${{ secrets.HF_TOKEN_V2 }}
+          INPUT_TOKEN_SECRET: ${{ inputs.hf_token_secret }}
         run: |
+          if [ "$INPUT_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export HF_TOKEN="$HF_TOKEN_V2"; else export HF_TOKEN="$HF_TOKEN_PRIMARY"; fi
           if [ -z "$HF_TOKEN" ]; then
             echo "error: HF_TOKEN secret is not configured; cannot upload to eliosmernica15/soren-datasets" >&2
             exit 1
           fi
           for FILE in demonstrations.jsonl generation_records.jsonl dataset_manifest.json distillation_summary.json; do
-            hf upload eliosmernica15/soren-datasets \
+            hf upload "${{ inputs.dataset_repo }}" \
               "${RUN_DIR}/${FILE}" \
               "${REMOTE_PREFIX}/${FILE}" \
               --repo-type dataset
           done
-          echo "uploaded sft/${{ inputs.teacher }}/${{ github.run_id }}/ to eliosmernica15/soren-datasets"
+          echo "uploaded sft/${{ inputs.teacher }}/${{ github.run_id }}/ to ${{ inputs.dataset_repo }}"

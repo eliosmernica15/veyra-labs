@@ -84,6 +84,10 @@ on:
         description: "HF model repo to resume/tokenizer from (empty = upload_repo; set to the old repo for cross-repo lineage)"
         required: false
         default: ""
+      hf_token_secret:
+        description: "GitHub secret holding the HF token for upload_repo (HF_TOKEN = account 1, HF_TOKEN_V2 = second account)"
+        required: false
+        default: "HF_TOKEN"
 
 permissions:
   contents: read
@@ -118,7 +122,9 @@ jobs:
 
       - name: Train Soren-125M on repo-licensed text
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_PRIMARY: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_V2: ${{ secrets.HF_TOKEN_V2 }}
+          INPUT_TOKEN_SECRET: ${{ inputs.hf_token_secret }}
           SOREN_LICENSE_REVIEW_REF: ${{ inputs.license_review_ref }}
           INPUT_CORPUS_SOURCE: ${{ inputs.corpus_source }}
           INPUT_CORPUS_MAX_MB: ${{ inputs.corpus_max_mb }}
@@ -132,6 +138,8 @@ jobs:
           INPUT_LR: ${{ inputs.lr }}
           INPUT_WARMUP_STEPS: ${{ inputs.warmup_steps }}
         run: |
+          if [ "$INPUT_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export HF_TOKEN="$HF_TOKEN_V2"; else export HF_TOKEN="$HF_TOKEN_PRIMARY"; fi
+          if [ -z "$HF_TOKEN" ]; then echo "ERROR: secret $INPUT_TOKEN_SECRET is empty; add it under Settings > Secrets > Actions" >&2; exit 1; fi
           ARGS=(
             --steps "${{ inputs.steps }}"
             --arch "$INPUT_ARCH"
