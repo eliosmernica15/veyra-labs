@@ -55,6 +55,7 @@ import math
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -230,6 +231,7 @@ def consume_streamed_records(
     min_chars: int = STREAM_MIN_CHARS,
     ledger: Any = None,
     progress_every: int = 2000,
+    stall_timeout_s: float = 180.0,
 ) -> tuple[list[str], dict[str, int]]:
     """Filter a stream starting at record ``offset``; return kept texts + stats.
 
@@ -284,41 +286,77 @@ def consume_streamed_records(
     bytes_kept = 0
     record_spans: list[tuple[int, int]] = []
     record_bytes: list[int] = []  # UTF-8 bytes per kept doc, parallel to record_spans
-    for record in iterator:
-        text = _record_text(record, text_fields)
-        if text is None or len(text) < min_chars:
+
+    # Per-record stall timeout (WP74): a stalled HF streaming next() hung
+    # run 53225969615 silently for ~79 min with no traceback (found live:
+    # output stopped mid-consume, job then failed). SIGALRM interrupts the
+    # blocking read on Linux runners; platforms without it (Windows,
+    # non-main thread) degrade to no timeout.
+    _sigalrm = getattr(signal, "SIGALRM", None)
+    _old_handler = None
+    _timer_ok = False
+    if stall_timeout_s and stall_timeout_s > 0 and _sigalrm is not None and hasattr(signal, "setitimer"):
+        def _on_stall(_signum, _frame):
+            raise TimeoutError(
+                f"corpus stream stalled >{stall_timeout_s}s waiting for a record "
+                f"(seen_this_run={seen_this_run} kept={kept} bytes_kept={bytes_kept})"
+            )
+
+        try:
+            _old_handler = signal.signal(_sigalrm, _on_stall)
+            _timer_ok = True
+        except (ValueError, OSError):
+            _timer_ok = False
+
+    def _arm_stall_timer() -> None:
+        if _timer_ok:
+            signal.setitimer(signal.ITIMER_REAL, float(stall_timeout_s))
+
+    try:
+        while True:
+            _arm_stall_timer()
+            try:
+                record = next(iterator)
+            except StopIteration:
+                break
+            text = _record_text(record, text_fields)
+            if text is None or len(text) < min_chars:
+                seen_this_run += 1
+                short += 1
+                if progress_every and seen_this_run % int(progress_every) == 0:
+                    print(
+                        f"stream: kept={kept} seen_this_run={seen_this_run} short={short} rss_mb={_rss_mb()}",
+                        flush=True,
+                    )
+                continue
+            digest = _document_hash(text)
+            if digest in seen_hashes:
+                seen_this_run += 1
+                duplicate += 1
+                continue
+            if _is_withdrawn(text, ledger):
+                seen_this_run += 1
+                withdrawn += 1
+                continue
+            encoded = len(text.encode("utf-8", errors="replace"))
+            if bytes_kept + encoded > max_bytes:
+                break  # terminating record: not consumed, not in cursor (see docstring)
+            seen_hashes.add(digest)
+            texts.append(text)
+            record_spans.append((int(offset) + seen_this_run, int(offset) + seen_this_run + 1))
+            record_bytes.append(int(encoded))
             seen_this_run += 1
-            short += 1
+            kept += 1
+            bytes_kept += encoded
             if progress_every and seen_this_run % int(progress_every) == 0:
                 print(
-                    f"stream: kept={kept} seen_this_run={seen_this_run} short={short} rss_mb={_rss_mb()}",
+                    f"stream: kept={kept} seen_this_run={seen_this_run} bytes_kept={bytes_kept} rss_mb={_rss_mb()}",
                     flush=True,
                 )
-            continue
-        digest = _document_hash(text)
-        if digest in seen_hashes:
-            seen_this_run += 1
-            duplicate += 1
-            continue
-        if _is_withdrawn(text, ledger):
-            seen_this_run += 1
-            withdrawn += 1
-            continue
-        encoded = len(text.encode("utf-8", errors="replace"))
-        if bytes_kept + encoded > max_bytes:
-            break  # terminating record: not consumed, not in cursor (see docstring)
-        seen_hashes.add(digest)
-        texts.append(text)
-        record_spans.append((int(offset) + seen_this_run, int(offset) + seen_this_run + 1))
-        record_bytes.append(int(encoded))
-        seen_this_run += 1
-        kept += 1
-        bytes_kept += encoded
-        if progress_every and seen_this_run % int(progress_every) == 0:
-            print(
-                f"stream: kept={kept} seen_this_run={seen_this_run} bytes_kept={bytes_kept} rss_mb={_rss_mb()}",
-                flush=True,
-            )
+    finally:
+        if _timer_ok:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(_sigalrm, _old_handler)
     stats = {
         "seen": seen_this_run,
         "seen_this_run": seen_this_run,
