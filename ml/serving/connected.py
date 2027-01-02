@@ -340,16 +340,27 @@ class ConnectedSorenBackend:
 
     # -- generation ----------------------------------------------------------
 
-    def _specialist_answer(self, text: str, *, max_tokens: int, temperature: float) -> Optional[str]:
+    def _specialist_answer(self, text: str, *, max_tokens: int, temperature: float,
+                           messages: Sequence[tuple[str, str]] | None = None) -> Optional[str]:
         if self._specialist is None:
             return None
         if not getattr(self._specialist, "loaded", False):
             loader = getattr(self._specialist, "load", None)
             if callable(loader):
                 loader()
-        result = self._specialist.generate(
-            text, max_tokens=max_tokens, temperature=temperature
-        )
+        # Structured multi-turn messages when the specialist supports them
+        # (WP73): a labelled plain-text transcript fed as one user blob made
+        # Qwen re-greet and deflect instead of answering (found live).
+        generate_messages = getattr(self._specialist, "generate_messages", None)
+        if messages and callable(generate_messages):
+            result = generate_messages(
+                [{"role": role, "content": content} for role, content in messages],
+                max_tokens=max_tokens, temperature=temperature,
+            )
+        else:
+            result = self._specialist.generate(
+                text, max_tokens=max_tokens, temperature=temperature
+            )
         out = getattr(result, "text", None) or (result.get("output") if isinstance(result, dict) else "")
         return str(out or "")
 
@@ -401,6 +412,7 @@ class ConnectedSorenBackend:
             specialist_text = self._specialist_answer(
                 specialist_transcript(prompt, text),
                 max_tokens=max_tokens, temperature=temperature,
+                messages=conversation_turns(prompt),
             )
             if specialist_text:
                 self._last_route = {
@@ -444,6 +456,7 @@ class ConnectedSorenBackend:
             specialist_text = self._specialist_answer(
                 specialist_transcript(prompt, text),
                 max_tokens=max_tokens, temperature=temperature,
+                messages=conversation_turns(prompt),
             )
             if specialist_text:
                 planned = route.get("planned_primary") or executed or "tool"
