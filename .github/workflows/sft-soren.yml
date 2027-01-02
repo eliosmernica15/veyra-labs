@@ -60,6 +60,10 @@ on:
         description: "GitHub secret holding the HF token for upload_repo (HF_TOKEN = account 1, HF_TOKEN_V2 = second account)"
         required: false
         default: "HF_TOKEN"
+      dataset_repo:
+        description: "HF dataset repo holding demonstrations (script reads SOREN_DATASET_REPO)"
+        required: false
+        default: "eliosmernica15/soren-datasets"
 
 permissions:
   contents: read
@@ -98,6 +102,7 @@ jobs:
           HF_TOKEN_V2: ${{ secrets.HF_TOKEN_V2 }}
           INPUT_TOKEN_SECRET: ${{ inputs.hf_token_secret }}
           INPUT_DEMO_EXTRA: ${{ inputs.demonstrations_extra }}
+          SOREN_DATASET_REPO: ${{ inputs.dataset_repo }}
         run: |
           if [ "$INPUT_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export HF_TOKEN="$HF_TOKEN_V2"; else export HF_TOKEN="$HF_TOKEN_PRIMARY"; fi
           if [ -z "$HF_TOKEN" ]; then echo "ERROR: secret $INPUT_TOKEN_SECRET is empty; add it under Settings > Secrets > Actions" >&2; exit 1; fi
