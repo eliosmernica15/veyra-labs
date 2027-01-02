@@ -234,6 +234,38 @@ def test_specialist_receives_multiturn_transcript():
     assert "Alex" in seen and "What is my name?" in seen
 
 
+def test_specialist_receives_structured_multiturn_messages():
+    # WP73 regression (found live): transcript-as-one-user-blob made Qwen
+    # re-greet and deflect on turn 3 instead of answering. Structured
+    # messages must be passed when the specialist supports them.
+    class _FakeMessagesSpecialist(_FakeNative):
+        def __init__(self):
+            super().__init__()
+            self.messages_seen = None
+
+        def generate_messages(self, messages, *, max_tokens, temperature=1.0, **_kw):
+            self.messages_seen = messages
+            return GenerationResult(text="messages fake answer", finish_reason="stop",
+                                    prompt_tokens=8, completion_tokens=3)
+
+    specialist = _FakeMessagesSpecialist()
+    backend = ConnectedSorenBackend(_FakeNative(), specialist_backend=specialist)
+    backend.load()
+    prompt = (
+        "<|user|>\nhi<|eot|>\n<|assistant|>\nHello! How can I assist you today?<|eot|></s>\n"
+        "<|user|>\nCreate a landing page.<|eot|>\n<|assistant|>\n"
+    )
+    result = backend.generate(prompt, max_tokens=48, temperature=0.0)
+    assert "messages fake answer" in result.text
+    assert backend.last_route["executed_primary"] == "routed_specialist"
+    assert specialist.messages_seen == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello! How can I assist you today?"},
+        {"role": "user", "content": "Create a landing page."},
+    ]
+    assert specialist.prompts == []  # structured path, not transcript blob
+
+
 def test_connected_declares_effective_context_not_native_512():
     # Regression (found live): inheriting the native 512-token context made
     # prepare_generation clamp/truncate every long specialist reply.
