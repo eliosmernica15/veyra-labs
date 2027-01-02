@@ -56,6 +56,10 @@ on:
         description: "HF model repo to download the base from (empty = upload_repo; set to the old repo for cross-repo lineage)"
         required: false
         default: ""
+      hf_token_secret:
+        description: "GitHub secret holding the HF token for upload_repo (HF_TOKEN = account 1, HF_TOKEN_V2 = second account)"
+        required: false
+        default: "HF_TOKEN"
 
 permissions:
   contents: read
@@ -90,9 +94,13 @@ jobs:
 
       - name: SFT from teacher demonstrations
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_PRIMARY: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_V2: ${{ secrets.HF_TOKEN_V2 }}
+          INPUT_TOKEN_SECRET: ${{ inputs.hf_token_secret }}
           INPUT_DEMO_EXTRA: ${{ inputs.demonstrations_extra }}
         run: |
+          if [ "$INPUT_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export HF_TOKEN="$HF_TOKEN_V2"; else export HF_TOKEN="$HF_TOKEN_PRIMARY"; fi
+          if [ -z "$HF_TOKEN" ]; then echo "ERROR: secret $INPUT_TOKEN_SECRET is empty; add it under Settings > Secrets > Actions" >&2; exit 1; fi
           EXTRA=()
           if [ -n "$INPUT_DEMO_EXTRA" ]; then EXTRA+=(--demonstrations "$INPUT_DEMO_EXTRA"); fi
           python scripts/free_remote_sft.py \
