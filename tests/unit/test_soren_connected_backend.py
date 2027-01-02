@@ -258,9 +258,8 @@ def test_specialist_receives_structured_multiturn_messages():
     result = backend.generate(prompt, max_tokens=48, temperature=0.0)
     assert "messages fake answer" in result.text
     assert backend.last_route["executed_primary"] == "routed_specialist"
-    # Fresh short build task: history (greeting) dropped, system prompt first.
-    assert specialist.messages_seen[0]["role"] == "system"
-    assert specialist.messages_seen[1:] == [
+    # Fresh short build task: history (greeting) dropped, latest user only.
+    assert specialist.messages_seen == [
         {"role": "user", "content": "Create a landing page."},
     ]
     assert specialist.prompts == []  # structured path, not transcript blob
@@ -288,8 +287,7 @@ def test_specialist_messages_preserve_history_for_memory_question():
         "<|user|>\nWhat is my name?<|eot|>\n<|assistant|>\n"
     )
     backend.generate(prompt, max_tokens=48, temperature=0.0)
-    assert specialist.messages_seen[0]["role"] == "system"
-    assert specialist.messages_seen[1:] == [
+    assert specialist.messages_seen == [
         {"role": "user", "content": "My name is Alex. Reply with OK."},
         {"role": "assistant", "content": "OK"},
         {"role": "user", "content": "What is my name?"},
