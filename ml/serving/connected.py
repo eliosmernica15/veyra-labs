@@ -75,17 +75,6 @@ def specialist_transcript(prompt: str, fallback_text: str) -> str:
     return "\n".join(lines)
 
 
-SPECIALIST_SYSTEM_PROMPT = (
-    "You are a helpful coding assistant routed behind Soren Connected. "
-    "Answer the user's latest request directly and completely. For "
-    "create/write/build/design requests, immediately produce the requested "
-    "artifact (full code or content) using sensible defaults; never ask "
-    "clarifying questions instead of delivering, and never say you cannot "
-    "create pages, code, or content. If asked to rate or review an "
-    "unspecified example, evaluate a typical concrete example you describe. "
-    "Use prior conversation context when relevant (names or facts the user "
-    "stated), but do not repeat greetings or prior refusals."
-)
 _BUILD_TASK_PATTERN = re.compile(
     r"\b(create|write|build|make|generate|design|develop|rate|evaluate|review|assess)\b",
     re.I,
@@ -369,22 +358,23 @@ class ConnectedSorenBackend:
         # (WP73): a labelled plain-text transcript fed as one user blob made
         # Qwen re-greet and deflect instead of answering (found live).
         generate_messages = getattr(self._specialist, "generate_messages", None)
-        specialist_temperature = min(float(temperature), 0.7)
         if messages and callable(generate_messages):
             msgs = [{"role": role, "content": content} for role, content in messages]
             latest = msgs[-1]["content"] if msgs else text
             # Fresh short build/rate tasks restart specialist context (WP73):
             # greeting/refusal turns poison small specialists into a
-            # deflecting persona for the rest of the conversation.
+            # deflecting persona for the rest of the conversation. No system
+            # prompt: measured live, a negation-heavy system prompt flipped
+            # even single-turn build requests into refusals (5/5) in the
+            # 0.6B no-think specialist, vs compliant code before it.
             if len(msgs) > 1 and len(latest) < 300 and _BUILD_TASK_PATTERN.search(latest):
                 msgs = [msgs[-1]]
-            msgs = [{"role": "system", "content": SPECIALIST_SYSTEM_PROMPT}, *msgs]
             result = generate_messages(
-                msgs, max_tokens=max_tokens, temperature=specialist_temperature,
+                msgs, max_tokens=max_tokens, temperature=temperature,
             )
         else:
             result = self._specialist.generate(
-                text, max_tokens=max_tokens, temperature=specialist_temperature
+                text, max_tokens=max_tokens, temperature=temperature
             )
         out = getattr(result, "text", None) or (result.get("output") if isinstance(result, dict) else "")
         return str(out or "")
