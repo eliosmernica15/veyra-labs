@@ -60,6 +60,10 @@ on:
         description: "GitHub secret holding the HF token for upload_repo (HF_TOKEN = account 1, HF_TOKEN_V2 = second account)"
         required: false
         default: "HF_TOKEN"
+      upload_token_secret:
+        description: "Optional separate secret for checkpoint UPLOADS only (empty = hf_token_secret); set HF_TOKEN_V2 with hf_token_secret=HF_TOKEN for cross-account runs (read account 1, write account 2)"
+        required: false
+        default: ""
       dataset_repo:
         description: "HF dataset repo holding demonstrations (script reads SOREN_DATASET_REPO)"
         required: false
@@ -101,11 +105,14 @@ jobs:
           HF_TOKEN_PRIMARY: ${{ secrets.HF_TOKEN }}
           HF_TOKEN_V2: ${{ secrets.HF_TOKEN_V2 }}
           INPUT_TOKEN_SECRET: ${{ inputs.hf_token_secret }}
+          INPUT_UPLOAD_TOKEN_SECRET: ${{ inputs.upload_token_secret }}
           INPUT_DEMO_EXTRA: ${{ inputs.demonstrations_extra }}
           SOREN_DATASET_REPO: ${{ inputs.dataset_repo }}
         run: |
           if [ "$INPUT_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export HF_TOKEN="$HF_TOKEN_V2"; else export HF_TOKEN="$HF_TOKEN_PRIMARY"; fi
           if [ -z "$HF_TOKEN" ]; then echo "ERROR: secret $INPUT_TOKEN_SECRET is empty; add it under Settings > Secrets > Actions" >&2; exit 1; fi
+          if [ "$INPUT_UPLOAD_TOKEN_SECRET" = "HF_TOKEN_V2" ]; then export SOREN_UPLOAD_TOKEN="$HF_TOKEN_V2"; elif [ "$INPUT_UPLOAD_TOKEN_SECRET" = "HF_TOKEN" ]; then export SOREN_UPLOAD_TOKEN="$HF_TOKEN_PRIMARY"; fi
+          if [ -n "$INPUT_UPLOAD_TOKEN_SECRET" ] && [ -z "$SOREN_UPLOAD_TOKEN" ]; then echo "ERROR: secret $INPUT_UPLOAD_TOKEN_SECRET is empty; add it under Settings > Secrets > Actions" >&2; exit 1; fi
           EXTRA=()
           if [ -n "$INPUT_DEMO_EXTRA" ]; then EXTRA+=(--demonstrations "$INPUT_DEMO_EXTRA"); fi
           python scripts/free_remote_sft.py \

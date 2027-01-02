@@ -43,11 +43,20 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _upload_with_retries(cmd: list[str], *, attempts: int = 4, base_delay_s: float = 30.0) -> int:
+def _upload_env() -> dict:
+    """Env for hf upload subprocesses: SOREN_UPLOAD_TOKEN wins when set (WP72)."""
+    env = dict(os.environ)
+    upload_token = os.environ.get("SOREN_UPLOAD_TOKEN", "").strip()
+    if upload_token:
+        env["HF_TOKEN"] = upload_token
+    return env
+
+
+def _upload_with_retries(cmd: list[str], *, attempts: int = 4, base_delay_s: float = 30.0, env: dict | None = None) -> int:
     """hf upload with backoff retries (WP70; mirrors free_remote_train)."""
     for attempt in range(1, int(attempts) + 1):
         try:
-            subprocess.run(cmd, check=True)
+            subprocess.run(cmd, check=True, env=env)
             return attempt
         except subprocess.CalledProcessError as exc:
             if attempt >= int(attempts):
@@ -418,7 +427,8 @@ def main() -> int:
                     _upload_with_retries(
                         ["hf", "upload", args.upload_repo, str(path), f"{args.out_subdir}/{rel}",
                          "--repo-type", "model",
-                         "--commit-message", f"Soren SFT {args.out_subdir} epoch {epoch_label} (WP54)"]
+                         "--commit-message", f"Soren SFT {args.out_subdir} epoch {epoch_label} (WP54)"],
+                        env=_upload_env(),
                     )
                     print(f"uploaded {args.out_subdir}/{rel} (epoch {epoch_label})", flush=True)
 
