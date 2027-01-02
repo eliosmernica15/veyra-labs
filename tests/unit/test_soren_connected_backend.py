@@ -258,12 +258,42 @@ def test_specialist_receives_structured_multiturn_messages():
     result = backend.generate(prompt, max_tokens=48, temperature=0.0)
     assert "messages fake answer" in result.text
     assert backend.last_route["executed_primary"] == "routed_specialist"
-    assert specialist.messages_seen == [
-        {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "Hello! How can I assist you today?"},
+    # Fresh short build task: history (greeting) dropped, system prompt first.
+    assert specialist.messages_seen[0]["role"] == "system"
+    assert specialist.messages_seen[1:] == [
         {"role": "user", "content": "Create a landing page."},
     ]
     assert specialist.prompts == []  # structured path, not transcript blob
+
+
+def test_specialist_messages_preserve_history_for_memory_question():
+    # Non-build multi-turn questions keep full history (structured), so
+    # facts stated earlier ("My name is Alex") remain available.
+    class _FakeMessagesSpecialist(_FakeNative):
+        def __init__(self):
+            super().__init__()
+            self.messages_seen = None
+
+        def generate_messages(self, messages, *, max_tokens, temperature=1.0, **_kw):
+            self.messages_seen = messages
+            return GenerationResult(text="messages fake answer", finish_reason="stop",
+                                    prompt_tokens=8, completion_tokens=3)
+
+    specialist = _FakeMessagesSpecialist()
+    backend = ConnectedSorenBackend(_FakeNative(), specialist_backend=specialist)
+    backend.load()
+    prompt = (
+        "<|user|>\nMy name is Alex. Reply with OK.<|eot|>\n"
+        "<|assistant|>\nOK<|eot|></s>\n"
+        "<|user|>\nWhat is my name?<|eot|>\n<|assistant|>\n"
+    )
+    backend.generate(prompt, max_tokens=48, temperature=0.0)
+    assert specialist.messages_seen[0]["role"] == "system"
+    assert specialist.messages_seen[1:] == [
+        {"role": "user", "content": "My name is Alex. Reply with OK."},
+        {"role": "assistant", "content": "OK"},
+        {"role": "user", "content": "What is my name?"},
+    ]
 
 
 def test_connected_declares_effective_context_not_native_512():
