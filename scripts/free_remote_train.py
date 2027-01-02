@@ -930,6 +930,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit", default=os.environ.get("SOREN_SOURCE_COMMIT", "master"))
     ap.add_argument("--repo-url", default="https://github.com/eliosmernica15/veyra-labs.git")
     ap.add_argument("--upload-repo", default=os.environ.get("SOREN_UPLOAD_REPO", "eliosmernica15/soren-models"))
+    ap.add_argument("--resume-repo", default=os.environ.get("SOREN_RESUME_REPO", ""), help="HF model repo to download --resume-from and the pinned tokenizer from (default: --upload-repo); enables cross-repo lineage, e.g. resume from soren-models while uploading to soren-models-v2")
     ap.add_argument("--out-subdir", default="soren-125m-v0.1", help="HF model-repo subdir for this checkpoint (never overwrite a different corpus lineage by accident)")
     ap.add_argument("--no-upload", action="store_true")
     ap.add_argument("--resume-from", default="", help="HF repo subdir to resume from, e.g. soren-125m-v0.1 (weights-only if no optimizer.pt)")
@@ -991,12 +992,13 @@ def main(argv: list[str] | None = None) -> int:
     resume_meta: dict = {}
     resume_opt_path: Path | None = None
     prior_steps = 0
+    resume_repo = str(args.resume_repo or args.upload_repo)
     if args.resume_from:
         from huggingface_hub import hf_hub_download
 
         remote = args.resume_from.rstrip("/")
-        print(f"resuming from {args.upload_repo}:{remote}", flush=True)
-        base = hf_hub_download(args.upload_repo, f"{remote}/manifest.json", repo_type="model")
+        print(f"resuming from {resume_repo}:{remote}", flush=True)
+        base = hf_hub_download(resume_repo, f"{remote}/manifest.json", repo_type="model")
         expected = json.loads(Path(base).read_text(encoding="utf-8"))["files"]
         resumed_dir = workdir / "resume"
         resumed_dir.mkdir(parents=True, exist_ok=True)
@@ -1005,7 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue  # bootstrap manifest cannot hash itself; other files are verified below
             local = resumed_dir / rel
             local.parent.mkdir(parents=True, exist_ok=True)
-            got = Path(hf_hub_download(args.upload_repo, f"{remote}/{rel}", repo_type="model", local_dir=str(workdir / "resume-dl")))
+            got = Path(hf_hub_download(resume_repo, f"{remote}/{rel}", repo_type="model", local_dir=str(workdir / "resume-dl")))
             src_local = workdir / "resume-dl" / remote / rel
             if src_local.is_file():
                 shutil.copy2(src_local, local)
@@ -1067,7 +1069,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"resume: reusing checkpoint tokenizer {tok_path} (pinned path not reloaded)", flush=True)
         else:
             try:
-                tok_path = resolve_pinned_tokenizer_path(args.tokenizer_path, upload_repo=args.upload_repo)
+                tok_path = resolve_pinned_tokenizer_path(args.tokenizer_path, upload_repo=resume_repo)
             except (ValueError, FileNotFoundError) as exc:
                 print(f"ERROR: {exc}", flush=True)
                 return 2

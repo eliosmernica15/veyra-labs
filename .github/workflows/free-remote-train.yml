@@ -76,6 +76,14 @@ on:
         description: "Output checkpoint subdir in the model repo (fresh name for a new corpus lineage; never overwrite another lineage)"
         required: false
         default: "soren-125m-v0.1"
+      upload_repo:
+        description: "HF model repo to upload checkpoints to (e.g. eliosmernica15/soren-models-v2 for a fresh project)"
+        required: false
+        default: "eliosmernica15/soren-models"
+      resume_repo:
+        description: "HF model repo to resume/tokenizer from (empty = upload_repo; set to the old repo for cross-repo lineage)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -117,6 +125,8 @@ jobs:
           INPUT_CORPUS_OFFSET: ${{ inputs.corpus_offset }}
           INPUT_TOKENIZER_PATH: ${{ inputs.tokenizer_path }}
           INPUT_OUT_SUBDIR: ${{ inputs.out_subdir }}
+          INPUT_UPLOAD_REPO: ${{ inputs.upload_repo }}
+          INPUT_RESUME_REPO: ${{ inputs.resume_repo }}
           INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
           INPUT_ARCH: ${{ inputs.arch }}
           INPUT_LR: ${{ inputs.lr }}
@@ -134,9 +144,13 @@ jobs:
             --target-steps "${{ inputs.target_steps }}"
             --save-interval "${{ inputs.save_interval }}"
             --out-subdir "$INPUT_OUT_SUBDIR" \
+            --upload-repo "$INPUT_UPLOAD_REPO" \
             --commit "${{ github.sha }}"
             --workdir "${{ runner.temp }}/soren-run"
           )
+          if [ -n "$INPUT_RESUME_REPO" ]; then
+            ARGS+=(--resume-repo "$INPUT_RESUME_REPO")
+          fi
           if [ -n "$INPUT_CORPUS_SOURCE" ]; then
             ARGS+=(--stream-corpus --corpus-source "$INPUT_CORPUS_SOURCE" --corpus-max-mb "$INPUT_CORPUS_MAX_MB" --corpus-offset "$INPUT_CORPUS_OFFSET" --tokenizer-path "$INPUT_TOKENIZER_PATH")
           fi
